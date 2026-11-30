@@ -230,6 +230,24 @@ fn main() -> glib::ExitCode {
         // that started it rather than quitting before it arrives.
         .inactivity_timeout(10_000)
         .build();
+    // Started by D-Bus, the caller is often the portal, which waits for the answer and so
+    // cannot answer GTK, which asks it its version as Files starts: both would wait out
+    // D-Bus's 25 seconds. A thread of its own answers, before GTK starts.
+    let activated = std::env::args().any(|arg| arg == "--gapplication-service");
+    if activated {
+        std::thread::spawn(|| {
+            let context = glib::MainContext::new();
+            context
+                .with_thread_default(|| {
+                    match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+                        Ok(connection) => serve_file_manager(&connection),
+                        Err(err) => return eprintln!("nekoland-files: cannot serve {MANAGER_NAME}: {err}"),
+                    }
+                    glib::MainLoop::new(Some(&context), false).run();
+                })
+                .expect("a new context is no other thread's");
+        });
+    }
     // Started at login: mounts the servers set to mount then, and opens no window.
     let mounting = Rc::new(Cell::new(false));
     app.add_main_option(
@@ -255,7 +273,7 @@ fn main() -> glib::ExitCode {
         }
         -1
     });
-    app.connect_startup(|app| {
+    app.connect_startup(move |app| {
         let css = gtk::CssProvider::new();
         css.load_from_string(&format!("{CSS}{}", tags::CSS));
         if let Some(display) = gdk::Display::default() {
@@ -266,7 +284,9 @@ fn main() -> glib::ExitCode {
             );
         }
         app.set_menubar(Some(&menubar()));
-        serve_file_manager(app);
+        if let Some(connection) = app.dbus_connection().filter(|_| !activated) {
+            serve_file_manager(&connection);
+        }
         serve_hover(app);
         hamasen::watch(app);
         sidebar::register_bookmark_drag();
@@ -336,54 +356,25 @@ fn serve_hover(app: &adw::Application) {
 }
 
 /// Answers FileManager1 for as long as the application runs: the Dock's 在檔案中顯示 and
-/// 取得資訊 come this way.
-fn serve_file_manager(app: &adw::Application) {
-    let Some(connection) = app.dbus_connection() else {
-        return;
-    };
+/// 取得資訊 come this way. It answers at once, on the thread it is served from, and the
+/// windows open on the main loop once Files has started.
+fn serve_file_manager(connection: &gio::DBusConnection) {
     let node = gio::DBusNodeInfo::for_xml(MANAGER_XML).expect("the XML above parses");
     let interface = node.lookup_interface(MANAGER_NAME).expect("the XML above has it");
-    let weak = app.downgrade();
     let registered = connection
         .register_object(MANAGER_PATH, &interface)
-        .method_call(move |_, _, _, _, method, params, invocation| {
-            let (Some(app), Some(uris)) = (weak.upgrade(), params.child_value(0).get::<Vec<String>>()) else {
+        .method_call(|_, _, _, _, method, params, invocation| {
+            let Some(uris) = params.child_value(0).get::<Vec<String>>() else {
                 invocation.return_error(gio::DBusError::InvalidArgs, "expected (ass)");
                 return;
             };
-            let files: Vec<gio::File> = uris.iter().map(|uri| gio::File::for_uri(uri)).collect();
-            match method {
-                "ShowFolders" => {
-                    for folder in files {
-                        Window::open(&app, Where::Folder(folder));
-                    }
-                }
-                "ShowItems" => {
-                    for file in &files {
-                        show_item(&app, file);
-                    }
-                }
-                "ShowItemProperties" => {
-                    let win = app
-                        .active_window()
-                        .and_then(|w| {
-                            WINDOWS.with_borrow(|all| {
-                                all.iter()
-                                    .find(|x| x.window.upcast_ref::<gtk::Window>() == &w)
-                                    .cloned()
-                            })
-                        })
-                        .unwrap_or_else(|| Window::open(&app, Where::Folder(gio::File::for_path(home()))));
-                    for info in files.iter().filter_map(pane::query) {
-                        info::show(&win, &info);
-                    }
-                }
-                _ => {
-                    invocation.return_error(gio::DBusError::UnknownMethod, method);
-                    return;
-                }
+            if !matches!(method, "ShowFolders" | "ShowItems" | "ShowItemProperties") {
+                invocation.return_error(gio::DBusError::UnknownMethod, method);
+                return;
             }
             invocation.return_value(None);
+            let method = method.to_owned();
+            glib::MainContext::default().invoke(move || show_asked(&method, &uris));
         })
         .build();
     if let Err(err) = registered {
@@ -410,6 +401,41 @@ fn serve_file_manager(app: &adw::Application) {
             Err(err) => eprintln!("nekoland-files: cannot ask for {MANAGER_NAME}: {err}"),
         },
     );
+}
+
+/// What FileManager1 was asked: folders, items or their information.
+fn show_asked(method: &str, uris: &[String]) {
+    let Some(app) = gio::Application::default().and_downcast::<adw::Application>() else {
+        return;
+    };
+    let files: Vec<gio::File> = uris.iter().map(|uri| gio::File::for_uri(uri)).collect();
+    match method {
+        "ShowFolders" => {
+            for folder in files {
+                Window::open(&app, Where::Folder(folder));
+            }
+        }
+        "ShowItems" => {
+            for file in &files {
+                show_item(&app, file);
+            }
+        }
+        _ => {
+            let win = app
+                .active_window()
+                .and_then(|w| {
+                    WINDOWS.with_borrow(|all| {
+                        all.iter()
+                            .find(|x| x.window.upcast_ref::<gtk::Window>() == &w)
+                            .cloned()
+                    })
+                })
+                .unwrap_or_else(|| Window::open(&app, Where::Folder(gio::File::for_path(home()))));
+            for info in files.iter().filter_map(pane::query) {
+                info::show(&win, &info);
+            }
+        }
+    }
 }
 
 /// A window on the folder `file` is in, with it chosen.
