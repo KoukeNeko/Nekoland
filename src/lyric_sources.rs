@@ -7,6 +7,8 @@
 //! nothing, not an error.
 
 use std::io::Read;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 
@@ -26,10 +28,12 @@ const UNISON: &str = "https://unison.betterlyrics.org/lyrics";
 /// The most takes of a song read from each service, each being a request or more.
 const TAKES: usize = 3;
 
-/// Every take the services have, in a fixed order, which what the user chose among them is
-/// kept by. KuGou is asked last, for it finds a song only by the name it has, which is often
-/// the song's own language's, so what the others call it is asked as well.
-pub fn all(title: &str, artist: &str, duration: f64) -> Vec<Candidate> {
+/// What each of the services has, told to `publish` as each answers, with the place of its
+/// takes among the others': 1 NetEase, 2 QQ Music, 3 Better Lyrics, 4 BiniLyrics, 5 KuGou,
+/// 6 Unison, 7 YouTube. They are asked together, but for the video, which the others may be
+/// asked the names of. KuGou finds a song only by the name it has, which is often the song's own
+/// language's, so it is asked again by what the others call it.
+pub fn all(title: &str, artist: &str, duration: f64, publish: &(impl Fn(usize, Vec<Candidate>) + Sync)) {
     let asked = Want::new(title, artist, duration);
     // The video's title may be in the song's own language, which the others find it by.
     let video = youtube_video(&asked);
@@ -37,48 +41,64 @@ pub fn all(title: &str, artist: &str, duration: f64) -> Vec<Candidate> {
         Some(video) => asked.with_aliases(&video.2),
         None => asked,
     };
-    let mut first: Vec<Vec<Candidate>> = std::thread::scope(|scope| {
-        let sources: [fn(&Want) -> Vec<Candidate>; 4] = [netease, qq, better_lyrics, bini_lyrics];
-        let running: Vec<_> = sources
-            .into_iter()
-            .map(|source| scope.spawn(move || source(want)))
-            .collect();
-        running
-            .into_iter()
-            .map(|run| run.join().unwrap_or_default())
-            .collect()
-    });
-    let mut names: Vec<String> = Vec::new();
-    for found in first.iter().flatten() {
-        let known = |name: &str| {
-            [&want.title, &want.cleaned]
-                .into_iter()
-                .chain(names.iter())
-                .any(|known| known.to_lowercase() == name.to_lowercase())
+    let names: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let kugou: Mutex<Vec<Candidate>> = Mutex::new(Vec::new());
+    let note = |found: &[Candidate]| {
+        let Ok(mut names) = names.lock() else {
+            return;
         };
-        if !found.title.is_empty() && !known(&found.title) {
-            names.push(found.title.clone());
+        for found in found {
+            let known = |name: &str| {
+                want.all_titles()
+                    .chain(names.iter())
+                    .any(|known| known.to_lowercase() == name.to_lowercase())
+            };
+            if !found.title.is_empty() && !known(&found.title) && names.len() < NAMES {
+                names.push(found.title.clone());
+            }
         }
-    }
-    let names = &names;
-    let video = &video;
-    let (kugou, unison, youtube) = std::thread::scope(|scope| {
-        let kugou = scope.spawn(move || legato(want, names));
-        let unison = scope.spawn(move || video.as_ref().map(|video| unison(video)).unwrap_or_default());
-        let youtube = scope.spawn(move || video.as_ref().map(|video| youtube(video)).unwrap_or_default());
-        (
-            kugou.join().unwrap_or_default(),
-            unison.join().unwrap_or_default(),
-            youtube.join().unwrap_or_default(),
-        )
+    };
+    std::thread::scope(|scope| {
+        let (note, kugou) = (&note, &kugou);
+        let sources: [(usize, fn(&Want) -> Vec<Candidate>); 4] =
+            [(1, netease), (2, qq), (3, better_lyrics), (4, bini_lyrics)];
+        for (slot, source) in sources {
+            scope.spawn(move || {
+                let found = source(want);
+                note(&found);
+                publish(slot, found);
+            });
+        }
+        scope.spawn(move || {
+            let found = legato(want, &want.aliases);
+            note(&found);
+            if let Ok(mut first) = kugou.lock() {
+                first.clone_from(&found);
+            }
+            publish(5, found);
+        });
+        if let Some(video) = &video {
+            scope.spawn(move || publish(6, unison(video)));
+            scope.spawn(move || publish(7, youtube(video)));
+        }
     });
-    // Netease, QQ, Better Lyrics, BiniLyrics, then Legato, then Unison and YouTube.
-    let mut all: Vec<Candidate> = first.drain(..).flatten().collect();
-    all.extend(kugou);
-    all.extend(unison);
-    all.extend(youtube);
-    all
+    let names = names.into_inner().unwrap_or_default();
+    if !names.is_empty() {
+        let mut found = kugou.into_inner().unwrap_or_default();
+        found.extend(legato(want, &names));
+        publish(5, found);
+    }
 }
+
+/// How long a service is asked for before what it has not answered is let go, so that a slow
+/// one does not hold the rest.
+const BUDGET: Duration = Duration::from_secs(8);
+
+/// How many searches a service is asked, for the song under its names.
+const SEARCHES: usize = 4;
+
+/// How many other names of a song are asked of KuGou.
+const NAMES: usize = 3;
 
 /// The song asked for.
 #[derive(Clone)]
@@ -125,32 +145,27 @@ impl Want {
     /// "逃亡 - Escape" does.
     fn with_aliases(&self, name: &str) -> Self {
         let mut aliases: Vec<String> = Vec::new();
-        let pieces = name
-            .split([' ', '(', ')', '（', '）', '/', '-', '–'])
-            .collect::<Vec<_>>();
-        // Words and the groups of them between the separators, as a title is both.
-        let mut candidates: Vec<String> = vec![name.to_string()];
         let marked = [" - ", " – ", " / ", "(", ")", "（", "）"]
             .iter()
             .fold(name.to_string(), |marked, separator| {
                 marked.replace(separator, "\u{1}")
             });
-        for part in marked.split('\u{1}') {
-            candidates.push(part.trim().to_string());
+        // What is named in each of the parts, and the whole where it is only one.
+        let mut candidates: Vec<String> = marked
+            .split('\u{1}')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        if candidates.len() != 1 {
+            candidates.push(name.to_string());
         }
-        candidates.extend(
-            pieces
-                .iter()
-                .filter(|word| !word.is_empty())
-                .map(|word| word.to_string()),
-        );
         for candidate in candidates {
             let lower = candidate.to_lowercase();
             let known = [&self.title, &self.cleaned]
                 .into_iter()
                 .chain(aliases.iter())
                 .any(|known| known.to_lowercase() == lower);
-            if candidate.chars().count() >= 2 && !known {
+            if candidate.chars().count() >= 2 && !known && aliases.len() < NAMES {
                 aliases.push(candidate);
             }
         }
@@ -190,6 +205,7 @@ impl Want {
                 }
             }
         }
+        searches.truncate(SEARCHES);
         searches
     }
 
@@ -245,9 +261,10 @@ fn names(item: &serde_json::Value, list: &str, key: &str) -> Vec<String> {
 
 /// NetEase: the takes of this song, with each word's time where it has them.
 fn netease(want: &Want) -> Vec<Candidate> {
+    let started = Instant::now();
     let mut found: Vec<Candidate> = Vec::new();
     for search in want.searches() {
-        if !found.is_empty() {
+        if !found.is_empty() || started.elapsed() > BUDGET {
             break;
         }
         let songs = get(
@@ -314,9 +331,10 @@ fn netease(want: &Want) -> Vec<Candidate> {
 /// QQ Music: the takes of this song, timed by line.
 fn qq(want: &Want) -> Vec<Candidate> {
     let referer = Some("https://y.qq.com/");
+    let started = Instant::now();
     let mut found: Vec<Candidate> = Vec::new();
     for search in want.searches() {
-        if !found.is_empty() {
+        if !found.is_empty() || started.elapsed() > BUDGET {
             break;
         }
         let songs = get_from(
@@ -432,6 +450,7 @@ fn better_lyrics(want: &Want) -> Vec<Candidate> {
 /// BiniLyrics (lrc.red): searched by title, and by artist where the title finds none, as it
 /// has no search for both together.
 fn bini_lyrics(want: &Want) -> Vec<Candidate> {
+    let started = Instant::now();
     let mut found: Vec<Candidate> = Vec::new();
     let queries: Vec<&str> = want
         .all_titles()
@@ -439,7 +458,7 @@ fn bini_lyrics(want: &Want) -> Vec<Candidate> {
         .chain([want.artist.as_str()])
         .collect();
     for query in queries {
-        if query.is_empty() || !found.is_empty() {
+        if query.is_empty() || !found.is_empty() || started.elapsed() > BUDGET {
             continue;
         }
         let hits = get(&format!("{BINI_LYRICS}/search.json"), &[("q", query.to_string())])
@@ -484,6 +503,7 @@ fn bini_lyrics(want: &Want) -> Vec<Candidate> {
 /// Legato, which is KuGou: its lyrics timed to the word where it has them, else by line. Asked
 /// by the title as given and by the other names `names` the song has.
 fn legato(want: &Want, names: &[String]) -> Vec<Candidate> {
+    let started = Instant::now();
     let mut found: Vec<Candidate> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     let asked: Vec<Want> = std::iter::once(want.clone_for(&want.cleaned))
@@ -492,6 +512,9 @@ fn legato(want: &Want, names: &[String]) -> Vec<Candidate> {
     for want in &asked {
         let keywords = std::iter::once(want.cleaned.clone()).chain(want.searches());
         for keyword in keywords {
+            if started.elapsed() > BUDGET {
+                return found;
+            }
             let songs = get(
                 KUGOU_SONGS,
                 &[
@@ -1135,6 +1158,7 @@ mod tests {
             ("Finale.", "eill", 242.0),
             ("Shape of You", "Ed Sheeran", 233.7),
             ("Escape", "Yorushika", 287.0),
+            ("Anata No Sobani.", "Riria.", 242.3),
             ("ヨルシカ - LIVE「晴る」", "ヨルシカ / n-buna Official", 278.8),
             // Nobody has this, whatever it is as long as.
             ("夜行列車", "月台樂團", 252.0),
@@ -1155,7 +1179,9 @@ mod tests {
                 }),
             ];
             for (name, source) in sources {
+                let started = std::time::Instant::now();
                 let found = source(&want);
+                let took = started.elapsed().as_secs_f64();
                 let shown: Vec<String> = found
                     .iter()
                     .map(|c| {
@@ -1173,11 +1199,23 @@ mod tests {
                         )
                     })
                     .collect();
-                println!("{title:>18} | {name:<8} {shown:?}");
+                println!("{title:>18} | {name:<8} {took:.1}s {shown:?}");
             }
-            let together = all(title, artist, seconds);
+            let started = std::time::Instant::now();
+            let first = std::sync::Mutex::new(None);
+            let result = crate::lyrics::fetch(title, artist, "", seconds, |found| {
+                let mut first = first.lock().unwrap();
+                if first.is_none() {
+                    *first = Some((started.elapsed().as_secs_f64(), found.len()));
+                }
+            });
+            let together = result.unwrap_or_default();
             let sources: Vec<&str> = together.iter().map(|c| c.source.as_str()).collect();
-            println!("{title:>18} | all      {sources:?}");
+            let first = *first.lock().unwrap();
+            println!(
+                "{title:>18} | all      first {first:?} done {:.1}s {sources:?}",
+                started.elapsed().as_secs_f64()
+            );
         }
     }
 

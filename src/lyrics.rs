@@ -338,37 +338,70 @@ pub enum Missing {
     Unreachable,
 }
 
+/// How many places the lyrics come from, which the takes are kept in the order of.
+pub const SLOTS: usize = 8;
+
 /// Every set of lyrics the services have for this song: LRCLIB's first, the one for this length
 /// at the head of them, then the others' (`lyric_sources`), which are often timed word by word.
-/// The others being down does not stop LRCLIB's, and LRCLIB being down is told, as the rest do
-/// not say whether there are none.
-pub fn fetch(title: &str, artist: &str, album: &str, duration: f64) -> Result<Vec<Candidate>, Missing> {
-    let (from_lrclib, others) = std::thread::scope(|scope| {
-        let others = scope.spawn(|| crate::lyric_sources::all(title, artist, duration));
-        let from_lrclib = fetch_lrclib(title, artist, album, duration);
-        (from_lrclib, others.join().unwrap_or_default())
-    });
-    let mut found = match from_lrclib {
-        Ok(found) => found,
-        Err(Missing::NotFound) if !others.is_empty() => Vec::new(),
-        Err(missing) => return Err(missing),
+/// What is found so far is told to `report` as each of them answers, the answer being all of it
+/// when they have. The others being down does not stop LRCLIB's, and LRCLIB being down is told,
+/// as the rest do not say whether there are none.
+pub fn fetch(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration: f64,
+    report: impl Fn(Vec<Candidate>) + Sync,
+) -> Result<Vec<Candidate>, Missing> {
+    let slots: std::sync::Mutex<Vec<Vec<Candidate>>> = std::sync::Mutex::new(vec![Vec::new(); SLOTS]);
+    let merged = || {
+        let slots = slots.lock().map(|slots| slots.clone()).unwrap_or_default();
+        unique(slots.into_iter().flatten().collect())
     };
-    found.extend(others);
-    // LRCLIB lists some of its takes more than once.
-    let mut kept: Vec<(String, i64, usize, usize)> = Vec::new();
-    found.retain(|c| {
-        let key = (
-            c.source.clone(),
-            c.duration.round() as i64,
-            c.synced.len(),
-            c.plain.len(),
-        );
-        !kept.contains(&key) && {
-            kept.push(key);
-            true
+    let publish = |slot: usize, found: Vec<Candidate>| {
+        if let Ok(mut slots) = slots.lock() {
+            slots[slot] = found;
         }
+        let so_far = merged();
+        if !so_far.is_empty() {
+            report(so_far);
+        }
+    };
+    let from_lrclib = std::thread::scope(|scope| {
+        let others = scope.spawn(|| crate::lyric_sources::all(title, artist, duration, &publish));
+        let from_lrclib = fetch_lrclib(title, artist, album, duration);
+        if let Ok(found) = &from_lrclib {
+            publish(0, found.clone());
+        }
+        drop(others.join());
+        from_lrclib
     });
-    Ok(found)
+    let found = merged();
+    match from_lrclib {
+        Ok(_) => Ok(found),
+        Err(Missing::NotFound) if !found.is_empty() => Ok(found),
+        Err(missing) => Err(missing),
+    }
+}
+
+/// `found` without the takes that are twice there, as LRCLIB lists some.
+fn unique(found: Vec<Candidate>) -> Vec<Candidate> {
+    let mut kept: Vec<(String, i64, usize, usize)> = Vec::new();
+    found
+        .into_iter()
+        .filter(|c| {
+            let key = (
+                c.source.clone(),
+                c.duration.round() as i64,
+                c.synced.len(),
+                c.plain.len(),
+            );
+            !kept.contains(&key) && {
+                kept.push(key);
+                true
+            }
+        })
+        .collect()
 }
 
 fn fetch_lrclib(title: &str, artist: &str, album: &str, duration: f64) -> Result<Vec<Candidate>, Missing> {

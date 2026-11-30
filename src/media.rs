@@ -282,6 +282,33 @@ pub enum Choice {
     Plain,
 }
 
+/// What the thread asking for a song's lyrics tells: some found, and then all.
+enum Update {
+    Partial(Vec<Candidate>),
+    Done(Result<(Vec<Candidate>, Option<bool>), Missing>),
+}
+
+/// What the user set on a song, as it is on `found` which may be other takes than it was set
+/// on: kept where the takes it was set on are among them, found again by what they are.
+fn carried(kept: &Song, found: Option<&[Candidate]>) -> (Alignment, Option<Choice>) {
+    let (Some(was), Some(found)) = (&kept.found, found) else {
+        return (Alignment::default(), None);
+    };
+    match &kept.choice {
+        Some(Choice::Candidate(index)) => {
+            let at = was
+                .get(*index)
+                .and_then(|take| found.iter().position(|now| now == take));
+            match at {
+                Some(at) => (kept.alignment.clone(), Some(Choice::Candidate(at))),
+                None => (Alignment::default(), None),
+            }
+        }
+        Some(Choice::Plain) => (kept.alignment.clone(), Some(Choice::Plain)),
+        None => (Alignment::default(), None),
+    }
+}
+
 /// What is kept of a song between sessions: its lyrics, and how the user set them.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Song {
@@ -357,7 +384,7 @@ pub struct NowPlaying {
     pub jumps: u32,
     /// The lyrics found for each song, and how the user set them, kept on disk.
     songs: HashMap<String, Song>,
-    asking: Option<(String, Receiver<Result<(Vec<Candidate>, Option<bool>), Missing>>)>,
+    asking: Option<(String, Receiver<Update>)>,
     unreachable: Option<(String, Instant)>,
     cover: Option<(String, Option<(ImageSurface, [Rgb; 3])>)>,
     cover_read: Option<(String, stacks::Reading)>,
@@ -485,48 +512,50 @@ impl NowPlaying {
     }
 
     fn ask_for_lyrics(&mut self, now: Instant) {
-        if let Some((asked, answer)) = &self.asking {
-            // Asked again for a source it was not asked of, what the user set is kept if the
-            // takes it was set on are the same; they may not be, and are not mended to fit.
-            let kept = self.songs.get(asked).cloned().unwrap_or_default();
-            let song = |found: Option<Vec<Candidate>>, release_live| {
-                let same = match (&kept.choice, &kept.found, &found) {
-                    (Some(Choice::Candidate(index)), Some(was), Some(now)) => {
-                        was.get(*index) == now.get(*index)
-                    }
-                    (Some(Choice::Plain), ..) => true,
-                    _ => false,
-                };
+        while let Some((asked, answer)) = &self.asking {
+            let asked = asked.clone();
+            // What was kept of the song, which what the user set on it stays with where the takes
+            // it was set on are still there.
+            let kept = self.songs.get(&asked).cloned().unwrap_or_default();
+            let song = |found: Option<Vec<Candidate>>, release_live, sources| {
+                let (alignment, choice) = carried(&kept, found.as_deref());
                 Song {
                     found,
                     release_live,
-                    sources: lyrics::SOURCES,
+                    sources,
                     asked: seconds_now(),
-                    alignment: if same {
-                        kept.alignment.clone()
-                    } else {
-                        Alignment::default()
-                    },
-                    choice: if same { kept.choice.clone() } else { None },
+                    alignment,
+                    choice,
                 }
             };
             match answer.try_recv() {
-                Ok(Ok((found, live))) => {
-                    self.songs.insert(asked.clone(), song(Some(found), live));
+                // Some of the sources have answered: what they found is shown, and asked for again
+                // if the rest do not come.
+                Ok(Update::Partial(found)) => {
+                    self.songs
+                        .insert(asked.clone(), song(Some(found), kept.release_live, 0));
+                    self.revision += 1;
+                }
+                Ok(Update::Done(Ok((found, live)))) => {
+                    self.songs
+                        .insert(asked.clone(), song(Some(found), live, lyrics::SOURCES));
                     self.revision += 1;
                     self.save();
+                    self.asking = None;
                 }
-                Ok(Err(Missing::NotFound)) => {
-                    self.songs.insert(asked.clone(), song(None, None));
+                Ok(Update::Done(Err(Missing::NotFound))) => {
+                    self.songs
+                        .insert(asked.clone(), song(None, None, lyrics::SOURCES));
                     self.revision += 1;
                     self.save();
+                    self.asking = None;
                 }
-                Ok(Err(Missing::Unreachable)) | Err(mpsc::TryRecvError::Disconnected) => {
-                    self.unreachable = Some((asked.clone(), now));
+                Ok(Update::Done(Err(Missing::Unreachable))) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.unreachable = Some((asked, now));
+                    self.asking = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
             }
-            self.asking = None;
         }
         let Some(player) = &self.player else {
             return;
@@ -549,7 +578,11 @@ impl NowPlaying {
         let started = std::thread::Builder::new()
             .name("nekoland-lyrics".into())
             .spawn(move || {
-                let found = lyrics::fetch(&title, &artist, &album, length).map(|found| {
+                let found = lyrics::fetch(&title, &artist, &album, length, |found| {
+                    drop(send.send(Update::Partial(found)));
+                    text::redraw_soon();
+                })
+                .map(|found| {
                     // Without this recording's own lyrics, its album's type tells whether it is live.
                     let matched = found.iter().any(|candidate| candidate.matches(length));
                     let live = (!matched && !album.is_empty())
@@ -557,7 +590,7 @@ impl NowPlaying {
                         .flatten();
                     (found, live)
                 });
-                drop(send.send(found));
+                drop(send.send(Update::Done(found)));
                 text::redraw_soon();
             });
         match started {
