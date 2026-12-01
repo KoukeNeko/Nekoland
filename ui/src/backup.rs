@@ -68,6 +68,10 @@ pub fn back_up(home: &Path, to: &Path) -> Result<(), String> {
     match status {
         // 24: files vanished while they were copied, as a program's own files do.
         Ok(status) if status.success() || status.code() == Some(24) => {}
+        // 23: some files could not be copied, as one unreadable file or a disk that cannot keep
+        // owners and permissions (exFAT) gives every time. The rest is still a backup, and
+        // left partial it would never become the one the next links to.
+        Ok(status) if status.code() == Some(23) => eprintln!("backup: some files were not copied ({status})"),
         Ok(status) => return Err(format!("rsync: {status}")),
         Err(err) => return Err(format!("rsync: {err}")),
     }
@@ -288,6 +292,24 @@ mod tests {
         let inode = |name: &PathBuf| std::fs::metadata(to.join(name).join("kept.txt")).unwrap().ino();
         assert_eq!(inode(&first), inode(&second));
         assert!(!to.join(&second).join(".cache/skipped").exists());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_does_not_undo_the_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = std::env::temp_dir().join(format!("nekoland-backup-unreadable-test-{}", std::process::id()));
+        let (home, to) = (scratch.join("home"), scratch.join("disk"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(home.join("kept.txt"), "kept").unwrap();
+        // Unreadable to anyone but root, it makes rsync end with 23.
+        std::fs::write(home.join("secret"), "secret").unwrap();
+        std::fs::set_permissions(home.join("secret"), std::fs::Permissions::from_mode(0)).unwrap();
+        back_up(&home, &to).unwrap();
+        let latest = to.join(LATEST);
+        assert!(latest.join("kept.txt").exists());
+        assert!(!to.join(format!("{}.partial", std::fs::read_link(&latest).unwrap().display())).exists());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 }
