@@ -147,6 +147,9 @@ sudo install -d /usr/local/share/nekoland
 git -C "$src" rev-parse HEAD | sudo tee /usr/local/share/nekoland/COMMIT >/dev/null
 printf '%s\n' "$src" | sudo tee /usr/local/share/nekoland/SOURCE >/dev/null
 sudo install -Dm 644 -t /usr/local/share/applications "$src"/shell/*.desktop
+# Folders open in Files, not in whichever installed program also lists them first, unless the
+# person picked another (GIO reads this for XDG_CURRENT_DESKTOP=Nekoland).
+sudo install -Dm 644 -t /usr/local/share/applications "$src"/shell/nekoland-mimeapps.list
 # GIO finds which program opens a kind of file from the folder's cache, not the files themselves.
 sudo update-desktop-database -q /usr/local/share/applications
 # Icons Files uses that Adwaita lacks; a theme that has its own still draws its own.
