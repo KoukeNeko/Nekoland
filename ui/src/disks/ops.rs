@@ -543,14 +543,20 @@ pub fn check(part: &Part) -> Option<Job> {
 
 pub fn image_create(disk: &Disk, file: &Path, zstd: bool) -> Job {
     let owner = format!("{}:{}", unsafe { libc::getuid() }, unsafe { libc::getgid() });
-    let script = if zstd {
-        "zstd -T0 -q -c -- \"$1\" > \"$2\" && chown \"$3\" \"$2\""
+    let copy = if zstd {
+        "zstd -T0 -q -c -- \"$1\" > \"$2\""
     } else {
-        "dd if=\"$1\" of=\"$2\" bs=4M status=none conv=fsync && chown \"$3\" \"$2\""
+        "dd if=\"$1\" of=\"$2\" bs=4M status=none conv=fsync"
     };
+    // A failed or cancelled copy takes its partial file, which root owns, away with it. The copy
+    // runs in the background because sh only runs a trap at once while it waits for one.
+    let script = format!(
+        "trap 'kill $! 2>/dev/null; wait; rm -f \"$2\"; exit 1' INT TERM; \
+        {copy} & wait $! && chown \"$3\" \"$2\" || {{ rm -f \"$2\"; exit 1; }}"
+    );
     Job::new(
         &format!("建立「{}」的映像檔", disk.title()),
-        vec![Step::root(&["sh", "-c", script, "sh", &disk.path, &file.to_string_lossy(), &owner])],
+        vec![Step::root(&["sh", "-c", &script, "sh", &disk.path, &file.to_string_lossy(), &owner])],
     )
 }
 
