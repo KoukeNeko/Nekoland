@@ -1,7 +1,7 @@
 //! Text and icons drawn by the compositor itself, for the overview and the menu bar.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicI32, Ordering},
@@ -668,10 +668,16 @@ fn look_for_icon(name: &str, extra_dir: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         // A path bypasses the icon theme, but the restyle of its file (snap apps give one)
-        // is kept in ours under the file's name.
-        let restyled = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| {
-            data_dirs().iter().find_map(|dir| indexed(&dir.join("icons/Nekoland")).get(stem).cloned())
-        });
+        // is kept in ours under the file's name. Only a desktop entry's own path has one: a
+        // name as plain as icon.png is another program's file too.
+        let restyled = entries()
+            .icon_paths
+            .contains(path)
+            .then(|| path.file_stem()?.to_str())
+            .flatten()
+            .and_then(|stem| {
+                data_dirs().iter().find_map(|dir| indexed(&dir.join("icons/Nekoland")).get(stem).cloned())
+            });
         return restyled.or_else(|| path.is_file().then(|| path.to_path_buf()));
     }
     // An application's own folder, as a status icon's, may have icons written to it at any
@@ -827,11 +833,12 @@ pub fn watch_applications() {
 }
 
 /// The applications' desktop entries, by the lowercased names of their files and the window
-/// classes they claim, the first found of each kept.
+/// classes they claim, the first found of each kept, and the icon files they name by path.
 #[derive(Default)]
 struct Entries {
     by_name: HashMap<String, Arc<String>>,
     by_class: HashMap<String, Arc<String>>,
+    icon_paths: HashSet<PathBuf>,
 }
 
 /// The desktop entries as last read, replaced when the applications change.
@@ -873,6 +880,8 @@ fn read_entries() -> Entries {
         for class in classes {
             entries.by_class.entry(class.trim().to_lowercase()).or_insert_with(|| text.clone());
         }
+        let icons = text.lines().filter_map(|line| line.strip_prefix("Icon="));
+        entries.icon_paths.extend(icons.map(|icon| PathBuf::from(icon.trim())).filter(|icon| icon.is_absolute()));
     }
     entries
 }
