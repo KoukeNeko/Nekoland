@@ -1,0 +1,61 @@
+/* Window buttons as traffic lights for GTK 3, as ../gtk/window-buttons.css has them for
+ * GTK 4: 14px circles 8px apart, each button 24px tall to press, the glyph shown on the
+ * one under the pointer; the header bar puts 6px between buttons, so each is 16px wide.
+ * Settings writes this to the person's GTK 3 stylesheet while the look is on, after the
+ * palette's colours as nekoland_close, nekoland_minimize and nekoland_maximize. GTK 3
+ * draws no circle on the icon, so it is a gradient on the button, a darker ring at its
+ * edge. */
+headerbar button.titlebutton,
+.titlebar button.titlebutton,
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover,
+headerbar button.titlebutton:backdrop,
+.titlebar button.titlebutton:backdrop {
+  min-width: 16px;
+  min-height: 24px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  color: transparent;
+}
+headerbar button.titlebutton image,
+.titlebar button.titlebutton image {
+  -gtk-icon-transform: scale(0.625);
+}
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close {
+  background-image: radial-gradient(circle 7px at center, @nekoland_close 6px, shade(@nekoland_close, 0.88) 6.5px, shade(@nekoland_close, 0.88) 6.6px, transparent 7px);
+}
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize {
+  background-image: radial-gradient(circle 7px at center, @nekoland_minimize 6px, shade(@nekoland_minimize, 0.88) 6.5px, shade(@nekoland_minimize, 0.88) 6.6px, transparent 7px);
+}
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize {
+  background-image: radial-gradient(circle 7px at center, @nekoland_maximize 6px, shade(@nekoland_maximize, 0.88) 6.5px, shade(@nekoland_maximize, 0.88) 6.6px, transparent 7px);
+}
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover {
+  color: rgba(0, 0, 0, 0.5);
+}
+headerbar button.titlebutton:active,
+.titlebar button.titlebutton:active {
+  color: rgba(0, 0, 0, 0.7);
+}
+/* A window that is not active has them in the button fill. */
+headerbar button.titlebutton:backdrop,
+.titlebar button.titlebutton:backdrop {
+  background-image: radial-gradient(circle 7px at center, @nekoland_fill 6px, @nekoland_line 6.5px, @nekoland_line 6.6px, transparent 7px);
+  color: transparent;
+}
+/* The close button at the bar's end is as far from the side as from the top. */
+headerbar button.titlebutton.close:last-child,
+.titlebar button.titlebutton.close:last-child {
+  margin-right: 9px;
+}
+headerbar button.titlebutton.close:first-child,
+.titlebar button.titlebutton.close:first-child {
+  margin-left: 9px;
+}

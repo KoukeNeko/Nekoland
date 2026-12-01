@@ -1,0 +1,40 @@
+/* Window buttons as traffic lights: close, minimize and maximize as 14px circles in the
+ * palette's colours, 8px apart, their glyphs shown while the pointer is over them, each
+ * button still 24px tall to press. Settings puts this after the look, with the palette
+ * chosen, window-buttons-soft.css or window-buttons-standard.css, before it. libadwaita
+ * draws the circle on the icon: 10px of glyph and 2px around it. */
+windowcontrols {
+  border-spacing: 0;
+}
+windowcontrols > button {
+  min-width: 22px;
+}
+windowcontrols > button > image {
+  -gtk-icon-size: 10px;
+  padding: 2px;
+  color: transparent;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+windowcontrols > button.close > image {
+  background-color: var(--nekoland-close);
+}
+windowcontrols > button.minimize > image {
+  background-color: var(--nekoland-minimize);
+}
+windowcontrols > button.maximize > image {
+  background-color: var(--nekoland-maximize);
+}
+windowcontrols:hover > button > image {
+  color: rgba(0, 0, 0, 0.5);
+}
+windowcontrols > button:active > image {
+  filter: brightness(82%);
+}
+/* A window that is not active has them in the button fill. */
+windowcontrols > button:backdrop > image {
+  background-color: var(--nekoland-fill);
+  box-shadow: inset 0 0 0 1px var(--nekoland-line);
+}
+windowcontrols:hover > button:backdrop > image {
+  color: transparent;
+}

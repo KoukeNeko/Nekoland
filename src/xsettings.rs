@@ -34,6 +34,9 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// The GTK 3 theme Settings chooses while Nekoland's look is on.
 const NEKOLAND_THEME: &str = "Nekoland";
 static NEKOLAND_LOOK: AtomicBool = AtomicBool::new(true);
+/// Whether GNOME's `button-layout` puts the window buttons before the title, as of the last
+/// time the settings were read.
+static BUTTONS_AT_START: AtomicBool = AtomicBool::new(false);
 /// Whether Nekoland chooses Qt's style in this session: Kvantum, drawing the look's theme,
 /// while the look is on.
 static QT_STYLE: AtomicBool = AtomicBool::new(false);
@@ -46,6 +49,12 @@ const KVANTUM_THEME: &str = "Nekoland";
 /// they would.
 pub fn is_nekoland_look() -> bool {
     NEKOLAND_LOOK.load(Ordering::Relaxed)
+}
+
+/// Whether window buttons are at the start of the title bar, where the bars Nekoland draws
+/// put them too.
+pub fn buttons_at_start() -> bool {
+    BUTTONS_AT_START.load(Ordering::Relaxed)
 }
 
 #[derive(Default, PartialEq, Debug)]
@@ -341,6 +350,8 @@ fn write() -> Option<PathBuf> {
     let values = read();
     let look = values.theme == NEKOLAND_THEME;
     NEKOLAND_LOOK.store(look, Ordering::Relaxed);
+    let start = values.buttons.split(':').next().is_some_and(|start| start.contains("close"));
+    BUTTONS_AT_START.store(start, Ordering::Relaxed);
     if look && QT_STYLE.load(Ordering::Relaxed) {
         choose_kvantum_theme(values.dark);
     }

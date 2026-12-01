@@ -395,6 +395,9 @@ pub struct Config {
     pub bar_blur: f64,
     pub glass_opacity: f64,
     pub glass_blur: f64,
+    /// How Nekoland's look draws window buttons, in GTK's programs and on the bars of X11
+    /// windows.
+    pub window_buttons: WindowButtons,
     pub natural_scroll: bool,
     pub tap_to_click: bool,
     /// From -1, slowest, to 1, fastest.
@@ -707,6 +710,20 @@ pub enum ClockStyle {
     Opaque,
     /// Drawn round with a line.
     Outline,
+}
+
+/// How Nekoland's look draws window buttons; the traffic lights' colours are those of
+/// shell/gtk/window-buttons-soft.css and window-buttons-standard.css.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowButtons {
+    /// Glyphs on circles of the button fill.
+    #[default]
+    Plain,
+    /// Traffic lights at half the Mac's saturation.
+    Soft,
+    /// Traffic lights in the Mac's colours.
+    Standard,
 }
 
 /// What marks a day that has events, in the clock's panel.
@@ -1181,6 +1198,7 @@ impl Default for Config {
             bar_blur: 0.5,
             glass_opacity: 0.8,
             glass_blur: 0.5,
+            window_buttons: WindowButtons::Plain,
             natural_scroll: false,
             tap_to_click: true,
             pointer_speed: 0.0,

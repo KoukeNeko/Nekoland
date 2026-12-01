@@ -1,0 +1,6 @@
+/* The traffic lights in the Mac's own colours, light and dark alike. */
+:root {
+  --nekoland-close: #ff5f57;
+  --nekoland-minimize: #febc2e;
+  --nekoland-maximize: #28c840;
+}

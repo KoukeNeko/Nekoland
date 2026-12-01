@@ -121,6 +121,7 @@ wallpaper and an input method. Every key is optional:
 | `menu_bar_background` | Whether the menu bar has its glass, or shows the desktop through it, its text dark or light as the wallpaper under it is; on unless set |
 | `dock_glass` | Whether the Dock is on glass or on its tint alone; on unless set |
 | `bar_opacity`, `bar_blur`, `glass_opacity`, `glass_blur` | How solid the tint over glass is, from 0 to 1, and how far its blur spreads what is behind it, from 0, none, to 1: of the menu bar and the Dock themselves, and of all other glass, menus, notifications, the Dock's popups, the overview, and behind windows, as GTK's menus and sidebars show it. 0.5 and 0.8, each blurred 0.5, unless set |
+| `window_buttons` | How Nekoland's look draws window buttons, in GTK's programs and on the bars it draws for X11 windows: `plain`, glyphs on grey circles; or traffic lights, close, minimize and maximize as 14px circles in red, yellow and green, their glyphs shown under the pointer, `soft` at half the Mac's saturation or `standard` in its colours. Settings' 外觀 page sets it, and which side of the title bar they are at, GNOME's `button-layout`. `plain` unless set |
 | `dock_size` | How big the Dock's icons are, from 24 to 96, the rest of it growing with them; 40 unless set, written back when the line between its icons is dragged |
 | `dock_position` | The edge the Dock is at: `left`, `bottom` or `right`; at the bottom unless set |
 | `dock_autohide` | Whether the Dock slides off its edge until the pointer reaches that edge, leaving windows the room; off unless set |
@@ -653,7 +654,8 @@ turns it on: it puts the file in `~/.config/gtk-4.0/nekoland/` and imports it fr
 It sets their text in Ubuntu Sans and Noto Sans CJK TC, as Nekoland's own is set.
 Windows have minimize, maximize and close at the right of the title bar with the look or
 without it: install.sh makes that GNOME's `button-layout` default in a Nekoland session, and
-a layout chosen by the user is kept. GTK reads that file as an application starts, so others take the change when opened again;
+a layout chosen by the user is kept; Settings' 外觀 page puts them at the left, as the Mac does, and
+turns them into traffic lights (`window_buttons`). GTK reads that file as an application starts, so others take the change when opened again;
 Settings shows it at once, and turned off it opens again without it. It needs GTK 4.20
 or later, the first to read CSS variables and `prefers-color-scheme` in a stylesheet.
 

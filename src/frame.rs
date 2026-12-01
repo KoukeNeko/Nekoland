@@ -29,6 +29,7 @@ use smithay::{
 
 use crate::{
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
+    config::WindowButtons,
     menubar,
     render::SceneElement,
     text::{self, Picture},
@@ -41,11 +42,20 @@ pub const TITLE_HEIGHT: i32 = 47;
 const GRIP: i32 = 6;
 const TOP_GRIP: i32 = 4;
 /// A button is a circle with room between it and the next, as GTK's window buttons are in
-/// the look; the last is as far from the bar's end.
-const BUTTON_WIDTH: i32 = 32;
-const BUTTON_INSET: i32 = 8;
-const BUTTON_RADIUS: f64 = 12.0;
+/// the look, and as far from the bar's end as its room says.
+struct ButtonShape {
+    width: i32,
+    inset: i32,
+    radius: f64,
+}
+/// The look's grey circles, 24px.
+const PLAIN_BUTTONS: ButtonShape = ButtonShape { width: 32, inset: 8, radius: 12.0 };
+/// Traffic lights, 14px and 8px apart, about as far from the bar's end as from its top.
+const LIGHTS: ButtonShape = ButtonShape { width: 22, inset: 12, radius: 7.0 };
 const BUTTONS: i32 = 3;
+/// The traffic lights' colours, as GTK's are given them.
+const SOFT_LIGHTS: &str = include_str!("../shell/gtk/window-buttons-soft.css");
+const STANDARD_LIGHTS: &str = include_str!("../shell/gtk/window-buttons-standard.css");
 const CORNER_RADIUS: f64 = 14.0;
 const TITLE_FONT: &str = "Bold 11";
 const GLYPH: f64 = 4.0;
@@ -138,13 +148,50 @@ struct Drawn {
     scale: i32,
     /// How round its top corners are, as the window's.
     radius: i32,
+    buttons: WindowButtons,
+    /// Whether the buttons are at the bar's start, else its end.
+    at_start: bool,
+}
+
+/// The buttons a bar is drawn with: traffic lights only in the look, as GTK's have them.
+fn button_shape(look: bool, buttons: WindowButtons) -> &'static ButtonShape {
+    if look && buttons != WindowButtons::Plain {
+        &LIGHTS
+    } else {
+        &PLAIN_BUTTONS
+    }
+}
+
+/// The buttons from the bar's end in: close nearest it, and at the start in the Mac's order.
+fn button_order(at_start: bool) -> [Hit; 3] {
+    if at_start {
+        [Hit::Close, Hit::Minimize, Hit::Maximize]
+    } else {
+        [Hit::Close, Hit::Maximize, Hit::Minimize]
+    }
+}
+
+/// The colour a palette's CSS gives `--nekoland-<name>`, in the dark media query when `dark`
+/// and the palette has one.
+fn palette_color(palette: &str, name: &str, dark: bool) -> Option<(f64, f64, f64)> {
+    let (light, dark_part) = palette.split_once("@media").unwrap_or((palette, ""));
+    let part = if dark && dark_part.contains("--nekoland-") { dark_part } else { light };
+    let (_, rest) = part.split_once(&format!("--nekoland-{name}:"))?;
+    let hex = rest.trim_start().strip_prefix('#')?.get(..6)?;
+    let channel = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok().map(|c| f64::from(c) / 255.0);
+    Some((channel(0)?, channel(2)?, channel(4)?))
 }
 
 #[derive(Default)]
 struct Cached(RefCell<Option<(Drawn, Picture)>>);
 
 /// Where `point` is on a bar `title` with the window's `content` under it, and its grips.
-fn hit_at(title: Rectangle<i32, Logical>, content: Rectangle<i32, Logical>, point: Point<f64, Logical>) -> Hit {
+fn hit_at(
+    title: Rectangle<i32, Logical>,
+    content: Rectangle<i32, Logical>,
+    point: Point<f64, Logical>,
+    (shape, at_start): (&ButtonShape, bool),
+) -> Hit {
     let mut edges = ResizeEdge::empty();
     if point.x < f64::from(title.loc.x) {
         edges |= ResizeEdge::LEFT;
@@ -161,12 +208,13 @@ fn hit_at(title: Rectangle<i32, Logical>, content: Rectangle<i32, Logical>, poin
     if !edges.is_empty() {
         return Hit::Edge(edges);
     }
-    match ((f64::from(title.loc.x + title.size.w - BUTTON_INSET) - point.x).max(0.0) / f64::from(BUTTON_WIDTH)) as i32 {
-        0 => Hit::Close,
-        1 => Hit::Maximize,
-        2 => Hit::Minimize,
-        _ => Hit::Title,
-    }
+    let from_end = if at_start {
+        point.x - f64::from(title.loc.x + shape.inset)
+    } else {
+        f64::from(title.loc.x + title.size.w - shape.inset) - point.x
+    };
+    let at = (from_end.max(0.0) / f64::from(shape.width)) as usize;
+    button_order(at_start).get(at).copied().unwrap_or(Hit::Title)
 }
 
 impl Nekoland {
@@ -244,6 +292,8 @@ impl Nekoland {
         if self.overview.is_some() {
             return None;
         }
+        let at_start = xsettings::buttons_at_start();
+        let buttons = (button_shape(xsettings::is_nekoland_look(), self.config.window_buttons), at_start);
         for window in self.space.elements().rev() {
             // A bar over the window's own is partly in the window; the program resizes itself.
             let covered = self.covered_title(window);
@@ -253,7 +303,7 @@ impl Nekoland {
                         (title.loc.x, title.loc.y + title.size.h).into(),
                         (title.size.w, window.geometry().size.h - covered).into(),
                     );
-                    return Some((window.clone(), hit_at(title, content, point)));
+                    return Some((window.clone(), hit_at(title, content, point, buttons)));
                 }
             }
             if self.space.element_bbox(window).is_some_and(|bbox| bbox.to_f64().contains(point)) {
@@ -274,7 +324,7 @@ impl Nekoland {
                 (title.size.w + 2 * GRIP, TITLE_HEIGHT + content.size.h + GRIP).into(),
             );
             if outer.to_f64().contains(point) {
-                return Some((window.clone(), hit_at(title, content, point)));
+                return Some((window.clone(), hit_at(title, content, point, buttons)));
             }
         }
         None
@@ -356,6 +406,8 @@ impl Nekoland {
             dark: self.menu_bar.dark,
             scale: text::picture_scale(),
             radius: (CORNER_RADIUS * crate::windows::roundness(window).0).round() as i32,
+            buttons: self.config.window_buttons,
+            at_start: xsettings::buttons_at_start(),
         };
         let cached = window.user_data().get_or_insert(Cached::default);
         let mut cached = cached.0.borrow_mut();
@@ -462,7 +514,8 @@ fn draw(drawn: &Drawn) -> Option<Picture> {
     cr.fill().ok()?;
 
     // The title between room as wide as the buttons on both sides, so that it is centred.
-    let room = f64::from(BUTTON_INSET + BUTTON_WIDTH * BUTTONS);
+    let shape = button_shape(drawn.look, drawn.buttons);
+    let room = f64::from(shape.inset + shape.width * BUTTONS);
     let layout = text::new_layout(&cr);
     layout.set_font_description(Some(&text::font(TITLE_FONT)));
     layout.set_text(&drawn.title);
@@ -470,39 +523,75 @@ fn draw(drawn: &Drawn) -> Option<Picture> {
     layout.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_alignment(pango::Alignment::Center);
     // A window too narrow for it goes without: its ellipsis alone would be on the buttons.
-    if width - 2.0 * room >= f64::from(BUTTON_WIDTH) {
+    if width - 2.0 * room >= f64::from(shape.width) {
         let (_, text_height) = layout.pixel_size();
         cr.move_to(room, (height - f64::from(text_height)) / 2.0);
         cr.set_source_rgba(ink.0, ink.1, ink.2, ink.3);
         pangocairo::functions::show_layout(&cr, &layout);
     }
 
-    // Minimize, maximize and close, as GTK's: a glyph on a circle of a tenth of its colour.
-    let middle = |from_right: i32| {
-        let x = width - f64::from(BUTTON_INSET + BUTTON_WIDTH * from_right) - f64::from(BUTTON_WIDTH) / 2.0;
-        (x, height / 2.0)
+    // The middle of the button `from_end` in from the bar's end the buttons are at.
+    let middle = |from_end: usize| {
+        let x = f64::from(shape.inset) + f64::from(shape.width) * (from_end as f64 + 0.5);
+        (if drawn.at_start { x } else { width - x }, height / 2.0)
     };
+    let radius = shape.radius.min(height / 2.0 - 2.0);
+    let order = button_order(drawn.at_start);
+    let palette = match drawn.buttons {
+        WindowButtons::Standard => STANDARD_LIGHTS,
+        _ => SOFT_LIGHTS,
+    };
+    if drawn.look && drawn.buttons != WindowButtons::Plain {
+        // Traffic lights, in a window that is not active in the button fill, each ringed a
+        // little darker. shortcut: no glyphs, as the bar has no hover.
+        for (from_end, hit) in order.iter().enumerate() {
+            let name = match hit {
+                Hit::Close => "close",
+                Hit::Minimize => "minimize",
+                _ => "maximize",
+            };
+            let (x, y) = middle(from_end);
+            cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+            match palette_color(palette, name, drawn.dark).filter(|_| drawn.focused) {
+                Some((r, g, b)) => cr.set_source_rgb(r, g, b),
+                None => cr.set_source_rgba(ink.0, ink.1, ink.2, ink.3 * 0.1),
+            }
+            cr.fill().ok()?;
+            cr.arc(x, y, radius - 0.5, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.12);
+            cr.set_line_width(1.0);
+            cr.stroke().ok()?;
+        }
+        drop(cr);
+        return text::picture(surface);
+    }
+
+    // Minimize, maximize and close, as GTK's: a glyph on a circle of a tenth of its colour.
     cr.set_source_rgba(ink.0, ink.1, ink.2, ink.3 * 0.1);
-    for button in 0..BUTTONS {
-        let (x, y) = middle(button);
-        cr.arc(x, y, BUTTON_RADIUS.min(height / 2.0 - 2.0), 0.0, std::f64::consts::TAU);
+    for from_end in 0..order.len() {
+        let (x, y) = middle(from_end);
+        cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
         cr.fill().ok()?;
     }
     cr.set_source_rgba(ink.0, ink.1, ink.2, ink.3);
     cr.set_line_width(1.5);
-    let (x, y) = middle(2);
-    cr.move_to(x - GLYPH, y);
-    cr.line_to(x + GLYPH, y);
-    cr.stroke().ok()?;
-    let (x, y) = middle(1);
-    cr.rectangle(x - GLYPH, y - GLYPH, 2.0 * GLYPH, 2.0 * GLYPH);
-    cr.stroke().ok()?;
-    let (x, y) = middle(0);
-    cr.move_to(x - GLYPH, y - GLYPH);
-    cr.line_to(x + GLYPH, y + GLYPH);
-    cr.move_to(x + GLYPH, y - GLYPH);
-    cr.line_to(x - GLYPH, y + GLYPH);
-    cr.stroke().ok()?;
+    for (from_end, hit) in order.iter().enumerate() {
+        let (x, y) = middle(from_end);
+        match hit {
+            Hit::Minimize => {
+                cr.move_to(x - GLYPH, y);
+                cr.line_to(x + GLYPH, y);
+            }
+            Hit::Maximize => cr.rectangle(x - GLYPH, y - GLYPH, 2.0 * GLYPH, 2.0 * GLYPH),
+            _ => {
+                cr.move_to(x - GLYPH, y - GLYPH);
+                cr.line_to(x + GLYPH, y + GLYPH);
+                cr.move_to(x + GLYPH, y - GLYPH);
+                cr.line_to(x - GLYPH, y + GLYPH);
+            }
+        }
+        cr.stroke().ok()?;
+    }
 
     drop(cr);
     text::picture(surface)
@@ -536,7 +625,7 @@ mod tests {
     fn a_bar_has_buttons_at_its_right_and_grips_around_it() {
         let title = Rectangle::new((100, 100).into(), (400, TITLE_HEIGHT).into());
         let content = Rectangle::new((100, 100 + TITLE_HEIGHT).into(), (400, 300).into());
-        let at = |x: f64, y: f64| hit_at(title, content, (x, y).into());
+        let at = |x: f64, y: f64| hit_at(title, content, (x, y).into(), (&PLAIN_BUTTONS, false));
         assert_eq!(at(480.0, 116.0), Hit::Close);
         assert_eq!(at(450.0, 116.0), Hit::Maximize);
         assert_eq!(at(420.0, 116.0), Hit::Minimize);
@@ -545,5 +634,31 @@ mod tests {
         assert_eq!(at(97.0, 200.0), Hit::Edge(ResizeEdge::LEFT));
         assert_eq!(at(503.0, 453.0), Hit::Edge(ResizeEdge::BOTTOM_RIGHT));
         assert_eq!(at(97.0, 101.0), Hit::Edge(ResizeEdge::TOP_LEFT));
+    }
+
+    #[test]
+    fn traffic_lights_are_at_the_start_in_the_macs_order() {
+        let title = Rectangle::new((100, 100).into(), (400, TITLE_HEIGHT).into());
+        let content = Rectangle::new((100, 100 + TITLE_HEIGHT).into(), (400, 300).into());
+        let at = |x: f64| hit_at(title, content, (x, 123.0).into(), (&LIGHTS, true));
+        // Their middles are 23, 45 and 67 from the bar's start.
+        assert_eq!(at(123.0), Hit::Close);
+        assert_eq!(at(145.0), Hit::Minimize);
+        assert_eq!(at(167.0), Hit::Maximize);
+        assert_eq!(at(200.0), Hit::Title);
+        let at_end = |x: f64| hit_at(title, content, (x, 123.0).into(), (&LIGHTS, false));
+        assert_eq!(at_end(477.0), Hit::Close);
+        assert_eq!(at_end(433.0), Hit::Minimize);
+    }
+
+    #[test]
+    fn a_palette_gives_its_light_and_dark_colours() {
+        let red = |palette, dark| palette_color(palette, "close", dark).map(|(r, _, _)| (r * 255.0).round() as u8);
+        assert_eq!(red(SOFT_LIGHTS, false), Some(0xd9));
+        assert_eq!(red(SOFT_LIGHTS, true), Some(0xe0));
+        assert_eq!(red(STANDARD_LIGHTS, true), Some(0xff));
+        for name in ["close", "minimize", "maximize"] {
+            assert!(palette_color(SOFT_LIGHTS, name, true).is_some() && palette_color(STANDARD_LIGHTS, name, false).is_some());
+        }
     }
 }

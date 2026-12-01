@@ -1,0 +1,13 @@
+/* The traffic lights at half the Mac's saturation, a little lighter in the dark. */
+:root {
+  --nekoland-close: #d9736a;
+  --nekoland-minimize: #d9b25e;
+  --nekoland-maximize: #7bae7f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --nekoland-close: #e07d74;
+    --nekoland-minimize: #e0bb6a;
+    --nekoland-maximize: #86b98a;
+  }
+}

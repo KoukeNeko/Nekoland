@@ -40,6 +40,7 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
     let provider = provider.clone();
     let read_at_start = look_read_at_start();
     let glass_look = provider.clone();
+    let button_look = provider.clone();
     look.connect_active_notify(move |row| {
         let on = row.is_active();
         if let Err(err) = set_gtk_look(on) {
@@ -84,6 +85,39 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
     scroll_bars.connect_active_notify(|row| set_interface("overlay-scrolling", &(!row.is_active()).to_string()));
     style.add(&scroll_bars);
     page.add(&style);
+
+    let buttons = group("視窗按鈕");
+    let button_style = adw::ComboRow::builder()
+        .title("樣式")
+        .model(&gtk::StringList::new(&["一般", "紅綠燈（柔和）", "紅綠燈（標準）"]))
+        .selected(config.choice(&WINDOW_BUTTONS, "window_buttons"))
+        .build();
+    button_style.connect_selected_notify(move |row| {
+        let Some(name) = WINDOW_BUTTONS.get(row.selected() as usize) else {
+            return;
+        };
+        set(&format!("window_buttons = {name:?}"));
+        WINDOW_BUTTON_STYLE.set(name);
+        if gtk_look_on() {
+            if let Err(err) = set_gtk_look(true) {
+                eprintln!("GTK look: {err}");
+            }
+            button_look.load_from_string(&look_for(adw::StyleManager::default().is_dark()));
+        }
+    });
+    buttons.add(&button_style);
+    let at_start = buttons_at_start(&output("gsettings", &["get", WM_PREFERENCES, "button-layout"]).unwrap_or_default());
+    let side = adw::ComboRow::builder()
+        .title("位置")
+        .model(&gtk::StringList::new(&["右側", "左側"]))
+        .selected(u32::from(at_start))
+        .build();
+    side.connect_selected_notify(|row| {
+        let layout = if row.selected() == 1 { BUTTONS_LEFT } else { BUTTONS_RIGHT };
+        run("gsettings", &["set", WM_PREFERENCES, "button-layout", layout]);
+    });
+    buttons.add(&side);
+    page.add(&buttons);
 
     let themes = group("");
     themes.add(&theme_row(config, "圖示主題", "icon_theme", "icon-theme", false));
@@ -278,14 +312,68 @@ pub(crate) const OLD_GTK_IMPORT: &str = "@import url(\"nekoland.css\");";
 /// The first GTK whose stylesheets read the look's variables and its dark media query.
 pub(crate) const GTK_LOOK_MINOR: u32 = 20;
 
-/// The look as GTK's user stylesheet takes it, with Nekoland's glass opacity.
+/// Nekoland's `window_buttons`: the look's grey circles, or traffic lights in one of two
+/// palettes.
+pub(crate) const WINDOW_BUTTONS: [&str; 3] = ["plain", "soft", "standard"];
+const BUTTON_RULES: &str = include_str!("../../../shell/gtk/window-buttons.css");
+const GTK3_BUTTON_RULES: &str = include_str!("../../../shell/gtk3/window-buttons.css");
+/// GNOME's `button-layout` with the buttons at the right, as install.sh makes the default,
+/// and at the left in the Mac's order.
+const BUTTONS_RIGHT: &str = "':minimize,maximize,close'";
+const BUTTONS_LEFT: &str = "'close,minimize,maximize:'";
+
+/// Whether a `button-layout` has the close button before the title.
+pub(crate) fn buttons_at_start(layout: &str) -> bool {
+    layout.trim().trim_matches('\'').split(':').next().is_some_and(|start| start.contains("close"))
+}
+
+/// The traffic lights' colours, as CSS variables light and dark, for a style that has them.
+fn button_palette(style: &str) -> Option<&'static str> {
+    match style {
+        "soft" => Some(include_str!("../../../shell/gtk/window-buttons-soft.css")),
+        "standard" => Some(include_str!("../../../shell/gtk/window-buttons-standard.css")),
+        _ => None,
+    }
+}
+
+/// The part of a stylesheet inside its dark media query, without the query.
+fn dark_part(css: &str) -> &str {
+    css.split_once("@media (prefers-color-scheme: dark) {")
+        .and_then(|(_, part)| part.trim_end().strip_suffix('}'))
+        .unwrap_or_default()
+}
+
+/// A colour a palette gives `--nekoland-<name>` outside its dark media query.
+fn light_color<'a>(palette: &'a str, name: &str) -> Option<&'a str> {
+    let light = palette.split("@media").next()?;
+    let (_, rest) = light.split_once(&format!("--nekoland-{name}:"))?;
+    Some(rest.split(';').next()?.trim())
+}
+
+/// The look as GTK's user stylesheet takes it, with Nekoland's glass opacity, font and
+/// window buttons.
 pub(crate) fn gtk_look() -> String {
     let opacity = GLASS_OPACITY.get() * 100.0;
     let font = UI_FONT.with_borrow(|font| css_family(font));
+    let buttons = button_palette(WINDOW_BUTTON_STYLE.get())
+        .map(|palette| format!("{palette}{BUTTON_RULES}"))
+        .unwrap_or_default();
     format!(
         "{GTK_LOOK}\n:root {{ --nekoland-glass-opacity: {opacity:.0}%; \
-         --nekoland-font: {font}, \"Noto Sans CJK TC\", sans-serif; }}\n"
+         --nekoland-font: {font}, \"Noto Sans CJK TC\", sans-serif; }}\n{buttons}"
     )
+}
+
+/// The traffic lights for GTK 3's user stylesheet, which has no variables: the palette's
+/// light colours named as the rules take them.
+// shortcut: GTK 3 programs get the light colours in the dark too; a dark copy would need its own file the dark theme imports.
+pub(crate) fn gtk3_look() -> Option<String> {
+    let palette = button_palette(WINDOW_BUTTON_STYLE.get())?;
+    let mut css = String::new();
+    for name in ["close", "minimize", "maximize"] {
+        css += &format!("@define-color nekoland_{name} {};\n", light_color(palette, name)?);
+    }
+    Some(css + GTK3_BUTTON_RULES)
 }
 
 /// A family's name as CSS quotes it; quotes and backslashes in it are left out.
@@ -296,12 +384,11 @@ pub(crate) fn css_family(family: &str) -> String {
 /// The look for a stylesheet Settings loads itself, which GTK reads light whatever the
 /// system is: when dark, its dark colours are put in outside their media query.
 pub(crate) fn look_for(dark: bool) -> String {
-    let dark_part = GTK_LOOK
-        .split_once("@media (prefers-color-scheme: dark) {")
-        .and_then(|(_, part)| part.trim_end().strip_suffix('}'))
-        .filter(|_| dark)
-        .unwrap_or_default();
-    format!("{}{dark_part}", gtk_look())
+    if !dark {
+        return gtk_look();
+    }
+    let buttons = button_palette(WINDOW_BUTTON_STYLE.get()).map(dark_part).unwrap_or_default();
+    format!("{}{}{buttons}", gtk_look(), dark_part(GTK_LOOK))
 }
 
 /// Where GTK 4 reads the user's stylesheet, and where Nekoland's goes beside it.
@@ -328,9 +415,15 @@ pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Resul
 }
 
 /// Imports Nekoland's look into GTK's user stylesheet, or takes it out again, keeping
-/// whatever else is there.
+/// whatever else is there; GTK 3's has the look's window buttons, when they are not its own.
 pub(crate) fn set_gtk_look(on: bool) -> std::io::Result<()> {
-    let dir = gtk_dir();
+    set_user_stylesheet(&gtk_dir(), on.then(gtk_look))?;
+    set_user_stylesheet(&gtk_dir().with_file_name("gtk-3.0"), gtk3_look().filter(|_| on))
+}
+
+/// Puts `look` in GTK's user stylesheet in `dir`, imported before its other rules, or takes
+/// it out for `None`.
+fn set_user_stylesheet(dir: &Path, look: Option<String>) -> std::io::Result<()> {
     let user = dir.join("gtk.css");
     let text = match std::fs::read_to_string(&user) {
         Ok(text) => text,
@@ -341,13 +434,14 @@ pub(crate) fn set_gtk_look(on: bool) -> std::io::Result<()> {
         .lines()
         .filter(|line| ![GTK_IMPORT, OLD_GTK_IMPORT].contains(&line.trim()))
         .collect();
-    let look = dir.join(GTK_LOOK_FILE);
-    if on {
-        std::fs::create_dir_all(look.parent().expect("a folder"))?;
-        write_atomic(&look, &gtk_look())?;
+    let file = dir.join(GTK_LOOK_FILE);
+    let on = look.is_some();
+    if let Some(look) = look {
+        std::fs::create_dir_all(file.parent().expect("a folder"))?;
+        write_atomic(&file, &look)?;
         // An import counts only before any rule.
         lines.insert(0, GTK_IMPORT);
-    } else if let Err(err) = std::fs::remove_file(&look) {
+    } else if let Err(err) = std::fs::remove_file(&file) {
         if err.kind() != std::io::ErrorKind::NotFound {
             return Err(err);
         }

@@ -344,6 +344,8 @@ thread_local! {
     static RESTART: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     /// Nekoland's `glass_opacity`, which the look gives GTK's menus and sidebars too.
     static GLASS_OPACITY: Cell<f64> = const { Cell::new(0.8) };
+    /// Nekoland's `window_buttons`, which the look gives GTK's window buttons too.
+    static WINDOW_BUTTON_STYLE: Cell<&'static str> = const { Cell::new("plain") };
     /// Nekoland's `font`, which the look gives GTK's text too.
     static UI_FONT: RefCell<String> = RefCell::new("Ubuntu Sans".into());
     /// The settings Settings changed itself, which its pages already show.
@@ -1161,6 +1163,7 @@ fn changed_elsewhere(
 /// Keeps what the custom look's stylesheet is drawn with up with the settings.
 fn remember_look(config: &Config) {
     GLASS_OPACITY.set(config.number("glass_opacity", 0.8));
+    WINDOW_BUTTON_STYLE.set(WINDOW_BUTTONS[config.choice(&WINDOW_BUTTONS, "window_buttons") as usize]);
     if !config.word("font").is_empty() {
         UI_FONT.set(config.word("font").to_string());
     }
@@ -3809,6 +3812,21 @@ mod tests {
         let added = &look_for(true)[gtk_look().len()..];
         assert!(added.contains("--nekoland-paper: #1b1b1e;"));
         assert!(!added.contains("@media"));
+    }
+
+    /// Traffic lights add their palette and rules to the look, dark colours for Settings'
+    /// own when dark, and GTK 3's the light colours by name.
+    #[test]
+    fn window_buttons_come_with_their_palette() {
+        WINDOW_BUTTON_STYLE.set("plain");
+        assert!(!gtk_look().contains("--nekoland-close") && gtk3_look().is_none());
+        WINDOW_BUTTON_STYLE.set("soft");
+        assert!(gtk_look().contains("--nekoland-close: #d9736a;") && gtk_look().contains("windowcontrols > button.close"));
+        assert!(look_for(true)[gtk_look().len()..].contains("--nekoland-close: #e07d74;"));
+        assert!(gtk3_look().unwrap().starts_with("@define-color nekoland_close #d9736a;\n"));
+        WINDOW_BUTTON_STYLE.set("plain");
+        assert!(buttons_at_start("'close,minimize,maximize:'"));
+        assert!(!buttons_at_start("'appmenu:minimize,maximize,close'"));
     }
 
     #[test]
