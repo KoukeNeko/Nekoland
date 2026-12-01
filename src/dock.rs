@@ -379,8 +379,8 @@ struct Folder {
     changed: i64,
     checked: Instant,
     items: Vec<Item>,
-    /// The items being read on a thread, and when the folder changed as they were.
-    reading: Option<(i64, stacks::FolderReading)>,
+    /// The folder being looked at, and read when it changed, on a thread.
+    reading: Option<stacks::FolderReading>,
 }
 
 /// A kept folder opened over the Dock.
@@ -1111,12 +1111,14 @@ impl Nekoland {
             }
         };
         let folder = &mut self.dock.folders[index];
-        if let Some((changed, reading)) = &folder.reading {
-            if let Some(mut items) = reading.lock().ok().and_then(|mut read| read.take()) {
-                // The order may have been changed while it was read.
-                stacks::sort_items(&mut items, folder.sort);
-                folder.items = items;
-                folder.changed = *changed;
+        if let Some(reading) = &folder.reading {
+            if let Some((changed, items)) = reading.lock().ok().and_then(|mut read| read.take()) {
+                if let Some(mut items) = items {
+                    // The order may have been changed while it was read.
+                    stacks::sort_items(&mut items, folder.sort);
+                    folder.items = items;
+                }
+                folder.changed = changed;
                 folder.reading = None;
             }
         }
@@ -1125,12 +1127,11 @@ impl Nekoland {
             folder.sort = sort;
         }
         if folder.reading.is_none() && folder.checked.elapsed() >= FOLDER_CHECK {
-            use std::os::unix::fs::MetadataExt;
-            let changed =
-                std::fs::metadata(path).map_or(0, |meta| meta.mtime_nsec() + meta.mtime() * 1_000_000_000);
-            if changed != folder.changed {
-                folder.reading = Some((changed, stacks::read_folder_on_a_thread(path.to_path_buf(), sort)));
-            }
+            folder.reading = Some(stacks::read_folder_on_a_thread(
+                path.to_path_buf(),
+                sort,
+                folder.changed,
+            ));
             folder.checked = Instant::now();
         }
         let folder = &self.dock.folders[index];

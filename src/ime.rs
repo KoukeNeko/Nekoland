@@ -10,7 +10,7 @@ use std::{
 };
 
 use smithay::reexports::calloop::channel::Sender;
-use zbus::{blocking::Connection, blocking::MessageIterator, zvariant::OwnedObjectPath, MatchRule};
+use zbus::{blocking::MessageIterator, zvariant::OwnedObjectPath, MatchRule};
 
 use crate::dbus::Event;
 
@@ -67,6 +67,9 @@ impl Ime {
 /// the compositor's thread, a new connection to the bus each time.
 const FCITX_RETRY: Duration = Duration::from_secs(5);
 
+/// How long Fcitx has to answer a call.
+const FCITX_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// When Fcitx was last looked for and not there.
 static MISSED: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -82,7 +85,9 @@ pub fn start(events: Sender<Event>) -> Option<Ime> {
 }
 
 fn connect(events: Sender<Event>) -> Option<Ime> {
-    let connection = Connection::session()
+    // Asked on the compositor's thread: a Fcitx that froze would otherwise freeze the desktop.
+    let connection = zbus::blocking::connection::Builder::session()
+        .and_then(|builder| builder.method_timeout(FCITX_TIMEOUT).build())
         .inspect_err(|err| tracing::warn!("input method: {err}"))
         .ok()?;
     let reply = connection

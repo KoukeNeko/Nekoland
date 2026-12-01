@@ -105,19 +105,25 @@ pub fn read_folder(folder: &Path, sort: Sort) -> Vec<Item> {
     items
 }
 
-/// The items read on a thread: `None` until it is done.
-pub type FolderReading = Arc<Mutex<Option<Vec<Item>>>>;
+/// When the folder changed, and its items when that was not as last read: `None` until the
+/// thread is done.
+pub type FolderReading = Arc<Mutex<Option<(i64, Option<Vec<Item>>)>>>;
 
-/// Reads what is in `folder` on a thread, as a folder of thousands holds the screen.
-pub fn read_folder_on_a_thread(folder: PathBuf, sort: Sort) -> FolderReading {
+/// Reads what is in `folder` on a thread when it changed since `changed`, as a folder of
+/// thousands holds the screen. Even when it is only looked at: on a network mount that
+/// stopped answering that would freeze the desktop.
+pub fn read_folder_on_a_thread(folder: PathBuf, sort: Sort, changed: i64) -> FolderReading {
     let read = Arc::new(Mutex::new(None));
     let into = read.clone();
     let spawned = std::thread::Builder::new()
         .name("nekoland-folder".into())
         .spawn(move || {
-            let items = read_folder(&folder, sort);
+            use std::os::unix::fs::MetadataExt;
+            let now =
+                std::fs::metadata(&folder).map_or(0, |meta| meta.mtime_nsec() + meta.mtime() * 1_000_000_000);
+            let items = (now != changed).then(|| read_folder(&folder, sort));
             if let Ok(mut read) = into.lock() {
-                *read = Some(items);
+                *read = Some((now, items));
             }
         });
     if let Err(err) = spawned {

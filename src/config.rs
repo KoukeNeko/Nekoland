@@ -1413,11 +1413,20 @@ pub fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     if let Ok(old) = std::fs::metadata(&target) {
         file.set_permissions(old.permissions())?;
     }
-    // On the disk before it takes the old one's place, for a power cut in between.
-    file.sync_all()?;
     std::fs::rename(&partial, &target)?;
-    // The rename itself is on the disk only once its folder is.
-    std::fs::File::open(target.parent().unwrap_or(&target))?.sync_all()
+    // Written to the disk on a thread, as a slow disk would hold up the frame each setting
+    // changes in; ext4 and Btrfs put a file renamed over another on the disk before the
+    // rename, for a power cut in between. The rename itself is there once its folder is.
+    let folder = std::fs::File::open(target.parent().unwrap_or(&target))?;
+    let spawned = std::thread::Builder::new().name("nekoland-sync".into()).spawn(move || {
+        if let Err(err) = file.sync_all().and_then(|()| folder.sync_all()) {
+            tracing::warn!("{}: {err}", target.display());
+        }
+    });
+    if let Err(err) = spawned {
+        tracing::warn!("not written to the disk yet: {err}");
+    }
+    Ok(())
 }
 
 /// The configuration text with its `key = [...]` setting, on one line or several, replaced,
