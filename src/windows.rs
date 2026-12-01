@@ -474,8 +474,9 @@ impl Nekoland {
     }
 
     pub fn focus_window(&mut self, window: &Window) {
-        // Whatever brought a window forward also picked it from the overview.
-        if self.overview.is_some() {
+        // Whatever brought a window forward also picked it from the overview. One already
+        // leaving, as after a launch from the app grid, takes no pick: the window is raised.
+        if self.overview.as_ref().is_some_and(|overview| !overview.closing) {
             self.close_overview(Some(window.clone()));
             return;
         }
