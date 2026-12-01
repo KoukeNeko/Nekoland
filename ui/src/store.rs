@@ -2377,15 +2377,17 @@ fn update_plan(found: &Updates) -> sources::Plan {
                 .to_vec(),
         );
     }
+    // The person's own go after the administrator's, so a failing brew does not hold back
+    // the system's updates.
     if found.user.iter().any(|(_, from, _)| from == "Flathub") {
-        plan.user.push(
+        plan.after.push(
             ["flatpak", "update", "--user", "-y", "--noninteractive"]
                 .map(String::from)
                 .to_vec(),
         );
     }
     if found.user.iter().any(|(_, from, _)| from == "brew") {
-        plan.user.push(["brew", "upgrade"].map(String::from).to_vec());
+        plan.after.push(["brew", "upgrade"].map(String::from).to_vec());
     }
     if !found.snaps.is_empty() {
         plan.admin.push(["snap", "refresh"].map(String::from).to_vec());
@@ -3575,4 +3577,28 @@ fn install_deb(store: &Rc<Store>, deb: &Rc<DebPage>, name: &str, standing: &deb:
             }
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_systems_updates_do_not_wait_on_the_persons() {
+        let entry = |name: &str, from: &str| (name.to_string(), from.to_string(), String::new());
+        let found = Updates {
+            admin: vec![entry("curl", "apt")],
+            user: vec![entry("org.gimp.GIMP", "Flathub"), entry("jq", "brew")],
+            snaps: vec!["firefox".into()],
+            ..Default::default()
+        };
+        let plan = update_plan(&found);
+        let programs = |commands: &[Vec<String>]| -> Vec<String> {
+            commands.iter().map(|command| command[0].clone()).collect()
+        };
+        assert!(plan.user.is_empty());
+        assert!(plan.admin[0].ends_with(&["--only-upgrade".to_string(), "curl".to_string()]));
+        assert_eq!(plan.admin.last().unwrap(), &["snap", "refresh"]);
+        assert_eq!(programs(&plan.after), ["flatpak", "brew"]);
+    }
 }

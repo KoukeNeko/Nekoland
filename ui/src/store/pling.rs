@@ -345,6 +345,8 @@ pub fn fetch(theme: &Theme, file: &File) -> Result<Vec<PathBuf>, String> {
         let unpacked_ok = unpack(&archive, &unpacked);
         let _ = std::fs::remove_file(&archive);
         if !unpacked_ok {
+            // Half unpacked, it could pass for the whole theme next time.
+            let _ = std::fs::remove_dir_all(&unpacked);
             return Err(format!("無法解開 {}", file.name));
         }
         found = themes_in(&unpacked, theme.look);
@@ -404,19 +406,42 @@ fn themes_in(root: &Path, look: Look) -> Vec<PathBuf> {
 pub fn install(theme: &Theme, file: &File) -> Result<Vec<String>, String> {
     let found = fetch(theme, file)?;
     let mut manifest = manifest();
-    let ours = manifest.get(&theme.id).cloned().unwrap_or_default();
     let dir = themes::user_dir();
     std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let copied = copy_folders(&found, &dir, &mut manifest, &theme.id);
+    // Kept even when a copy failed, so the folders already copied can still be removed.
+    save_manifest(&manifest)?;
+    let folders = copied?;
+    let mut all = installed_folders(&manifest, &theme.id, theme.look);
+    // The folders of this file first, the one the page applies.
+    all.sort_by_key(|name| !folders.contains(name));
+    Ok(all)
+}
+
+/// Copies the theme folders `found` into `dir`, noting each one copied under `id` in
+/// `manifest` as it goes.
+fn copy_folders(
+    found: &[PathBuf],
+    dir: &Path,
+    manifest: &mut Manifest,
+    id: &str,
+) -> Result<Vec<String>, String> {
+    let names: Vec<(&PathBuf, String)> = found
+        .iter()
+        .filter_map(|source| Some((source, source.file_name()?.to_str()?.to_string())))
+        .collect();
+    let ours = manifest.get(id).cloned().unwrap_or_default();
+    // Every name is looked at before any is copied, so another theme's name stops the
+    // install before it has put anything in place.
+    let taken = names.iter().find(|(_, name)| dir.join(name).exists() && !ours.contains(name));
+    if let Some((_, name)) = taken {
+        return Err(format!("已經有名為 {name} 的主題"));
+    }
+    let kept = manifest.entry(id.to_string()).or_default();
     let mut folders = Vec::new();
-    for source in &found {
-        let Some(name) = source.file_name().and_then(|n| n.to_str()).map(String::from) else {
-            continue;
-        };
+    for (source, name) in names {
         let target = dir.join(&name);
         if target.exists() {
-            if !ours.contains(&name) {
-                return Err(format!("已經有名為 {name} 的主題"));
-            }
             std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
         }
         // cp keeps the theme's own symbolic links, which icon themes are full of.
@@ -430,17 +455,11 @@ pub fn install(theme: &Theme, file: &File) -> Result<Vec<String>, String> {
         if !ok {
             return Err(format!("無法安裝 {name}"));
         }
+        kept.retain(|kept_name| *kept_name != name);
+        kept.push(name.clone());
         folders.push(name);
     }
-    let mut kept = ours;
-    kept.retain(|name| !folders.contains(name));
-    kept.extend(folders.iter().cloned());
-    manifest.insert(theme.id.clone(), kept);
-    save_manifest(&manifest)?;
-    let mut all = installed_folders(&manifest, &theme.id, theme.look);
-    // The folders of this file first, the one the page applies.
-    all.sort_by_key(|name| !folders.contains(name));
-    Ok(all)
+    Ok(folders)
 }
 
 /// Removes a theme's folders from the person's icon folders.
@@ -534,6 +553,25 @@ pub fn folder_path(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_that_stops_keeps_note_of_what_it_copied() {
+        let scratch = std::env::temp_dir().join(format!("nekoland-pling-test-{}", std::process::id()));
+        let (from, to) = (scratch.join("from"), scratch.join("icons"));
+        for folder in [from.join("Ice"), from.join("Taken"), to.join("Taken")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut manifest = Manifest::new();
+        // Another theme's folder: nothing is copied.
+        assert!(copy_folders(&[from.join("Ice"), from.join("Taken")], &to, &mut manifest, "1").is_err());
+        assert!(!to.join("Ice").exists());
+        assert!(manifest.is_empty());
+        // A copy that fails: the one before it is still the theme's.
+        assert!(copy_folders(&[from.join("Ice"), from.join("Gone")], &to, &mut manifest, "1").is_err());
+        assert!(to.join("Ice").is_dir());
+        assert_eq!(manifest["1"], ["Ice"]);
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
 
     #[test]
     fn descriptions_lose_their_html() {
