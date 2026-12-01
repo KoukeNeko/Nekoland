@@ -847,6 +847,9 @@ struct CursorState<G: AsFd + 'static> {
     framebuffer_exporter: GbmFramebufferExporter<G>,
     previous_output_transform: Option<Transform>,
     previous_output_scale: Option<Scale<f64>>,
+    /// The last element that could not be copied into a cursor buffer, and how it was to be
+    /// shown: until it changes, no buffer is made for it each frame only to be thrown away.
+    uncopyable: Option<(Id, CommitCounter, Size<i32, Physical>, Scale<f64>, Transform)>,
     #[cfg(feature = "renderer_pixman")]
     pixman_renderer: Option<PixmanRenderer>,
 }
@@ -1234,6 +1237,7 @@ where
                             framebuffer_exporter,
                             previous_output_scale: None,
                             previous_output_transform: None,
+                            uncopyable: None,
                             #[cfg(feature = "renderer_pixman")]
                             pixman_renderer,
                         }
@@ -1416,6 +1420,7 @@ where
                 framebuffer_exporter,
                 previous_output_scale: None,
                 previous_output_transform: None,
+                uncopyable: None,
                 #[cfg(feature = "renderer_pixman")]
                 pixman_renderer,
             }
@@ -3207,6 +3212,13 @@ where
             plane_info.handle
         );
 
+        #[cfg(not(feature = "renderer_pixman"))]
+        let attempt = (element.id().clone(), element.current_commit(), element_size, scale, output_transform);
+        #[cfg(not(feature = "renderer_pixman"))]
+        if cursor_state.uncopyable.as_ref() == Some(&attempt) {
+            return None;
+        }
+
         // if we fail to create a buffer we can just return false and
         // force the cursor to be rendered on the primary plane
         let mut cursor_buffer = match cursor_state.allocator.create_buffer(
@@ -3257,6 +3269,7 @@ where
             &mut cursor_buffer,
         ) {
             tracing::trace!("failed to copy element to cursor bo, skipping element on cursor plane");
+            cursor_state.uncopyable = Some(attempt);
             return None;
         }
 
