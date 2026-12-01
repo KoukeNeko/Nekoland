@@ -22,7 +22,7 @@
 
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
-use cairo::{Context, Format, ImageSurface};
+use cairo::{Context, Format, ImageSurface, LinearGradient};
 use gio::prelude::*;
 use serde::{Deserialize, Serialize};
 use smithay::{
@@ -98,6 +98,10 @@ const NAME_END: i32 = ICON_TOP + ICON + 8 + 16;
 const FOLDER_SPLIT: i32 = NAME_END + FOLDER_PADDING;
 /// The point an open folder's strip has up at its icon: how tall, and half as wide again.
 const FOLDER_NOTCH: i32 = 12;
+/// How far in from an open folder's top and bottom edges its strip darkens, and how dark it
+/// is at them.
+const FOLDER_SHADE: i32 = 14;
+const FOLDER_SHADE_ALPHA: f64 = 0.25;
 const ARRANGEMENT: &str = "app-grid.toml";
 
 #[derive(Clone)]
@@ -410,6 +414,9 @@ struct OpenFolder {
     cells: Vec<Cell>,
     glides: HashMap<Entry, Glide>,
     picture: Option<Picture>,
+    /// Its bottom edge, apart from the strip, to go with the strip's bottom as it opens: the
+    /// strip's picture shows only its top while it is shorter.
+    bottom: Option<Picture>,
     drawn: Option<FolderDrawn>,
 }
 
@@ -425,6 +432,7 @@ impl OpenFolder {
             cells: Vec::new(),
             glides: HashMap::new(),
             picture: None,
+            bottom: None,
             drawn: None,
         }
     }
@@ -492,7 +500,7 @@ pub struct AppGrid {
     held_picture: Option<Picture>,
     /// The tint over the glass behind it all, as large as the output.
     tint: SolidColorBuffer,
-    ids: [Id; 7],
+    ids: [Id; 8],
 }
 
 /// The glass behind the applications: the desktop blurred, under a dark tint.
@@ -1385,6 +1393,7 @@ impl Nekoland {
         let key = (panel.size, name, open.renaming, place.title_x(), notch, (pages, page));
         if open.drawn.as_ref() != Some(&key) || open.picture.is_none() {
             open.picture = draw_folder(&key);
+            open.bottom = draw_folder_bottom(key.0.w);
             open.drawn = Some(key);
         }
         for wanted in &wanted {
@@ -1497,6 +1506,19 @@ impl Nekoland {
                     rect: Rectangle::new(
                         (place.panel.loc.x, top.round() as i32 - FOLDER_NOTCH).into(),
                         (place.panel.size.w, FOLDER_NOTCH + height.round() as i32).into(),
+                    ),
+                    glass: None,
+                    alpha: 1.0,
+                    picture,
+                });
+            }
+            if let Some(picture) = open.bottom.as_ref().filter(|_| height >= f64::from(FOLDER_SHADE)) {
+                front.push(Overlay {
+                    fade: alpha,
+                    id: &apps.ids[7],
+                    rect: Rectangle::new(
+                        (place.panel.loc.x, (top + height).round() as i32 - FOLDER_SHADE).into(),
+                        picture.size,
                     ),
                     glass: None,
                     alpha: 1.0,
@@ -2400,25 +2422,19 @@ fn draw_folder((size, name, renaming, title_x, notch, (pages, lit)): &FolderDraw
         cr.line_to(0.0, bottom);
         cr.close_path();
         cr.clip_preserve();
-        // Let into the pages: darker than they are, and darker yet under its edges.
+        // Let into the pages: darker than they are, and darker yet under its top edge, in one
+        // smooth fall rather than steps that show as bands. Its bottom edge is drawn apart.
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.34);
         cr.fill().ok()?;
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.07);
-        for spread in [4.0, 10.0, 18.0, 28.0] {
-            cr.set_line_width(spread);
-            edge();
-            cr.stroke().ok()?;
-            cr.move_to(0.0, bottom);
-            cr.line_to(width, bottom);
-            cr.stroke().ok()?;
-        }
+        let shade = LinearGradient::new(0.0, top, 0.0, top + f64::from(FOLDER_SHADE));
+        shade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, FOLDER_SHADE_ALPHA);
+        shade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        cr.set_source(&shade).ok()?;
+        cr.rectangle(0.0, top, width, f64::from(FOLDER_SHADE));
+        cr.fill().ok()?;
         cr.set_line_width(2.0);
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.4);
         edge();
-        cr.stroke().ok()?;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
-        cr.move_to(0.0, bottom);
-        cr.line_to(width, bottom);
         cr.stroke().ok()?;
 
         let title = text_layout(&cr, name, 14.0);
@@ -2448,6 +2464,24 @@ fn draw_folder((size, name, renaming, title_x, notch, (pages, lit)): &FolderDraw
                 cr.fill().ok()?;
             }
         }
+    }
+    text::picture(surface)
+}
+
+/// An open folder's bottom edge: the strip darkening down to it, and a line of light along it.
+fn draw_folder_bottom(width: i32) -> Option<Picture> {
+    let surface = text::canvas(width, FOLDER_SHADE).ok()?;
+    {
+        let cr = Context::new(&surface).ok()?;
+        let (width, height) = (f64::from(width), f64::from(FOLDER_SHADE));
+        let shade = LinearGradient::new(0.0, 0.0, 0.0, height);
+        shade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        shade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, FOLDER_SHADE_ALPHA);
+        cr.set_source(&shade).ok()?;
+        cr.paint().ok()?;
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+        cr.rectangle(0.0, height - 1.0, width, 1.0);
+        cr.fill().ok()?;
     }
     text::picture(surface)
 }
