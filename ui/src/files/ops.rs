@@ -17,7 +17,10 @@ use gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
 use gtk::{gdk, gio, glib};
 
 use crate::{
-    browse::{bookmarks_path, free_name, info_file, is_dir, parse_bookmarks, size_of},
+    browse::{
+        bookmarks_path, bookmarks_text, free_name, info_file, is_dir, parse_bookmarks, save_bookmarks,
+        size_of,
+    },
     pane::{Pane, Where},
     rename, tags,
     undo::{self, Change},
@@ -614,6 +617,14 @@ fn transferred(
             sources
                 .iter()
                 .filter(|source| std::fs::symlink_metadata(source).is_err())
+                // shortcut: one whose name was taken there was merged, kept under another name or
+                // put in the place of what was there, which moving it back would not undo; the
+                // undo is left out for it until nekoland-fileop says where each item went.
+                .filter(|source| {
+                    source
+                        .file_name()
+                        .is_some_and(|name| !names_before.contains(name))
+                })
                 .filter_map(|source| Some((source.clone(), folder.join(source.file_name()?))))
                 .filter(|(_, moved)| std::fs::symlink_metadata(moved).is_ok())
                 .collect(),
@@ -1093,14 +1104,14 @@ pub fn compress(win: &Rc<Window>, pane: &Rc<Pane>, files: &[gio::File]) {
     let Some(folder) = files.first().and_then(|f| f.parent()).and_then(|p| p.path()) else {
         return;
     };
-    let names: Vec<String> = files
-        .iter()
-        .filter_map(|f| f.basename())
-        .map(|b| b.to_string_lossy().into_owned())
-        .collect();
+    let names: Vec<PathBuf> = files.iter().filter_map(|f| f.basename()).collect();
     let name = match names.as_slice() {
-        [one] => format!("{one}.zip"),
-        _ => "封存.zip".to_string(),
+        [one] => {
+            let mut name = one.clone().into_os_string();
+            name.push(".zip");
+            name
+        }
+        _ => "封存.zip".into(),
     };
     let target = folder.join(name);
     let target = if target.exists() {
@@ -1534,27 +1545,13 @@ fn bookmarks_placed(text: &str, uri: &str, before: Option<&str>) -> String {
 /// The bookmarks file's text, empty when there is none yet. One that cannot be read is not
 /// written over either.
 fn read_bookmarks(win: &Rc<Window>, path: &Path) -> Option<String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-        Err(err) => {
-            win.alert("無法更改側欄", Some(&err.to_string()));
-            None
-        }
-    }
+    bookmarks_text(path)
+        .map_err(|err| win.alert("無法更改側欄", Some(&err.to_string())))
+        .ok()
 }
 
 fn write_bookmarks(win: &Rc<Window>, path: &Path, text: &str) {
-    // Written beside it and moved over it, so a failure leaves the bookmarks as they were;
-    // over the file a link there points to, as one from a dotfiles folder.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let temporary = target.with_file_name(".bookmarks.partial");
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&temporary, text))
-        .and_then(|()| std::fs::rename(&temporary, &target));
-    match written {
+    match save_bookmarks(path, text) {
         Ok(()) => win.places_changed(),
         Err(err) => win.alert("無法更改側欄", Some(&err.to_string())),
     }

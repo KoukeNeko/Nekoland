@@ -123,15 +123,20 @@ pub fn watch(app: &adw::Application) {
 fn save_records(records: &[Map<String, Value>]) -> Result<(), String> {
     let path = browse::hamasen_servers_path();
     let text = serde_json::to_string_pretty(records).map_err(|e| e.to_string())?;
+    // Written beside it and moved over it, so a failure leaves the list as it was; over the
+    // file a link there points to.
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let partial = path.with_extension("json.partial");
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, text))
+        .and_then(|()| std::fs::write(&partial, text))
+        .and_then(|()| std::fs::rename(&partial, &path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Puts the record in the list, in its place when it is there already.
 fn put(record: Map<String, Value>) -> Result<(), String> {
-    let mut records = hamasen_records();
+    let mut records = hamasen_records()?;
     let id = record.get("id").cloned();
     match records.iter_mut().find(|r| r.get("id") == id.as_ref()) {
         Some(kept) => *kept = record,
@@ -216,7 +221,10 @@ fn ssh_config_hosts(text: &str) -> Vec<String> {
 
 pub fn import_ssh(win: &Rc<Window>) {
     let text = std::fs::read_to_string(browse::home().join(".ssh/config")).unwrap_or_default();
-    let mut records = hamasen_records();
+    let mut records = match hamasen_records() {
+        Ok(records) => records,
+        Err(why) => return win.alert("無法儲存伺服器", Some(&why)),
+    };
     let known: HashSet<String> = records
         .iter()
         .filter(|r| r.get("scheme").and_then(Value::as_str) == Some("sftp"))
@@ -245,7 +253,10 @@ pub fn delete(win: &Rc<Window>, server: Server) {
     let weak = Rc::downgrade(win);
     alert::confirm(&win.window, &title, None, "刪除", move || {
         let Some(win) = weak.upgrade() else { return };
-        let mut records = hamasen_records();
+        let mut records = match hamasen_records() {
+            Ok(records) => records,
+            Err(why) => return win.alert("無法刪除伺服器", Some(&why)),
+        };
         records.retain(|r| r.get("id").and_then(Value::as_str) != Some(server.id.as_str()));
         if let Err(why) = save_records(&records) {
             return win.alert("無法刪除伺服器", Some(&why));

@@ -77,6 +77,25 @@ pub fn bookmarks_path() -> PathBuf {
     glib::user_config_dir().join("gtk-3.0/bookmarks")
 }
 
+/// The bookmarks file's text, empty when there is none yet.
+pub fn bookmarks_text(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read,
+    }
+}
+
+pub fn save_bookmarks(path: &Path, text: &str) -> std::io::Result<()> {
+    // Written beside it and moved over it, so a failure leaves the bookmarks as they were;
+    // over the file a link there points to, as one from a dotfiles folder.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let temporary = target.with_file_name(".bookmarks.partial");
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&temporary, text))
+        .and_then(|()| std::fs::rename(&temporary, &target))
+}
+
 /// Where the servers GVfs has no backend for are mounted, each a FUSE folder rclone serves.
 pub fn hamasen_root() -> PathBuf {
     home().join("Hamasen")
@@ -169,22 +188,28 @@ pub fn hamasen_servers_path() -> PathBuf {
 
 /// The list as it is kept, Hamasen's own until Files first saves one; empty when there is
 /// none yet.
-pub fn hamasen_records() -> Vec<serde_json::Map<String, serde_json::Value>> {
+pub fn hamasen_records() -> Result<Vec<serde_json::Map<String, serde_json::Value>>, String> {
     let path = Some(hamasen_servers_path())
         .filter(|path| path.exists())
         .unwrap_or_else(|| glib::user_config_dir().join("hamasen/servers.json"));
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
     };
-    serde_json::from_str(&text).unwrap_or_else(|err| {
-        eprintln!("nekoland: cannot read {}: {err}", path.display());
-        Vec::new()
-    })
+    serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 /// The servers set up in Hamasen's list, in its order.
 pub fn hamasen_servers() -> Vec<Server> {
-    hamasen_records().into_iter().filter_map(hamasen_server).collect()
+    hamasen_records()
+        .unwrap_or_else(|err| {
+            eprintln!("nekoland: cannot read {err}");
+            Vec::new()
+        })
+        .into_iter()
+        .filter_map(hamasen_server)
+        .collect()
 }
 
 /// A server as Hamasen keeps it: where it mounts it is its `server_uri` and `mount_path`.

@@ -236,8 +236,12 @@ async fn mount_rclone(server: &Server, cancellable: &gio::Cancellable) -> Result
 pub fn set_bookmark(server: &Server, present: bool) {
     let path = browse::bookmarks_path();
     let line = format!("{} {}", server.location.uri(), server.name);
-    let mut lines: Vec<String> = std::fs::read_to_string(&path)
-        .unwrap_or_default()
+    // One that cannot be read is not written over.
+    let text = match browse::bookmarks_text(&path) {
+        Ok(text) => text,
+        Err(err) => return eprintln!("nekoland-files: cannot read {}: {err}", path.display()),
+    };
+    let mut lines: Vec<String> = text
         .lines()
         .filter(|kept| *kept != line)
         .map(str::to_owned)
@@ -246,11 +250,7 @@ pub fn set_bookmark(server: &Server, present: bool) {
         lines.push(line);
     }
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, text));
-    if let Err(err) = written {
+    if let Err(err) = browse::save_bookmarks(&path, &text) {
         eprintln!("nekoland-files: cannot save {}: {err}", path.display());
     }
 }

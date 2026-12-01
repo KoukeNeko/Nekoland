@@ -76,8 +76,8 @@ enum Answer {
 }
 
 fn main() -> glib::ExitCode {
-    let mut args = std::env::args().skip(1);
-    let verb = match args.next().as_deref() {
+    let mut args = std::env::args_os().skip(1);
+    let verb = match args.next().as_deref().and_then(|verb| verb.to_str()) {
         Some("copy") => Verb::Copy,
         Some("move") => Verb::Move,
         _ => {
@@ -742,10 +742,17 @@ impl Work {
                     file: file.clone(),
                 });
             };
-            match verb {
+            // What a copy stopped or failed midway left under the name is taken away, or trying
+            // again would find it there; a file that was there before is not.
+            let fresh = !overwrite && std::fs::symlink_metadata(to).is_err();
+            let done = match verb {
                 Verb::Copy => source.copy(&target, flags, Some(cancellable), Some(&mut progress)),
                 Verb::Move => source.move_(&target, flags, Some(cancellable), Some(&mut progress)),
+            };
+            if done.is_err() && fresh {
+                let _ = std::fs::remove_file(to);
             }
+            done
         })?;
         self.done = base + size;
         self.send(Update::Progress {
