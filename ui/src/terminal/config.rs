@@ -2,7 +2,12 @@
 //! file takes its default, so a file from an older version still loads.
 
 use super::lang::tr;
-use std::{cell::RefCell, collections::BTreeMap, fs, io, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
@@ -431,21 +436,23 @@ pub fn path() -> PathBuf {
 }
 
 fn load() -> Config {
-    match fs::read_to_string(path()) {
-        Ok(text) => parse(&text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Config::default(),
-        Err(error) => {
-            eprintln!("nekoland-terminal: could not read {}: {error}", path().display());
-            Config::default()
-        }
+    read(&path()).unwrap_or_else(|error| {
+        eprintln!("nekoland-terminal: {error}, using the defaults");
+        Config::default()
+    })
+}
+
+/// The settings in the file at `path`, the defaults when there is none yet.
+fn read(path: &Path) -> Result<Config, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text).map_err(|error| format!("{} is not valid: {error}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(error) => Err(format!("could not read {}: {error}", path.display())),
     }
 }
 
-fn parse(text: &str) -> Config {
-    serde_json::from_str(text).unwrap_or_else(|error| {
-        eprintln!("nekoland-terminal: {} is not valid, using the defaults: {error}", path().display());
-        Config::default()
-    })
+fn parse(text: &str) -> serde_json::Result<Config> {
+    serde_json::from_str(text)
 }
 
 pub fn save(config: &Config) -> io::Result<()> {
@@ -463,13 +470,24 @@ pub fn current() -> Config {
 
 /// Changes the settings and writes them out.
 pub fn update(change: impl FnOnce(&mut Config)) {
+    // Read again first, so what was written in the file by hand since is kept; a file that
+    // does not read is not written over, and the change holds only until the terminal quits.
+    let saved = read(&path());
     let config = CURRENT.with_borrow_mut(|config| {
+        if let Ok(saved) = &saved {
+            *config = saved.clone();
+        }
         change(config);
         config.clone()
     });
     GENERATION.set(GENERATION.get() + 1);
-    if let Err(error) = save(&config) {
-        eprintln!("nekoland-terminal: could not save {}: {error}", path().display());
+    match saved {
+        Ok(_) => {
+            if let Err(error) = save(&config) {
+                eprintln!("nekoland-terminal: could not save {}: {error}", path().display());
+            }
+        }
+        Err(error) => eprintln!("nekoland-terminal: {error}, not saving the change"),
     }
 }
 
@@ -479,7 +497,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_takes_its_default() {
-        let config = parse(r#"{ "scheme": "Nord", "fontSize": 12 }"#);
+        let config = parse(r#"{ "scheme": "Nord", "fontSize": 12 }"#).unwrap();
         assert_eq!(config.scheme, "Nord");
         assert_eq!(config.font_size, 12.0);
         assert_eq!(config.line_height, Config::default().line_height);
@@ -497,6 +515,17 @@ mod tests {
             ..Config::default()
         };
         let text = serde_json::to_string(&config).unwrap();
-        assert_eq!(parse(&text), config);
+        assert_eq!(parse(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_not_taken_for_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("nekoland-terminal-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("terminal.json");
+        assert_eq!(read(&file), Ok(Config::default()));
+        fs::write(&file, r#"{ "scheme": "Nord", "#).unwrap();
+        assert!(read(&file).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

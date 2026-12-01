@@ -930,10 +930,15 @@ fn file_button(title: &gtk::Label) -> gtk::Button {
         .margin_bottom(6)
         .build();
     button.connect_clicked(|button| {
-        // The file is written out first: until a setting changes there may be none to open.
-        if let Err(error) = config::save(&config::current()) {
-            eprintln!("nekoland-terminal: could not write {}: {error}", config::path().display());
-            return;
+        // Until a setting changes there may be no file to open; one there may hold hand edits.
+        if !config::path().exists() {
+            if let Err(error) = config::save(&config::current()) {
+                eprintln!(
+                    "nekoland-terminal: could not write {}: {error}",
+                    config::path().display()
+                );
+                return;
+            }
         }
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(config::path())));
         let window = button.root().and_downcast::<gtk::Window>();
