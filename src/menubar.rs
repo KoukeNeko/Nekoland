@@ -1874,6 +1874,7 @@ impl Nekoland {
             Event::Launcher { sender, app_id, update } => self.dock_launcher(sender, app_id, update),
             Event::LauncherGone(sender) => self.dock_launcher_gone(&sender),
             Event::Orientation(orientation) => self.orientation_changed(orientation),
+            Event::Sleeping(sleeping) => self.prepare_for_sleep(sleeping),
             Event::Sound(volume) => {
                 bar.sound = volume;
                 bar.items_revision += 1;

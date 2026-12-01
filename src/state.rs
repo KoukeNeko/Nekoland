@@ -85,6 +85,9 @@ pub struct Nekoland {
     /// Whether this is an xrdp session: drawn in the X server xrdp started, for a computer
     /// elsewhere, so this one is not put to sleep from it.
     pub remote: bool,
+    /// Whether this is the session at the computer, which starts locked again when it ended
+    /// locked.
+    pub keeps_lock: bool,
     /// The shells of Nekoland's own services that read the clipboard, such as the
     /// launcher's history, which need not ask.
     pub clipboard_services: Vec<u32>,
@@ -270,6 +273,7 @@ impl Nekoland {
             last_input: start_time,
             screens_off: false,
             remote: std::env::var_os("XRDP_SESSION").is_some(),
+            keeps_lock: false,
             clipboard_services: Vec::new(),
             night_shift: false,
             night_shift_available: false,

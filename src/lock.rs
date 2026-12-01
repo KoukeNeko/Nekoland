@@ -94,6 +94,20 @@ fn locker_pin_tries() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("nekoland-lock-pin-tries"))
 }
 
+/// Marks the session at the computer locked, from its lock to its unlock, in the state folder,
+/// which outlives Nekoland ending and the login with it.
+fn locked_marker() -> Option<std::path::PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("nekoland/locked"))
+}
+
+/// Whether the session at the computer ended locked.
+pub fn ended_locked() -> bool {
+    locked_marker().is_some_and(|path| path.exists())
+}
+
 /// The time since boot, as /proc/uptime has it.
 fn since_boot() -> Option<Duration> {
     let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
@@ -139,9 +153,10 @@ impl Nekoland {
         }
     }
 
-    /// Sleeps, once, for the sleep that waited for the lock to be shown.
+    /// Sleeps, once, for the sleep that waited for the lock to be shown; logind, when it
+    /// was already putting the computer to sleep, goes on with it instead.
     fn suspend_once_locked(&mut self) {
-        if self.unshown_locked.take().is_some() {
+        if self.unshown_locked.take().is_some() && !crate::power::let_sleep() {
             config::spawn("systemctl suspend");
         }
     }
@@ -367,6 +382,13 @@ impl SessionLockHandler for Nekoland {
         let lock = confirmation.ext_session_lock().clone();
         let surfaces = self.lock.take().map(|lock| lock.surfaces).unwrap_or_default();
         self.lock = Some(Lock { lock, surfaces, guest: None, guest_since: Duration::MAX, guest_shown: false, since: Instant::now() });
+        if let Some(path) = locked_marker().filter(|_| self.keeps_lock) {
+            let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+                .and_then(|()| std::fs::write(&path, ""));
+            if let Err(err) = written {
+                tracing::warn!("{}: {err}", path.display());
+            }
+        }
         self.focus_lock();
         // The pointer leaves what it was over as well, so that a click or scroll without
         // moving it first reaches nothing behind the lock.
@@ -397,7 +419,10 @@ impl SessionLockHandler for Nekoland {
     fn unlock(&mut self) {
         self.lock = None;
         self.unshown_locked = None;
-        if let Some(path) = locker_pin_tries() {
+        for path in [locker_pin_tries(), locked_marker().filter(|_| self.keeps_lock)]
+            .into_iter()
+            .flatten()
+        {
             if let Err(err) = std::fs::remove_file(&path) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!("{}: {err}", path.display());

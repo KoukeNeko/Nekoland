@@ -210,6 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // An xrdp session is Nekoland's own, though it is drawn in the X server xrdp started; a
     // headless one leaves the D-Bus services to the session at the computer.
     let owns_session = !headless && (!nested || data.remote);
+    data.keeps_lock = !headless && !nested;
     if owns_session {
         // Portals pick their backends by the desktop's name.
         std::env::set_var("XDG_CURRENT_DESKTOP", "Nekoland");
@@ -325,8 +326,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // The servers set to mount at login; it ends once they are, or after a few minutes.
         config::spawn("nekoland-files --mount-servers");
         // A remote session is open to whoever can connect to Sunshine: it starts locked, for
-        // the account's password.
-        if headless {
+        // the account's password. One at the computer that ended locked starts locked too,
+        // or autologin would open it.
+        if headless || data.keeps_lock && lock::ended_locked() {
             data.lock_screen();
         }
         let config = &data.config;

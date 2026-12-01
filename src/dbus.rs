@@ -167,6 +167,8 @@ pub enum Event {
     /// Which way up the computer is held, as iio-sensor-proxy says: `normal`, `left-up`,
     /// `right-up` or `bottom-up`.
     Orientation(String),
+    /// logind is about to put the computer to sleep, or woke it.
+    Sleeping(bool),
 }
 
 /// What an application changed of its Dock icon; what it left out stays as it was.

@@ -188,6 +188,9 @@ pub fn init_udev(
     let power_keys = crate::power::take_power_keys()
         .inspect_err(|err| warn!("logind keeps the power button and the lid: {err}"))
         .ok();
+    if let Some(events) = state.events.clone() {
+        crate::power::watch_sleep(events);
+    }
     let udev: SharedUdev = Rc::new(RefCell::new(Udev {
         dark: HashSet::new(),
         pending: HashSet::new(),

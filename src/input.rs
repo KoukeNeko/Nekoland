@@ -122,6 +122,17 @@ impl Nekoland {
                             }
                             return FilterResult::Intercept(());
                         }
+                        // The sleep key and the one logind would hibernate with both sleep,
+                        // locked or not, as there is no hibernating from the menu either.
+                        if matches!(
+                            keysym.modified_sym(),
+                            Keysym::XF86_Sleep | Keysym::XF86_Suspend | Keysym::XF86_Hibernate
+                        ) {
+                            if pressed {
+                                state.sleep();
+                            }
+                            return FilterResult::Intercept(());
+                        }
                         if locked {
                             return state.locked_key(keysym.modified_sym(), pressed);
                         }
@@ -687,7 +698,6 @@ impl Nekoland {
             Keysym::XF86_TouchpadOff => self.toggle_setting("touchpad", false),
             Keysym::XF86_Calculator => config::spawn("gnome-calculator"),
             Keysym::XF86_RFKill => config::spawn(AIRPLANE_MODE),
-            Keysym::XF86_Sleep => self.run_menu_command(Command::Sleep),
             Keysym::XF86_ScreenSaver => self.lock_screen(),
             Keysym::XF86_Display => self.next_projection(),
             Keysym::XF86_Search => config::spawn(&self.config.launcher),
