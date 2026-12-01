@@ -3344,6 +3344,7 @@ dependencies = [
  "smithay-client-toolkit",
  "toml 0.8.23",
  "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 

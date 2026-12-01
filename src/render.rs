@@ -153,6 +153,22 @@ pub fn scene_elements(
                 .collect::<Vec<_>>()
             })
             .unwrap_or_default());
+        if state.lock_live {
+            let live = layer_elements_where(renderer, output, &BELOW_WINDOWS, crate::lock::is_live_wallpaper);
+            let blurred = match (glass, output.current_mode()) {
+                (Some(glass), Some(mode)) if state.config.lock_blur => {
+                    if let Err(err) = glass.update_lock(renderer, (mode.size, scale), &live) {
+                        tracing::warn!("lock glass: {err}");
+                    }
+                    glass.lock_pane(Rectangle::from_size(mode.size))
+                }
+                _ => None,
+            };
+            match blurred {
+                Some(pane) => elements.push(SceneElement::Glass(pane)),
+                None => elements.extend(live),
+            }
+        }
         return Ok(elements);
     }
     let Some(overview) = &state.overview else {
@@ -1704,11 +1720,22 @@ fn is_top_panel(map: &smithay::desktop::LayerMap, surface: &LayerSurface) -> boo
 
 /// The surfaces of some layers, front to back.
 fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layers: &[Layer]) -> Vec<SceneElement> {
+    layer_elements_where(renderer, output, layers, |_| true)
+}
+
+/// The surfaces of some layers that `keep` keeps, front to back.
+fn layer_elements_where(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layers: &[Layer],
+    keep: impl Fn(&LayerSurface) -> bool,
+) -> Vec<SceneElement> {
     let scale = output.current_scale().fractional_scale();
     let map = layer_map_for_output(output);
     layers
         .iter()
         .flat_map(|layer| map.layers_on(*layer).rev())
+        .filter(|surface| keep(surface))
         .flat_map(|surface| {
             let location = map.layer_geometry(surface).unwrap_or_default().loc;
             AsRenderElements::<GlesRenderer>::render_elements::<SurfaceElement>(

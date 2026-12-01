@@ -73,6 +73,8 @@ pub struct Nekoland {
     /// Set from when a locker locks the screen until it unlocks it.
     pub lock: Option<crate::lock::Lock>,
     pub locker_started: Option<std::time::Instant>,
+    /// Whether the live wallpaper is drawn under the lock, which leaves its backdrop clear.
+    pub lock_live: bool,
     /// When sleep was asked for, to sleep once a locker has locked the screen.
     pub sleep_asked: Option<std::time::Instant>,
     /// The displays yet to show a locked frame before the computer sleeps.
@@ -262,6 +264,7 @@ impl Nekoland {
             loop_handle: event_loop.handle(),
             lock: None,
             locker_started: None,
+            lock_live: false,
             sleep_asked: None,
             unshown_locked: None,
             last_input: start_time,

@@ -73,7 +73,11 @@ use smithay_client_toolkit::{
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
+    Connection, Dispatch, QueueHandle,
+};
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
+    viewporter::client::{wp_viewport, wp_viewporter},
 };
 
 use calendar_data::{
@@ -97,7 +101,10 @@ struct Screen {
     surface: SessionLockSurface,
     /// Its size in points, and pixels to a point.
     size: Option<(u32, u32)>,
-    scale: i32,
+    scale: f64,
+    /// With a fractional scale, the buffer is that many pixels and shown at the size in points.
+    viewport: Option<wp_viewport::WpViewport>,
+    _fraction: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     /// The backdrop, ink and all, made once for the size: the blurred wallpaper while
     /// locked, the sharp one for lifting the ink off.
     locked: Option<ImageSurface>,
@@ -119,6 +126,8 @@ struct Locker {
     seats: SeatState,
     shm: Shm,
     pool: SlotPool,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     /// Kept for as long as the lock, which it made.
     _lock_state: SessionLockState,
     lock: Option<SessionLock>,
@@ -200,7 +209,7 @@ fn preview(file: &str, width: &str, height: &str, style: Option<&str>) -> ! {
     };
     let written = Context::new(&surface).map_err(|err| err.to_string()).and_then(|cr| {
         draw::veil(&cr, &look, f64::from(width), f64::from(height));
-        let subject = draw::subject(&look, f64::from(width), f64::from(height), 1);
+        let subject = draw::subject(&look, f64::from(width), f64::from(height), 1.0);
         draw::words(&cr, &look, &moment, f64::from(width), f64::from(height), subject.as_ref());
         drop(cr);
         let mut out = std::fs::File::create(file).map_err(|err| err.to_string())?;
@@ -272,6 +281,8 @@ fn main() {
         seats: SeatState::new(&globals, &qh),
         shm,
         pool,
+        viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+        fractions: globals.bind(&qh, 1..=1, ()).ok(),
         _lock_state: lock_state,
         lock: Some(lock),
         screens: Vec::new(),
@@ -496,6 +507,8 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
     };
     let look = Look {
         blur: if picked.is_some() { style != Style::Poster } else { flag("lock_blur") },
+        // Only when locking: Settings' previews are drawn from the still.
+        live: locking && std::env::var_os("NEKOLAND_LIVE_WALLPAPER").is_some(),
         accent,
         wallpaper,
         style,
@@ -600,7 +613,9 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
         unlock_duration: Duration::from_millis(number("lock_unlock_duration", 560.0).clamp(200.0, 2000.0) as u64),
         stickers,
         // Cut from one picture: not over a folder's others.
-        subject: Some(word("lock_wallpaper_subject")).filter(|path| !path.is_empty() && turning.is_none()).and_then(|path| {
+        // Cut from the still, it would not stay over a wallpaper that moves.
+        subject: Some(word("lock_wallpaper_subject"))
+            .filter(|path| !path.is_empty() && turning.is_none() && std::env::var_os("NEKOLAND_LIVE_WALLPAPER").is_none()).and_then(|path| {
             let path = path.replacen('~', &home, 1);
             let picture = gdk_pixbuf::Pixbuf::from_file(&path).map_err(|err| eprintln!("nekoland-lock: {path}: {err}")).ok()?;
             draw::pixbuf_surface(&picture)
@@ -1060,18 +1075,46 @@ impl Locker {
             .outputs
             .info(&output)
             .map_or(1, |info| info.scale_factor.max(1));
-        surface.wl_surface().set_buffer_scale(scale);
+        let wl_surface = surface.wl_surface();
+        let fraction = self
+            .fractions
+            .as_ref()
+            .filter(|_| self.viewporter.is_some())
+            .map(|fractions| fractions.get_fractional_scale(wl_surface, qh, wl_surface.clone()));
+        let viewport = fraction
+            .is_some()
+            .then(|| self.viewporter.as_ref().map(|viewporter| viewporter.get_viewport(wl_surface, qh, ())))
+            .flatten();
+        if fraction.is_none() {
+            wl_surface.set_buffer_scale(scale);
+        }
         self.screens.push(Screen {
             output,
             surface,
             size: None,
-            scale,
+            scale: f64::from(scale),
+            viewport,
+            _fraction: fraction,
             locked: None,
             sharp: None,
             subject: None,
             sheet: None,
             media: Vec::new(),
         });
+    }
+
+    /// Drawn again from scratch at `scale` pixels to a point.
+    fn rescale(&mut self, i: usize, scale: f64) {
+        let screen = &mut self.screens[i];
+        if screen.scale == scale {
+            return;
+        }
+        screen.scale = scale;
+        screen.locked = None;
+        screen.sharp = None;
+        screen.subject = None;
+        screen.sheet = None;
+        self.draw(i);
     }
 
     fn redraw(&mut self) {
@@ -1112,11 +1155,11 @@ impl Locker {
             return;
         };
         let scale = screen.scale;
-        let (pw, ph) = (width as i32 * scale, height as i32 * scale);
+        let (pw, ph) = ((f64::from(width) * scale).round() as i32, (f64::from(height) * scale).round() as i32);
         if screen.locked.is_none() {
             screen.locked = draw::backdrop(&self.look, pw, ph, true, self.look.blur).inspect(|surface| {
                 if let Ok(cr) = Context::new(surface) {
-                    cr.scale(f64::from(scale), f64::from(scale));
+                    cr.scale(scale, scale);
                     draw::veil(&cr, &self.look, f64::from(width), f64::from(height));
                 }
             });
@@ -1131,6 +1174,10 @@ impl Locker {
             Ok(made) => made,
             Err(err) => return eprintln!("nekoland-lock: no buffer: {err}"),
         };
+        // Buffers are used again; a clear backdrop would leave what an earlier frame drew.
+        if self.look.live {
+            canvas.fill(0);
+        }
         // SAFETY: the surface draws into the buffer's memory and is finished before the
         // buffer is handed to the compositor, while `canvas` is still borrowed.
         let drawn = unsafe {
@@ -1140,14 +1187,14 @@ impl Locker {
             return eprintln!("nekoland-lock: cannot draw");
         };
         if let (true, None, Ok(cr)) = (self.dozing, lifted, Context::new(&target)) {
-            cr.scale(f64::from(scale), f64::from(scale));
+            cr.scale(scale, scale);
             draw::doze(&cr, &self.look, &moment, f64::from(width), f64::from(height));
             screen.media.clear();
         } else if let (Ok(cr), Some(locked)) = (Context::new(&target), &screen.locked) {
             let subject = screen.subject.as_ref();
             let words = |cr: &Context| {
                 cr.save().ok();
-                cr.scale(f64::from(scale), f64::from(scale));
+                cr.scale(scale, scale);
                 let media = draw::words(cr, &self.look, &moment, f64::from(width), f64::from(height), subject);
                 cr.restore().ok();
                 media
@@ -1166,7 +1213,7 @@ impl Locker {
                         });
                     }
                     if let Some(layer) = &screen.sheet {
-                        draw::reveal(&cr, &self.look.unlock, self.look.accent, sharp, layer, lifted, f64::from(scale));
+                        draw::reveal(&cr, &self.look.unlock, self.look.accent, sharp, layer, lifted, scale);
                     }
                 }
                 _ => {
@@ -1178,6 +1225,9 @@ impl Locker {
         }
         target.finish();
         let surface = screen.surface.wl_surface();
+        if let Some(viewport) = &screen.viewport {
+            viewport.set_destination(width as i32, height as i32);
+        }
         if let Err(err) = buffer.attach_to(surface) {
             return eprintln!("nekoland-lock: {err:?}");
         }
@@ -1588,14 +1638,11 @@ impl CompositorHandler for Locker {
             .iter()
             .position(|screen| screen.surface.wl_surface() == surface)
         {
-            let screen = &mut self.screens[i];
-            screen.scale = factor.max(1);
-            screen.surface.wl_surface().set_buffer_scale(screen.scale);
-            screen.locked = None;
-            screen.sharp = None;
-            screen.subject = None;
-            screen.sheet = None;
-            self.draw(i);
+            if self.screens[i].viewport.is_some() {
+                return;
+            }
+            self.screens[i].surface.wl_surface().set_buffer_scale(factor.max(1));
+            self.rescale(i, f64::from(factor.max(1)));
         }
     }
 
@@ -1650,6 +1697,44 @@ delegate_pointer!(Locker);
 delegate_session_lock!(Locker);
 delegate_shm!(Locker);
 delegate_registry!(Locker);
+
+impl Dispatch<wp_viewporter::WpViewporter, ()> for Locker {
+    fn event(_: &mut Self, _: &wp_viewporter::WpViewporter, _: wp_viewporter::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<wp_viewport::WpViewport, ()> for Locker {
+    fn event(_: &mut Self, _: &wp_viewport::WpViewport, _: wp_viewport::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, ()> for Locker {
+    fn event(
+        _: &mut Self,
+        _: &wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        _: wp_fractional_scale_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, wl_surface::WlSurface> for Locker {
+    fn event(
+        locker: &mut Self,
+        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        surface: &wl_surface::WlSurface,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            if let Some(i) = locker.screens.iter().position(|screen| screen.surface.wl_surface() == surface) {
+                // In 120ths, as the protocol gives it.
+                locker.rescale(i, f64::from(scale) / 120.0);
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

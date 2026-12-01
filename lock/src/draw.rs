@@ -160,6 +160,8 @@ pub enum Notices {
 /// What the configuration says the lock shows.
 pub struct Look {
     pub wallpaper: Option<Pixbuf>,
+    /// Whether the compositor shows the live wallpaper under the lock, through a clear backdrop.
+    pub live: bool,
     pub blur: bool,
     pub font: String,
     pub clock_24h: bool,
@@ -485,6 +487,9 @@ pub struct Moment<'a> {
 pub fn backdrop(look: &Look, width: i32, height: i32, nearer: bool, blur: bool) -> Option<ImageSurface> {
     let surface = ImageSurface::create(Format::ARgb32, width, height).ok()?;
     let cr = Context::new(&surface).ok()?;
+    if look.live {
+        return Some(surface);
+    }
     cr.set_source_rgb(PAPER.0, PAPER.1, PAPER.2);
     cr.paint().ok()?;
     let Some(wallpaper) = &look.wallpaper else {
@@ -495,10 +500,14 @@ pub fn backdrop(look: &Look, width: i32, height: i32, nearer: bool, blur: bool) 
     let cover = (f64::from(width) / w).max(f64::from(height) / h) * grow;
     let (cw, ch) = ((w * cover).round() as i32, (h * cover).round() as i32);
     let scaled = if blur {
-        // Down to a twentieth averages the picture; up again in two steps keeps it smooth.
-        let small = wallpaper.scale_simple((cw / 20).max(1), (ch / 20).max(1), InterpType::Hyper)?;
-        let middle = small.scale_simple((cw / 4).max(1), (ch / 4).max(1), InterpType::Bilinear)?;
-        middle.scale_simple(cw, ch, InterpType::Bilinear)?
+        // Blurred small, where it is cheap, and grown again by doubling: smooth, without the
+        // small picture's squares showing.
+        let small = wallpaper.scale_simple((cw / 8).max(1), (ch / 8).max(1), InterpType::Hyper)?;
+        let mut grown = soften(&small, 3);
+        while grown.width() * 2 < cw {
+            grown = grown.scale_simple(grown.width() * 2, grown.height() * 2, InterpType::Bilinear)?;
+        }
+        grown.scale_simple(cw, ch, InterpType::Bilinear)?
     } else {
         wallpaper.scale_simple(cw, ch, InterpType::Hyper)?
     };
@@ -1159,11 +1168,11 @@ pub fn words(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64
 /// the locked backdrop does, and fading out above the field, which stays in reach. Made once
 /// for a screen `width` by `height` points at `scale` pixels to a point, as scaling it down
 /// from its full size takes too long for every frame.
-pub fn subject(look: &Look, width: f64, height: f64, scale: i32) -> Option<ImageSurface> {
+pub fn subject(look: &Look, width: f64, height: f64, scale: f64) -> Option<ImageSurface> {
     let picture = look.subject.as_ref()?;
-    let layer = ImageSurface::create(Format::ARgb32, (width as i32) * scale, (height as i32) * scale).ok()?;
+    let layer = ImageSurface::create(Format::ARgb32, (width * scale).round() as i32, (height * scale).round() as i32).ok()?;
     let cr = Context::new(&layer).ok()?;
-    cr.scale(f64::from(scale), f64::from(scale));
+    cr.scale(scale, scale);
     let (w, h) = (f64::from(picture.width()), f64::from(picture.height()));
     let cover = (width / w).max(height / h) * NEARER;
     let fade = LinearGradient::new(0.0, height * 0.5, 0.0, height * 0.64);
@@ -1860,6 +1869,46 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
 }
 
 /// A picture as Cairo draws it: premultiplied, in native byte order.
+/// `pixbuf` box-blurred three times over `radius` pixels each way, close to a Gaussian.
+fn soften(pixbuf: &Pixbuf, radius: usize) -> Pixbuf {
+    let (width, height) = (pixbuf.width() as usize, pixbuf.height() as usize);
+    let channels = pixbuf.n_channels() as usize;
+    let rowstride = pixbuf.rowstride() as usize;
+    let mut pixels = pixbuf.read_pixel_bytes().to_vec();
+    let mut line = Vec::new();
+    // One pass along `count` pixels `step` bytes apart, from `start`; the edges held.
+    let mut pass = |pixels: &mut [u8], start: usize, step: usize, count: usize| {
+        for c in 0..channels {
+            line.clear();
+            line.extend((0..count).map(|i| u32::from(pixels[start + i * step + c])));
+            let at = |i: isize| line[i.clamp(0, count as isize - 1) as usize];
+            let r = radius as isize;
+            let mut sum: u32 = (-r..=r).map(at).sum();
+            for i in 0..count {
+                pixels[start + i * step + c] = (sum / (2 * radius as u32 + 1)) as u8;
+                sum = sum + at(i as isize + r + 1) - at(i as isize - r);
+            }
+        }
+    };
+    for _ in 0..3 {
+        for y in 0..height {
+            pass(&mut pixels, y * rowstride, channels, width);
+        }
+        for x in 0..width {
+            pass(&mut pixels, x * channels, rowstride, height);
+        }
+    }
+    Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(pixels),
+        pixbuf.colorspace(),
+        pixbuf.has_alpha(),
+        pixbuf.bits_per_sample(),
+        width as i32,
+        height as i32,
+        rowstride as i32,
+    )
+}
+
 pub fn pixbuf_surface(pixbuf: &Pixbuf) -> Option<ImageSurface> {
     let (width, height) = (pixbuf.width(), pixbuf.height());
     let channels = pixbuf.n_channels() as usize;

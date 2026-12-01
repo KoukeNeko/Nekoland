@@ -195,6 +195,9 @@ pub struct Glass {
     /// What is under each window, blurred, by the window's id.
     windows: HashMap<Id, Blur>,
     ids: HashMap<WlSurface, Id>,
+    /// The live wallpaper under the lock, blurred as strongly as glass can be.
+    lock: Blur,
+    lock_id: Id,
 }
 
 /// Something drawn into a texture and blurred, for panes to show their parts of.
@@ -245,6 +248,8 @@ impl Glass {
             menus: Blur::default(),
             windows: HashMap::new(),
             ids: HashMap::new(),
+            lock: Blur::default(),
+            lock_id: Id::new(),
         })
     }
 
@@ -318,6 +323,22 @@ impl Glass {
             areas,
             behind.iter().rev(),
         )
+    }
+
+    /// Blurs what is `behind` the lock, front to back, over the whole output.
+    pub fn update_lock<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (size, scale): (Size<i32, Physical>, f64),
+        behind: &[E],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let whole = Rectangle::from_size(size);
+        self.lock.update(renderer, (&self.down, &self.up, MAX_SPREAD), (whole, scale), &[whole], behind)
+    }
+
+    /// The blur behind the lock, over `rect` of the output.
+    pub fn lock_pane(&self, rect: Rectangle<i32, Physical>) -> Option<Pane> {
+        self.lock.pane(&self.pane, self.lock_id.clone(), rect, 0)
     }
 
     /// Lets go of the blurs of windows no longer drawn, all but those of `kept`.

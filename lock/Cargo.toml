@@ -16,4 +16,6 @@ pangocairo = "0.20"
 smithay-client-toolkit = "0.19"
 toml = "0.8"
 wayland-client = "0.31"
+# Drawn at the display's own fractional scale, rather than a whole one scaled down.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

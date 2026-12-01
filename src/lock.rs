@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use smithay::{
     delegate_idle_inhibit, delegate_session_lock,
-    desktop::{Window, WindowSurfaceType},
+    desktop::{layer_map_for_output, LayerSurface, Window, WindowSurfaceType},
     input::keyboard::{FilterResult, Keysym},
     output::Output,
     reexports::{
@@ -46,6 +46,14 @@ const LOCKER_START: Duration = Duration::from_secs(3);
 const SLEEP_LOCK_WAIT: Duration = Duration::from_secs(10);
 /// The longest sleep waits for every display to show the lock: one turned off shows nothing.
 const LOCKED_FRAME_WAIT: Duration = Duration::from_secs(1);
+/// The layer namespaces of live wallpapers, Nekoland Paper Engine's renderers, which alone of
+/// what is under the windows the lock shows: any other may show what the lock hides.
+const LIVE_WALLPAPERS: [&str; 2] = ["linux-wallpaperengine", "nekoland-paper-engine"];
+
+/// Whether `surface` is a live wallpaper.
+pub fn is_live_wallpaper(surface: &LayerSurface) -> bool {
+    LIVE_WALLPAPERS.contains(&surface.namespace())
+}
 
 pub struct Lock {
     /// The locker's hold on the session.
@@ -154,6 +162,18 @@ impl Nekoland {
             }
         }
         let mut command = self.config.lock.clone();
+        // A live wallpaper shows under nekoland-lock, when it shows the desktop's wallpaper.
+        self.lock_live = command.contains("nekoland-lock")
+            && self.config.lock_wallpaper
+            && self.config.lock_wallpaper_file.is_empty()
+            && self.config.lock_wallpaper_folder.is_empty()
+            && self
+                .space
+                .outputs()
+                .any(|output| layer_map_for_output(output).layers().any(is_live_wallpaper));
+        if self.lock_live {
+            command = format!("export NEKOLAND_LIVE_WALLPAPER=1; {command}");
+        }
         if let Some(wallpaper) = self.config.wallpaper.as_ref().filter(|_| command.starts_with("swaylock")) {
             let home = std::env::var("HOME").unwrap_or_default();
             let path = wallpaper.replacen('~', &home, 1);
