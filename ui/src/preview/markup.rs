@@ -508,7 +508,14 @@ impl Win {
             matches!(e.to_lowercase().as_str(), "png" | "tif" | "tiff" | "heic" | "heif" | "webp" | "gif" | "exr" | "jp2" | "avif")
         });
         if !keeps_alpha {
-            *item.save_to.borrow_mut() = Some(target.with_extension("png"));
+            // Not over another picture of that name.
+            let png = target.with_extension("png");
+            let png = if png.exists() && png != item.path {
+                browse::free_name(&png)
+            } else {
+                png
+            };
+            *item.save_to.borrow_mut() = Some(png);
         }
     }
 

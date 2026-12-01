@@ -233,11 +233,27 @@ fn password_arg(password: Option<&str>) -> Option<OsString> {
     password.map(|password| OsString::from(format!("--password={password}")))
 }
 
+/// Where `path` is written: the file a link there leads to, so the link stays one.
+pub fn real_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Puts `new`, written beside `path`, in its place with the permissions the file had: only
+/// those who could read it can read it written again.
+pub fn put_in_place(new: &Path, path: &Path) -> Result<(), String> {
+    let failed = |err: std::io::Error| format!("{}: {err}", path.display());
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::fs::set_permissions(new, meta.permissions()).map_err(failed)?;
+    }
+    std::fs::rename(new, path).map_err(failed)
+}
+
 /// Writes `to`, then puts it in `path`'s place, so the file is replaced whole or not at all.
 fn replace(path: &Path, write: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    let path = &real_path(path);
     // Ending in .pdf, which is all AppArmor lets qpdf write.
     let kept = path.with_extension("new.pdf");
-    let result = write(&kept).and_then(|()| std::fs::rename(&kept, path).map_err(|err| format!("{}: {err}", path.display())));
+    let result = write(&kept).and_then(|()| put_in_place(&kept, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&kept);
     }

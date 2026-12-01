@@ -101,9 +101,10 @@ fn write_picture(pixbuf: &Pixbuf, path: &Path, export: &Export) -> Result<(), St
     let options = pixbuf_options(format, export);
     let options: Vec<(&str, &str)> = options.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
     // Written beside it first, so the file is replaced whole or not at all.
+    let path = &pdfdoc::real_path(path);
     let kept = path.with_extension("pv-new");
     pixbuf.savev(&kept, format, &options).map_err(|err| err.to_string())?;
-    std::fs::rename(&kept, path).map_err(|err| format!("{}: {err}", path.display()))
+    pdfdoc::put_in_place(&kept, path)
 }
 
 /// How large `pixbuf` is written as `format`, when gdk-pixbuf writes it.
@@ -233,7 +234,8 @@ impl Win {
     /// picture of its page; written to its own file, it is then read again from it.
     fn save_pdf(self: &Rc<Self>, pdf: &Rc<Pdf>, to: &Path) -> Result<(), String> {
         // Ending in .pdf, for qpdf to read under AppArmor.
-        let new = to.with_extension("new.pdf");
+        let real = pdfdoc::real_path(to);
+        let new = real.with_extension("new.pdf");
         pdf.document().save(&gio::File::for_path(&new).uri()).map_err(|err| err.to_string())?;
         let redactions = self.redactions.borrow().clone();
         if !redactions.is_empty() {
@@ -268,7 +270,7 @@ impl Win {
         if !redacting_in_place {
             self.keep_version(to);
         }
-        std::fs::rename(&new, to).map_err(|err| format!("{}: {err}", to.display()))?;
+        pdfdoc::put_in_place(&new, &real)?;
         if to == pdf.path {
             if redacting_in_place {
                 // What was blacked out must not outlive the save: no version or 還原 snapshot keeps it.
@@ -1140,10 +1142,11 @@ impl Win {
 
 /// A PDF just written turned grey, made smaller or given a password, as 輸出 asks.
 fn finish_pdf(path: &Path, grey: bool, smaller: bool, password: Option<&str>) -> Result<(), String> {
+    let path = &pdfdoc::real_path(path);
     let new = path.with_extension("pdf.out");
     if grey {
         pdfdoc::grayscale(path, &new)?;
-        std::fs::rename(&new, path).map_err(|err| err.to_string())?;
+        pdfdoc::put_in_place(&new, path)?;
     }
     if !smaller && password.is_none() {
         return Ok(());
@@ -1153,12 +1156,12 @@ fn finish_pdf(path: &Path, grey: bool, smaller: bool, password: Option<&str>) ->
     }
     if smaller {
         pdfdoc::compact(path, None, &new, true, false)?;
-        std::fs::rename(&new, path).map_err(|err| err.to_string())?;
+        pdfdoc::put_in_place(&new, path)?;
     }
     if let Some(password) = password {
         let all = pdfdoc::Permissions { print: true, copy: true, assemble: true, annotate: true, forms: true };
         pdfdoc::protect(path, None, &new, password, password, all)?;
-        std::fs::rename(&new, path).map_err(|err| err.to_string())?;
+        pdfdoc::put_in_place(&new, path)?;
     }
     Ok(())
 }
