@@ -295,23 +295,30 @@ pub fn data_dir() -> Option<PathBuf> {
     Some(base.join("nekoland"))
 }
 
-pub fn load() -> Vec<Event> {
+pub fn load() -> io::Result<Vec<Event>> {
     let Some(path) = events_file() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     load_from(&path)
 }
 
-pub fn load_from(path: &Path) -> Vec<Event> {
-    match fs::read_to_string(path) {
-        Ok(text) => text.lines().filter_map(Event::parse).collect(),
+/// The events kept at `path`. A file that cannot be read, or a line that cannot, is an error
+/// rather than no events, so what changes them never writes back less than was there.
+pub fn load_from(path: &Path) -> io::Result<Vec<Event>> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
         // Calendar has not been used yet; there is nothing to show.
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => {
-            eprintln!("{}: {err}", path.display());
-            Vec::new()
-        }
-    }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(io::Error::new(err.kind(), format!("{}: {err}", path.display()))),
+    };
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(index, line)| Event::parse(line).ok_or(index + 1))
+        .collect::<Result<_, _>>()
+        .map_err(|number| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("{}:{number}: not an event", path.display()))
+        })
 }
 
 pub fn save(events: &[Event]) -> io::Result<()> {
@@ -467,8 +474,18 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nekoland-calendar-test-{}.tsv", std::process::id()));
         let events = vec![Event::new(date(2026, 11, 18), "a"), Event::new(date(2026, 11, 19), "b")];
         save_to(&path, &events).expect("written");
-        assert_eq!(load_from(&path), events);
+        assert_eq!(load_from(&path).unwrap(), events);
         let _ = fs::remove_file(&path);
-        assert_eq!(load_from(&path), Vec::new());
+        assert_eq!(load_from(&path).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_as_empty() {
+        let path = std::env::temp_dir().join(format!("nekoland-calendar-bad-test-{}.tsv", std::process::id()));
+        fs::write(&path, b"\xff\xfe\n").unwrap();
+        assert!(load_from(&path).is_err());
+        fs::write(&path, Event::new(date(2026, 11, 18), "a").line() + "\nnot an event\n").unwrap();
+        assert_eq!(load_from(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let _ = fs::remove_file(&path);
     }
 }

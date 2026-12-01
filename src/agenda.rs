@@ -73,7 +73,11 @@ impl Agenda {
             return false;
         }
         self.stamp = found;
-        self.events = event::load();
+        // Unreadable, the events shown stay as they were.
+        match event::load() {
+            Ok(events) => self.events = events,
+            Err(err) => tracing::warn!("calendar: {err}"),
+        }
         self.calendars = calendars::load();
         self.revision += 1;
         true
@@ -81,7 +85,11 @@ impl Agenda {
 
     /// Changes the events as they are kept now, and keeps them.
     pub fn change(&mut self, change: impl FnOnce(&mut Vec<Event>)) {
-        let mut events = event::load();
+        // What cannot be read is not written over.
+        let mut events = match event::load() {
+            Ok(events) => events,
+            Err(err) => return tracing::warn!("calendar: {err}"),
+        };
         change(&mut events);
         if let Err(err) = event::save(&events) {
             tracing::warn!("calendar: {err}");

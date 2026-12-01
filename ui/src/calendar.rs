@@ -171,14 +171,21 @@ impl State {
 
     /// Reads again what is kept, as after the clock's panel changed it.
     fn reload(self: &Rc<Self>) {
-        *self.events.borrow_mut() = event::load();
+        match event::load() {
+            Ok(events) => *self.events.borrow_mut() = events,
+            Err(err) => self.toasts.add_toast(adw::Toast::new(&format!("無法讀取：{err}"))),
+        }
         *self.calendars.borrow_mut() = calendars::load();
         self.refresh();
     }
 
     /// Changes the events as they are kept now, and keeps them.
     fn change(self: &Rc<Self>, change: impl FnOnce(&mut Vec<Event>)) {
-        let mut events = event::load();
+        // What cannot be read is not written over.
+        let mut events = match event::load() {
+            Ok(events) => events,
+            Err(err) => return self.toasts.add_toast(adw::Toast::new(&format!("無法讀取：{err}"))),
+        };
         change(&mut events);
         if let Err(err) = event::save(&events) {
             self.toasts.add_toast(adw::Toast::new(&format!("無法儲存：{err}")));
@@ -684,7 +691,7 @@ fn build(app: &adw::Application) {
         return;
     }
     let state = Rc::new(State {
-        events: RefCell::new(event::load()),
+        events: RefCell::default(),
         calendars: RefCell::new(calendars::load()),
         query: RefCell::default(),
         month: gtk::Calendar::new(),
@@ -746,7 +753,7 @@ fn build(app: &adw::Application) {
     watch_files(&state);
     STATE.with(|slot| *slot.borrow_mut() = Some(state.clone()));
 
-    state.refresh();
+    state.reload();
     scroll_to_hours(&state);
     window.present();
 }

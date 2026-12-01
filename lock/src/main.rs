@@ -892,7 +892,7 @@ fn clock(look: &Look) -> String {
 /// Today's next event in Calendar's file, `10:00 Title`, one lasting all day if there is
 /// no other.
 fn read_event() -> Option<String> {
-    next_event(&event::load(), &calendars::load(), now())
+    next_event(&event::load().ok()?, &calendars::load(), now())
 }
 
 /// Of the events on the day of `tm` in a calendar that is shown, the soonest not yet begun,
