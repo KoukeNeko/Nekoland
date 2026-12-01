@@ -13,31 +13,21 @@ element, its four corners, four sides and middle, each a group of the SVG whose 
 the piece's; a state that is missing is drawn as the normal one.
 """
 
+import re
 import sys
 from pathlib import Path
 
-LIGHT = {
-    "paper": "#f4f3f0",
-    "sheet": "#fbfaf8",
-    "ink": "#17171a",
-    "ink_2": "#5d5c61",
-    "ink_3": "#6f6d72",
-    "line": "#e2e0db",
-    "fill": "#eae8e3",
-    "on_ink": "#fbfaf8",
-    "danger": "#c4372f",
-}
-DARK = {
-    "paper": "#1b1b1e",
-    "sheet": "#222226",
-    "ink": "#f1efea",
-    "ink_2": "#a9a7ab",
-    "ink_3": "#939197",
-    "line": "#323237",
-    "fill": "#2c2c31",
-    "on_ink": "#17171a",
-    "danger": "#ff6b5f",
-}
+GTK3 = Path(__file__).resolve().parent.parent / "gtk3/Nekoland/gtk-3.0"
+
+
+def palette(css_name):
+    """The GTK look's colours, by the names after nekoland_ in its @define-color lines."""
+    css = (GTK3 / css_name).read_text()
+    return dict(re.findall(r"@define-color nekoland_(\w+) (#[0-9a-f]{6});", css))
+
+
+LIGHT = palette("gtk.css")
+DARK = palette("gtk-dark.css")
 
 NONE = None
 STATES = ("normal", "focused", "pressed", "toggled", "disabled")
