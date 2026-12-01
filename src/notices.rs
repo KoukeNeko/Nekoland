@@ -23,7 +23,7 @@ use crate::{
 
 pub(crate) const WIDTH: i32 = 360;
 const PADDING: i32 = 12;
-const ICON: i32 = 36;
+const ICON: i32 = 32;
 const GAP: i32 = 8;
 const RADIUS: i32 = 14;
 /// How far the banners, and the Notification Center where they are, stay from the screen's
@@ -37,10 +37,17 @@ pub(crate) const KEPT_MAX: usize = 50;
 const TIME_GAP: i32 = 8;
 /// The room between the lines of a card.
 const LINE_GAP: i32 = 2;
-const TITLE_FONT: &str = "Bold 10";
-const BODY_FONT: &str = "9.5";
+const TITLE_FONT: &str = "Bold 11";
+const BODY_FONT: &str = "10.5";
 /// The time's, and the program's name over the title.
-const SMALL_FONT: &str = "8.5";
+const SMALL_FONT: &str = "9";
+/// How many a stack holds, on a pill after the program's name: its type, how tall the pill
+/// is, and the room either side of the number.
+const COUNT_FONT: &str = "Bold 8";
+const COUNT_HEIGHT: f64 = 16.0;
+const COUNT_PADDING: f64 = 5.0;
+/// The room between the program's name and the pill.
+const COUNT_GAP: i32 = 6;
 
 const SECONDS_A_MINUTE: u64 = 60;
 const SECONDS_AN_HOUR: u64 = 60 * SECONDS_A_MINUTE;
@@ -104,6 +111,11 @@ pub struct Notices {
 pub(crate) struct Face<'a> {
     /// The program's name, over the title, as the Notification Center shows it.
     pub(crate) app: Option<&'a str>,
+    /// How many notifications the card stands for: more than one shows on a pill after
+    /// the program's name.
+    pub(crate) count: usize,
+    /// Whether the time is left out, for the × that stands in its place under the pointer.
+    pub(crate) hide_time: bool,
     /// When it came, at the end of the first line.
     pub(crate) time: &'a str,
     pub(crate) width: i32,
@@ -148,18 +160,21 @@ fn forget(kept: &mut Vec<Kept>, id: u32) -> bool {
 
 type Rgb = (f64, f64, f64);
 
-/// The ink, the second ink, and the tint a banner stands on: as solid as the menu bar's,
-/// over a blur as strong, the bar's look in Settings.
-fn colors(dark: bool) -> (Rgb, Rgb, (f64, f64, f64, f64)) {
+/// The ink, the body's ink, the second ink, and the tint a banner stands on: as solid as
+/// the menu bar's, over a blur as strong, the bar's look in Settings. The body is nearer the
+/// ink than the second ink is, to be read; the second is for the name and the time.
+fn colors(dark: bool) -> (Rgb, Rgb, Rgb, (f64, f64, f64, f64)) {
     if dark {
         (
             (0.945, 0.937, 0.918),
+            (0.824, 0.816, 0.831),
             (0.663, 0.655, 0.671),
             crate::glass::tint(dark, Tier::Bar),
         )
     } else {
         (
             (0.090, 0.090, 0.102),
+            (0.231, 0.227, 0.247),
             (0.365, 0.361, 0.380),
             crate::glass::tint(dark, Tier::Bar),
         )
@@ -180,6 +195,7 @@ fn layout(cr: &Context, text: &str, font: &str, width: i32, lines: i32) -> pango
 /// The lines of a notification's card, laid out, and how tall the card is for them.
 struct CardLines {
     app: Option<pango::Layout>,
+    count: Option<pango::Layout>,
     title: pango::Layout,
     time: pango::Layout,
     body: Option<pango::Layout>,
@@ -187,6 +203,11 @@ struct CardLines {
     /// Where the first line is: text shorter than the icon, a title alone, stands in the
     /// middle beside it.
     top: i32,
+}
+
+/// How wide the pill around a stack's count is.
+fn count_width(count: &pango::Layout) -> i32 {
+    (f64::from(count.pixel_size().0) + COUNT_PADDING * 2.0).max(COUNT_HEIGHT).ceil() as i32
 }
 
 /// Where a card's text starts, right of its icon.
@@ -200,9 +221,12 @@ fn card_lines(cr: &Context, notification: &Notification, face: &Face) -> CardLin
         &notification.summary
     };
     let time = layout(cr, face.time, SMALL_FONT, text_width, 1);
+    let count = (face.count > 1).then(|| layout(cr, &face.count.to_string(), COUNT_FONT, text_width, 1));
     // The time ends the first line, the program's name when there is one, else the title.
     let beside_time = text_width - time.pixel_size().0 - TIME_GAP;
-    let app = face.app.map(|app| layout(cr, app, SMALL_FONT, beside_time, 1));
+    let beside_count = beside_time - count.as_ref().map_or(0, |count| count_width(count) + COUNT_GAP);
+    let app = (face.app.is_some() || count.is_some())
+        .then(|| layout(cr, face.app.unwrap_or(""), SMALL_FONT, beside_count, 1));
     let title_width = if app.is_some() { text_width } else { beside_time };
     let title = layout(cr, title_text, TITLE_FONT, title_width, 1);
     let body = (face.body && !notification.body.is_empty())
@@ -216,6 +240,7 @@ fn card_lines(cr: &Context, notification: &Notification, face: &Face) -> CardLin
     let height = (PADDING * 2 + text_height).max(PADDING * 2 + ICON);
     CardLines {
         app,
+        count,
         title,
         time,
         body,
@@ -240,13 +265,24 @@ pub(crate) fn draw_card(
     dark: bool,
     face: &Face,
 ) -> Option<()> {
-    let (ink, ink_2, _) = colors(dark);
+    let (ink, body_ink, ink_2, _) = colors(dark);
     match icon {
         Some(icon) => {
             let (w, h) = text::points(icon);
-            let scale = f64::from(ICON) / w.max(h).max(1.0);
+            let size = f64::from(ICON);
             cr.save().ok()?;
             cr.translate(f64::from(PADDING), f64::from(PADDING));
+            // A picture that is not square, a screenshot, fills a rounded square rather
+            // than standing small inside it; an icon shows whole.
+            let scale = if (w - h).abs() > 1.0 {
+                text::rounded_rectangle(cr, 0.0, 0.0, size, size, 8.0);
+                cr.clip();
+                let scale = size / w.min(h).max(1.0);
+                cr.translate((size - w * scale) / 2.0, (size - h * scale) / 2.0);
+                scale
+            } else {
+                size / w.max(1.0)
+            };
             cr.scale(scale, scale);
             cr.set_source_surface(icon, 0.0, 0.0).ok()?;
             cr.paint().ok()?;
@@ -281,26 +317,48 @@ pub(crate) fn draw_card(
     };
     if let Some(app) = &lines.app {
         show(app, y, ink_2);
-        show_time(y);
+        if let Some(count) = &lines.count {
+            let name = app.pixel_size().0;
+            let x = TEXT_X + if name > 0 { name + COUNT_GAP } else { 0 };
+            draw_count(cr, count, x, y + app.pixel_size().1 / 2, ink);
+        }
+        if !face.hide_time {
+            show_time(y);
+        }
         y += app.pixel_size().1 + LINE_GAP;
     }
     show(&lines.title, y, ink);
-    if lines.app.is_none() {
+    if lines.app.is_none() && !face.hide_time {
         // The time's type is smaller than the title's; it sits a little lower to line up.
         show_time(y + 1);
     }
     y += lines.title.pixel_size().1 + LINE_GAP;
     if let Some(body) = &lines.body {
-        show(body, y, ink_2);
+        show(body, y, body_ink);
     }
     Some(())
 }
 
+/// A stack's count on its pill, from `x`, its middle at `middle`.
+fn draw_count(cr: &Context, count: &pango::Layout, x: i32, middle: i32, ink: Rgb) {
+    let (w, h) = count.pixel_size();
+    let width = f64::from(count_width(count));
+    let top = f64::from(middle) - COUNT_HEIGHT / 2.0;
+    text::rounded_rectangle(cr, f64::from(x), top, width, COUNT_HEIGHT, COUNT_HEIGHT / 2.0);
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.12);
+    let _ = cr.fill();
+    cr.set_source_rgb(ink.0, ink.1, ink.2);
+    cr.move_to(f64::from(x) + (width - f64::from(w)) / 2.0, f64::from(middle - h / 2));
+    pangocairo::functions::show_layout(cr, count);
+}
+
 fn draw_banner(notification: &Notification, icon: Option<ImageSurface>, dark: bool, body: bool) -> Option<Picture> {
-    let (_, _, tint) = colors(dark);
+    let (_, _, _, tint) = colors(dark);
     let time = relative_time(Duration::ZERO);
     let face = Face {
         app: None,
+        count: 1,
+        hide_time: false,
         time: &time,
         width: WIDTH,
         body,

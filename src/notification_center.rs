@@ -29,7 +29,7 @@ const WIDTH: i32 = notices::WIDTH;
 const PADDING: i32 = 12;
 const CARD_WIDTH: i32 = WIDTH - PADDING * 2;
 /// Between one program's notifications and the next program's.
-const GAP: i32 = 8;
+const GAP: i32 = 10;
 /// Between the notifications of a program spread out.
 const CARD_GAP: i32 = 6;
 /// The row of 清除全部 at the top, and the row with the program's name over its
@@ -39,14 +39,26 @@ const HEADER_HEIGHT: i32 = 26;
 const EMPTY_HEIGHT: i32 = 64;
 /// How much of each notification stacked under a program's newest shows below it, how much
 /// narrower than the one over it it is on either side, and how many of them show.
-const STACK_PEEK: i32 = 6;
+const STACK_PEEK: i32 = 7;
 const STACK_INSET: i32 = 10;
 const STACK_SHOWN: usize = 2;
-/// The × on a notification or a stack under the pointer: its radius, how far its centre is
-/// in from the card's corner, and how far the arms of its cross reach from that centre.
-const CLEAR_RADIUS: i32 = 9;
-const CLEAR_INSET: i32 = 4;
-const CROSS: f64 = 3.5;
+/// The × on a notification or a stack under the pointer, in the time's place: its radius,
+/// how far its centre is in from the card's top right corner, and how far the arms of its
+/// cross reach from that centre.
+const CLEAR_RADIUS: i32 = 11;
+const CLEAR_INSET: i32 = 20;
+const CROSS: f64 = 3.0;
+/// What a card stands on, solid enough over the panel's glass that what is behind does not
+/// show through its text: dark and light, then under the pointer.
+const CARD_DARK: (f64, f64, f64, f64) = (0.204, 0.204, 0.227, 0.94);
+const CARD_DARK_LIT: (f64, f64, f64, f64) = (0.235, 0.235, 0.263, 0.96);
+const CARD_LIGHT: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.94);
+const CARD_LIGHT_LIT: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 1.0);
+/// The edges of those stacked under a card: their colour, and how solid each is, fading
+/// down the stack.
+const UNDER_DARK: (f64, f64, f64) = (0.251, 0.251, 0.278);
+const UNDER_LIGHT: (f64, f64, f64) = (1.0, 1.0, 1.0);
+const UNDER_ALPHA: [f64; STACK_SHOWN] = [0.78, 0.45];
 /// A text button: how tall it is, the room around its label, its corners when lit, and its
 /// label's size.
 const BUTTON_HEIGHT: i32 = 20;
@@ -84,13 +96,14 @@ enum Part {
 }
 
 /// A card in the panel: the kept notification it shows, by its place among them, how many
-/// of its program's are stacked under it, the line over its title, and what its × and a
-/// click on it do.
+/// of its program's are stacked under it, the program's name over its title and how many
+/// notifications it stands for, and what its × and a click on it do.
 struct Card {
     index: usize,
     rect: Rectangle<i32, Logical>,
     stacked: usize,
     label: Option<String>,
+    count: usize,
     clear: Part,
     press: Part,
 }
@@ -160,20 +173,11 @@ fn group_by_program(apps: &[&str]) -> Vec<Vec<usize>> {
     groups
 }
 
-/// The line over a card's title: the program's name, and how many there are when its
-/// card stands for a stack of them.
-fn card_label(app: &str, count: usize) -> Option<String> {
-    match (app.is_empty(), count) {
-        (true, 1) => None,
-        (true, _) => Some(format!("{count} 則通知")),
-        (false, 1) => Some(app.to_string()),
-        (false, _) => Some(format!("{app} · {count} 則通知")),
-    }
-}
-
-fn card_face<'a>(label: Option<&'a str>, time: &'a str, previews: bool) -> Face<'a> {
+fn card_face<'a>(label: Option<&'a str>, count: usize, time: &'a str, previews: bool, hide_time: bool) -> Face<'a> {
     Face {
         app: label,
+        count,
+        hide_time,
         time,
         width: CARD_WIDTH,
         body: previews,
@@ -191,10 +195,10 @@ fn button_rect(label: &str, right: i32, y: i32) -> Rectangle<i32, Logical> {
     rect(right - width, y + (HEADER_HEIGHT - BUTTON_HEIGHT) / 2, width, BUTTON_HEIGHT)
 }
 
-/// Where a card's × is, around its corner.
+/// Where a card's ×, in the time's place at its top right, is.
 fn clear_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
     rect(
-        card.loc.x + CLEAR_INSET - CLEAR_RADIUS,
+        card.loc.x + card.size.w - CLEAR_INSET - CLEAR_RADIUS,
         card.loc.y + CLEAR_INSET - CLEAR_RADIUS,
         CLEAR_RADIUS * 2,
         CLEAR_RADIUS * 2,
@@ -227,7 +231,7 @@ impl Layout {
                     let id = kept[index].notification.id;
                     let parts = (Part::Clear(id), Part::Notice(id));
                     // The program's name is over them already.
-                    y += layout.add_card(kept, index, y, (0, None), parts, previews) + CARD_GAP;
+                    y += layout.add_card(kept, index, y, (0, None, 1), parts, previews) + CARD_GAP;
                 }
                 y += GAP - CARD_GAP;
             } else {
@@ -238,7 +242,8 @@ impl Layout {
                     let id = kept[newest].notification.id;
                     (Part::Clear(id), Part::Notice(id))
                 };
-                let stack = ((group.len() - 1).min(STACK_SHOWN), card_label(&app, group.len()));
+                let label = (!app.is_empty()).then(|| app.clone());
+                let stack = ((group.len() - 1).min(STACK_SHOWN), label, group.len());
                 y += layout.add_card(kept, newest, y, stack, parts, previews) + GAP;
             }
         }
@@ -247,19 +252,20 @@ impl Layout {
     }
 
     /// Puts a card at `y` for the kept notification at `index`, with how many are stacked
-    /// under it and the line over its title; `clear` is what its × does and `press` what a
-    /// click on it does. Returns how tall it is with those stacked under it.
+    /// under it, the program's name over its title and how many it stands for; `clear` is
+    /// what its × does and `press` what a click on it does. Returns how tall it is with
+    /// those stacked under it.
     fn add_card(
         &mut self,
         kept: &[Kept],
         index: usize,
         y: i32,
-        (stacked, label): (usize, Option<String>),
+        (stacked, label, count): (usize, Option<String>, usize),
         (clear, press): (Part, Part),
         previews: bool,
     ) -> i32 {
         let notification = &kept[index].notification;
-        let Some(height) = card_height(notification, &card_face(label.as_deref(), "", previews)) else {
+        let Some(height) = card_height(notification, &card_face(label.as_deref(), count, "", previews, false)) else {
             tracing::warn!("notification center: could not lay out notification {}", notification.id);
             return 0;
         };
@@ -272,6 +278,7 @@ impl Layout {
             rect: card,
             stacked,
             label,
+            count,
             clear,
             press,
         });
@@ -333,12 +340,14 @@ impl NotificationCenter {
             show_text(&cr, label, &button_font, x + f64::from(BUTTON_PADDING), y + h / 2.0, color);
         }
         for card in &self.layout.cards {
-            draw_stacked(&cr, &colors, card);
-            draw_well(&cr, &colors, card.rect, f64::from(MENU_RADIUS));
+            let hovered = shown.hovered.as_ref();
+            let lit = hovered == Some(&card.clear) || hovered == Some(&card.press);
+            draw_stacked(&cr, shown.dark, card);
+            draw_card_surface(&cr, shown.dark, &colors, card.rect, lit);
             let kept = &kept[card.index];
             let icon = kept.icon.as_ref().and_then(|(_, icon)| icon.as_ref());
             let time = shown.times.get(card.index).map_or("", String::as_str);
-            let face = card_face(card.label.as_deref(), time, shown.layout.previews);
+            let face = card_face(card.label.as_deref(), card.count, time, shown.layout.previews, lit);
             cr.save().ok();
             cr.translate(f64::from(card.rect.loc.x), f64::from(card.rect.loc.y));
             if draw_card(&cr, &kept.notification, icon, shown.dark, &face).is_none() {
@@ -346,9 +355,8 @@ impl NotificationCenter {
                 tracing::warn!("notification center: could not draw notification {id}");
             }
             cr.restore().ok();
-            let hovered = shown.hovered.as_ref();
-            if hovered == Some(&card.clear) || hovered == Some(&card.press) {
-                draw_clear_button(&cr, &colors, card.rect);
+            if lit {
+                draw_clear_button(&cr, &colors, card.rect, hovered == Some(&card.clear));
             }
         }
         drop(cr);
@@ -364,9 +372,27 @@ fn draw_empty(cr: &Context, colors: &Colors) {
     show_text(cr, EMPTY, &empty_font, x, center, colors.ink_3);
 }
 
+/// What a card stands on, a little lighter under the pointer, with a fine edge.
+fn draw_card_surface(cr: &Context, dark: bool, colors: &Colors, area: Rectangle<i32, Logical>, lit: bool) {
+    let (r, g, b, a) = match (dark, lit) {
+        (true, false) => CARD_DARK,
+        (true, true) => CARD_DARK_LIT,
+        (false, false) => CARD_LIGHT,
+        (false, true) => CARD_LIGHT_LIT,
+    };
+    let (x, y, w, h) = to_f64(area);
+    text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(MENU_RADIUS));
+    cr.set_source_rgba(r, g, b, a);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3 * 0.5);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+}
+
 /// The edges of the notifications stacked under a card, each a little narrower than the one
-/// over it, showing below it.
-fn draw_stacked(cr: &Context, colors: &Colors, card: &Card) {
+/// over it and fainter, showing below it.
+fn draw_stacked(cr: &Context, dark: bool, card: &Card) {
+    let (r, g, b) = if dark { UNDER_DARK } else { UNDER_LIGHT };
     let bottom = card.rect.loc.y + card.rect.size.h;
     for step in 1..=card.stacked as i32 {
         let inset = STACK_INSET * step;
@@ -376,12 +402,15 @@ fn draw_stacked(cr: &Context, colors: &Colors, card: &Card) {
             card.rect.size.w - inset * 2,
             card.rect.size.h,
         );
-        // The wells are see-through: only what shows below the one over it is drawn.
+        // They are see-through: only what shows below the one over it is drawn.
         cr.save().ok();
         let strip_top = bottom + STACK_PEEK * (step - 1);
         cr.rectangle(0.0, f64::from(strip_top), f64::from(WIDTH), f64::from(STACK_PEEK));
         cr.clip();
-        draw_well(cr, colors, under, f64::from(MENU_RADIUS));
+        let (x, y, w, h) = to_f64(under);
+        text::rounded_rectangle(cr, x, y, w, h, f64::from(MENU_RADIUS));
+        cr.set_source_rgba(r, g, b, UNDER_ALPHA[step as usize - 1]);
+        let _ = cr.fill();
         cr.restore().ok();
     }
 }
@@ -413,18 +442,15 @@ pub(crate) fn draw_bar_icon(cr: &Context, x: f64, y: f64, size: f64, color: (f64
     cr.restore().ok();
 }
 
-/// The × at a card's corner, as the Mac shows on a notification under the pointer.
-fn draw_clear_button(cr: &Context, colors: &Colors, card: Rectangle<i32, Logical>) {
-    let x = f64::from(card.loc.x + CLEAR_INSET);
+/// The × on a card under the pointer, where its time was, darker under the pointer itself.
+fn draw_clear_button(cr: &Context, colors: &Colors, card: Rectangle<i32, Logical>, lit: bool) {
+    let x = f64::from(card.loc.x + card.size.w - CLEAR_INSET);
     let y = f64::from(card.loc.y + CLEAR_INSET);
     // On its own, not joined by a line to where what was drawn before it ended.
     cr.new_sub_path();
     cr.arc(x, y, f64::from(CLEAR_RADIUS), 0.0, TAU);
-    cr.set_source_rgb(colors.sheet.0, colors.sheet.1, colors.sheet.2);
-    let _ = cr.fill_preserve();
-    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, if lit { 0.14 } else { 0.08 });
+    let _ = cr.fill();
     cr.move_to(x - CROSS, y - CROSS);
     cr.line_to(x + CROSS, y + CROSS);
     cr.move_to(x + CROSS, y - CROSS);
@@ -607,13 +633,5 @@ mod tests {
         let apps = ["Mail", "Calendar", "Mail", "Files", "Calendar", "Mail"];
         assert_eq!(group_by_program(&apps), [vec![0, 2, 5], vec![1, 4], vec![3]]);
         assert!(group_by_program(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_stack_says_how_many_it_holds_and_a_single_notification_its_programs_name() {
-        assert_eq!(card_label("Mail", 1).as_deref(), Some("Mail"));
-        assert_eq!(card_label("Mail", 3).as_deref(), Some("Mail · 3 則通知"));
-        assert_eq!(card_label("", 1), None);
-        assert_eq!(card_label("", 2).as_deref(), Some("2 則通知"));
     }
 }
