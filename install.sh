@@ -168,6 +168,7 @@ sudo install -Dm 644 -t /usr/share/Kvantum/Nekoland "$kvantum"/*
 rm -r "$kvantum"
 sudo install -Dm 644 -t /usr/local/share/icons/Nekoland/scalable/apps "$src"/shell/icons/apps/*.svg
 sudo install -m 755 "$src/shell/conform-icons.py" /usr/local/bin/nekoland-conform-icons
+sudo install -m 755 "$src/shell/conform-electron.py" /usr/local/bin/nekoland-conform-electron
 sudo install -m 755 "$src/shell/hand-over-network.sh" /usr/local/bin/nekoland-hand-over-network
 # The sensors' panel sets the fans through it as root, polkit asking for the password.
 sudo install -Dm 755 "$src/shell/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
