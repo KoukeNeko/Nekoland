@@ -362,6 +362,7 @@ impl Nekoland {
                 let pointer = self.seat.get_pointer().unwrap();
                 if !locked
                     && (self.notification_center_scroll(pointer.current_location(), vertical_amount)
+                        || self.stats_scroll(pointer.current_location(), vertical_amount)
                         || self.dock_scroll(pointer.current_location(), vertical_amount)
                         || self.overview_scroll(pointer.current_location(), vertical_amount + horizontal_amount)
                         || self.apps_scroll(vertical_amount + horizontal_amount))

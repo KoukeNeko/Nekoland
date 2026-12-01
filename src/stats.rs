@@ -72,6 +72,9 @@ const FACT_ROW: i32 = 38;
 const LIMIT_ROW: i32 = 14;
 const PROCESS_ICON: i32 = 16;
 const PROCESS_SYMBOL: &str = "nekoland-process-symbolic";
+const DRIVE_ICON: i32 = 14;
+/// How far the part of a panel that scrolls fades out at an edge more is past.
+const SCROLL_FADE: f64 = 20.0;
 /// The bar's line and bars, and the gap after a name stood on end beside them.
 const BAR_CHART: (f64, f64) = (32.0, 18.0);
 const BAR_LABEL_GAP: f64 = 3.0;
@@ -327,14 +330,25 @@ pub struct Ram {
     pub committed: f64,
 }
 
-/// The root filesystem's room in bytes, and the disks' reading and writing in bytes a second.
+/// The root filesystem's room in bytes, the disks' reading and writing in bytes a second, and
+/// each disk.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Disk {
     pub total: f64,
     pub free: f64,
     pub read: f64,
     pub write: f64,
-    pub smart: Vec<Smart>,
+    pub drives: Vec<Drive>,
+}
+
+/// A disk: its model, whether it is plugged in from outside, its SMART where smartctl
+/// answered, and each filesystem mounted from it, with its mount point, size and free bytes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drive {
+    pub model: String,
+    pub external: bool,
+    pub smart: Option<Smart>,
+    pub mounts: Vec<(String, f64, f64)>,
 }
 
 /// A disk's SMART, as smartctl gives it: its model, whether it passes, and on NVMe how much of
@@ -668,19 +682,24 @@ fn parse_disk_sectors(diskstats: &str, is_disk: impl Fn(&str) -> bool) -> (u64, 
         .fold((0, 0), |(read, written), (r, w)| (read + r, written + w))
 }
 
-/// The room of the filesystem mounted at `mount`, the root's when empty, and all the disks'
-/// reading and writing.
-fn read_disk(before: &mut Before, elapsed: Option<f64>, mount: &str) -> Option<Disk> {
-    let mount = std::ffi::CString::new(if mount.is_empty() { "/" } else { mount }).ok()?;
+/// The size and free bytes of the filesystem mounted at `mount`.
+fn room(mount: &str) -> Option<(f64, f64)> {
+    let mount = std::ffi::CString::new(mount).ok()?;
     // SAFETY: statvfs fills the struct it is given, which lives through the call.
-    let (total, free) = unsafe {
+    unsafe {
         let mut stat: libc::statvfs = std::mem::zeroed();
         if libc::statvfs(mount.as_ptr(), &mut stat) != 0 {
             return None;
         }
         let block = stat.f_frsize as f64;
-        (stat.f_blocks as f64 * block, stat.f_bavail as f64 * block)
-    };
+        Some((stat.f_blocks as f64 * block, stat.f_bavail as f64 * block))
+    }
+}
+
+/// The room of the filesystem mounted at `mount`, the root's when empty, all the disks'
+/// reading and writing, and each disk.
+fn read_disk(before: &mut Before, elapsed: Option<f64>, mount: &str) -> Option<Disk> {
+    let (total, free) = room(if mount.is_empty() { "/" } else { mount })?;
     let sectors = parse_disk_sectors(&read("/proc/diskstats"), |name| {
         Path::new("/sys/block").join(name).join("device").exists()
     });
@@ -692,7 +711,106 @@ fn read_disk(before: &mut Before, elapsed: Option<f64>, mount: &str) -> Option<D
         .disk
         .replace(sectors)
         .map_or((0.0, 0.0), |(read, written)| (rate(sectors.0, read), rate(sectors.1, written)));
-    Some(Disk { total, free, read: read_rate, write: write_rate, smart: read_smart(Path::new(SENSORS)) })
+    Some(Disk { total, free, read: read_rate, write: write_rate, drives: read_drives(Path::new(SENSORS)) })
+}
+
+/// /proc/mounts' filesystems that are on a device, by their device and mount point, the boot
+/// partitions left out; a mount point's spaces and the like are written there in octal.
+fn parse_mounts(mounts: &str) -> Vec<(&str, String)> {
+    let unescape = |path: &str| {
+        let mut bytes = Vec::new();
+        let mut rest = path.as_bytes();
+        while let Some((&first, after)) = rest.split_first() {
+            let octal = after.get(..3).and_then(|digits| u8::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok());
+            match octal.filter(|_| first == b'\\') {
+                Some(byte) => {
+                    bytes.push(byte);
+                    rest = &after[3..];
+                }
+                None => {
+                    bytes.push(first);
+                    rest = after;
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (source, target) = (fields.next()?, unescape(fields.next()?));
+            (source.starts_with("/dev/") && target != "/boot" && !target.starts_with("/boot/")).then_some((source, target))
+        })
+        .collect()
+}
+
+/// The disk a device is on: a partition's, or under what is mapped over it (an encrypted or a
+/// logical volume), the disk of the first it is made of.
+fn disk_of(device: &Path) -> Option<String> {
+    let mut name = std::fs::canonicalize(device).ok()?.file_name()?.to_str()?.to_string();
+    for _ in 0..8 {
+        let block = Path::new("/sys/class/block").join(&name);
+        let made_of = std::fs::read_dir(block.join("slaves")).into_iter().flatten().flatten().next();
+        if let Some(slave) = made_of {
+            name = slave.file_name().to_str()?.to_string();
+        } else if block.join("partition").exists() {
+            return Some(std::fs::canonicalize(&block).ok()?.parent()?.file_name()?.to_str()?.to_string());
+        } else {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// The disks with a device behind them, not loop devices nor a card reader's empty slot, each
+/// with what is mounted from it; a filesystem mounted twice, as a Btrfs subvolume or a bind
+/// mount is, once, at its first mount point.
+fn read_drives(sensors: &Path) -> Vec<Drive> {
+    let mut names: Vec<String> = std::fs::read_dir("/sys/block")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            let block = Path::new("/sys/block").join(name);
+            block.join("device").exists() && read_number(block.join("size")).is_some_and(|sectors| sectors > 0.0)
+        })
+        .collect();
+    names.sort();
+    let mut drives: Vec<(String, Drive)> = names
+        .into_iter()
+        .map(|name| {
+            let block = Path::new("/sys/block").join(&name);
+            let smart = parse_smart(&read(sensors.join(format!("smart-{name}.json"))));
+            let model = read(block.join("device/model")).trim().to_string();
+            let model = if !model.is_empty() {
+                model
+            } else {
+                smart.as_ref().map(|smart| smart.model.clone()).filter(|model| !model.is_empty()).unwrap_or_else(|| name.clone())
+            };
+            // As the Disks app tells them: removable, or on USB.
+            let usb = std::fs::canonicalize(&block).is_ok_and(|path| path.to_string_lossy().contains("/usb"));
+            let external = usb || read(block.join("removable")).trim() == "1";
+            (name, Drive { model, external, smart, mounts: Vec::new() })
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    for (source, target) in parse_mounts(&read("/proc/self/mounts")) {
+        let Some(disk) = disk_of(Path::new(source)) else {
+            continue;
+        };
+        let Some((_, drive)) = drives.iter_mut().find(|(name, _)| *name == disk) else {
+            continue;
+        };
+        if !seen.insert(source.to_string()) {
+            continue;
+        }
+        if let Some((total, free)) = room(&target) {
+            drive.mounts.push((target, total, free));
+        }
+    }
+    drives.into_iter().map(|(_, drive)| drive).collect()
 }
 
 /// smartctl's JSON for one disk, where it has an answer of the disk's.
@@ -708,18 +826,6 @@ fn parse_smart(json: &str) -> Option<Smart> {
         // NVMe counts in thousands of 512-byte units.
         written: number("data_units_written").map(|units| units * 512_000.0),
     })
-}
-
-fn read_smart(directory: &Path) -> Vec<Smart> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("smart-") && name.ends_with(".json")))
-        .collect();
-    files.sort();
-    files.iter().filter_map(|file| parse_smart(&read(file))).collect()
 }
 
 /// nekoland-sensors' `power`: each RAPL domain's name and watts, from its milliwatts.
@@ -1625,6 +1731,9 @@ struct Shown {
     /// The fan being set by its slider, and how fast, in thousandths.
     fan_drag: Option<(usize, u32)>,
     fan_reveal: u32,
+    scroll: i32,
+    /// How tall the panel may be, for the screen under the bar.
+    room: i32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1691,9 +1800,77 @@ pub struct Panel {
     hovered: Option<Part>,
     pressed: Option<Part>,
     parts: Vec<(Part, Rectangle<i32, Logical>)>,
+    /// How far its part that scrolls is scrolled, and where that shows the fans when they are
+    /// in it, which they are pressed only within.
+    scroll: i32,
+    fans_view: Option<Rectangle<i32, Logical>>,
     shown: Option<Shown>,
     picture: Option<Picture>,
     id: Id,
+}
+
+/// The part of a panel that scrolls when the panel is too tall for the screen: from `top` to
+/// `bottom` of what it holds, shown `view` tall and scrolled by `scroll`.
+#[derive(Clone, Copy, Default)]
+struct Scrolled {
+    top: i32,
+    bottom: i32,
+    view: i32,
+    scroll: i32,
+}
+
+impl Scrolled {
+    /// How much of it is out of view.
+    fn cut(self) -> i32 {
+        self.bottom - self.top - self.view
+    }
+
+    /// How far up a well at `y` of what the panel holds is drawn.
+    fn shift(self, y: i32) -> i32 {
+        if y < self.top {
+            0
+        } else if y < self.bottom {
+            self.scroll
+        } else {
+            self.cut()
+        }
+    }
+
+    fn holds(self, y: i32) -> bool {
+        self.cut() > 0 && (self.top..self.bottom).contains(&y)
+    }
+}
+
+/// Draws what `draw` draws of the well at `y` where the panel shows it: moved up past the part
+/// that scrolls, or in it, cut off at its edges and faded at an edge more is past.
+fn paint_well(cr: &Context, scrolled: Scrolled, y: i32, draw: impl FnOnce()) {
+    cr.save().ok();
+    let held = scrolled.holds(y);
+    let view = f64::from(scrolled.view);
+    if held {
+        cr.rectangle(0.0, f64::from(scrolled.top), f64::from(WIDTH), view);
+        cr.clip();
+    }
+    cr.translate(0.0, -f64::from(scrolled.shift(y)));
+    if !held {
+        draw();
+        cr.restore().ok();
+        return;
+    }
+    cr.push_group();
+    draw();
+    let _ = cr.pop_group_to_source();
+    // The view's top, where the well is drawn.
+    let top = f64::from(scrolled.top + scrolled.scroll);
+    let fade = (SCROLL_FADE / view).min(0.5);
+    let edge = |past: bool| if past { 0.0 } else { 1.0 };
+    let gradient = LinearGradient::new(0.0, top, 0.0, top + view);
+    gradient.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, edge(scrolled.scroll > 0));
+    gradient.add_color_stop_rgba(fade, 0.0, 0.0, 0.0, 1.0);
+    gradient.add_color_stop_rgba(1.0 - fade, 0.0, 0.0, 0.0, 1.0);
+    gradient.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, edge(scrolled.scroll < scrolled.cut()));
+    let _ = cr.mask(&gradient);
+    cr.restore().ok();
 }
 
 impl Panel {
@@ -1709,7 +1886,11 @@ impl Panel {
     }
 
     fn part_at(&self, at: Point<i32, Logical>) -> Option<Part> {
-        self.parts.iter().find(|(_, area)| area.contains(at)).map(|(part, _)| *part)
+        let shown = |part: &Part| match part {
+            Part::FanMode(_) | Part::FanSpeed(_) => self.fans_view.is_none_or(|view| view.contains(at)),
+            _ => true,
+        };
+        self.parts.iter().find(|(part, area)| area.contains(at) && shown(part)).map(|(part, _)| *part)
     }
 }
 
@@ -1752,6 +1933,8 @@ struct Content {
     /// The readings that have a most they may be, under the line.
     rails: Vec<Rail>,
     blocks: Vec<Block>,
+    /// Each disk's well, under the blocks.
+    cards: Vec<Card>,
     cores: Option<Vec<f64>>,
     processes: Option<(&'static str, Vec<ProcessRow>)>,
     /// The fans, where one can be set, by their place among the sample's: each one's name,
@@ -1795,6 +1978,28 @@ impl Rail {
 
     fn height(&self) -> i32 {
         RAIL_ROW + NOTE_ROW * (i32::from(!self.legend.is_empty()) + i32::from(self.note.is_some()))
+    }
+}
+
+/// A disk's well: its icon and model, what it says of it on the right (the words, and the
+/// figure coloured past the thresholds by `level`), and a rail for each filesystem on it.
+struct Card {
+    icon: &'static str,
+    name: String,
+    state: (String, String),
+    level: f64,
+    rails: Vec<Rail>,
+}
+
+impl Card {
+    /// As tall as its rails, with as much room under the last one's track as over its name.
+    fn height(&self) -> i32 {
+        if self.rails.is_empty() {
+            return TITLE_ROW + 10;
+        }
+        // Each rail's track ends this far under its top.
+        let track_end = 20 + RAIL as i32;
+        TITLE_ROW + RAIL_ROW * (self.rails.len() as i32 - 1) + track_end + PADDING
     }
 }
 
@@ -2551,6 +2756,7 @@ impl Stats {
                     limit: "100%".into(),
                     rails,
                     blocks: vec![Block::facts(None, facts)],
+                    cards: Vec::new(),
                     cores: config.stats_cpu_cores.then(|| self.cores(progress)),
                     processes: processes("CPU", &sample.top_cpu, |amount| format!("{amount:.1}%"), 100.0),
                     fans: Vec::new(),
@@ -2606,6 +2812,7 @@ impl Stats {
                     limit: "100%".into(),
                     rails,
                     blocks: vec![Block::facts(None, facts), Block { title: None, rails: others, facts: Vec::new() }],
+                    cards: Vec::new(),
                     cores: None,
                     processes: None,
                     fans: Vec::new(),
@@ -2637,6 +2844,7 @@ impl Stats {
                     limit: size_text(ram.total),
                     rails,
                     blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
+                    cards: Vec::new(),
                     cores: None,
                     processes: processes("記憶體", &sample.top_ram, size_text, ram.total.max(1.0)),
                     fans: Vec::new(),
@@ -2645,27 +2853,39 @@ impl Stats {
             Module::Disk => {
                 let disk = sample.disk.as_ref()?;
                 let (chart, limit) = speeds(config.stats_disk_chart_scale, false);
-                let (shown, levels) = eased(&|sample| sample.fraction(Module::Disk));
-                let mount = match config.stats_disk_mount.as_str() {
-                    "" | "/" => "根目錄",
-                    mount => mount,
-                };
-                let root = Rail::new(mount, ("可用 ".into(), size_text(disk.free), String::new())).filled(shown, levels);
-                let smart = disk
-                    .smart
+                let mut cards: Vec<(u8, Card)> = disk
+                    .drives
                     .iter()
-                    .map(|smart| {
-                        let used = smart.used.unwrap_or(0.0).clamp(0.0, 1.0);
-                        let (health, level) = match (smart.passed, smart.used) {
+                    .map(|drive| {
+                        let rails: Vec<Rail> = drive
+                            .mounts
+                            .iter()
+                            .map(|(mount, total, free)| {
+                                let used = 1.0 - free / total.max(1.0);
+                                Rail::new(mount, (String::new(), size_text(*free), String::new())).filled(used, (used, used))
+                            })
+                            .collect();
+                        let health = drive.smart.as_ref().filter(|_| config.stats_disk_smart).map(|smart| match (smart.passed, smart.used) {
                             (false, _) => ("異常".to_string(), 1.0),
-                            (true, Some(_)) => (percent(1.0 - used), used),
+                            (true, Some(used)) => (percent(1.0 - used), used),
                             (true, None) => ("正常".to_string(), 0.0),
+                        });
+                        let unmounted = if rails.is_empty() { "未掛載" } else { "" };
+                        let (state, level) = match health {
+                            Some((health, level)) => {
+                                let words = if unmounted.is_empty() { "健康 ".to_string() } else { format!("{unmounted} · 健康 ") };
+                                ((words, health), level)
+                            }
+                            None => ((unmounted.to_string(), String::new()), 0.0),
                         };
-                        let mut rail = Rail::new(&smart.model, of(health, String::new())).filled(1.0 - used, (level, level));
-                        rail.note = smart.written.map(|bytes| format!("已寫入 {}", size_text(bytes)));
-                        rail
+                        // A disk that is failing or full comes first.
+                        let worst = rails.iter().map(|rail| rail.level.1).fold(level, f64::max);
+                        let attention = u8::from(worst >= WARN) + u8::from(worst >= ALERT);
+                        let icon = if drive.external { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" };
+                        (attention, Card { icon, name: drive.model.clone(), state, level, rails })
                     })
                     .collect();
+                cards.sort_by_key(|(attention, _)| std::cmp::Reverse(*attention));
                 let most = sample.top_disk.iter().fold(0.0_f64, |most, (_, amount)| most.max(*amount));
                 Content {
                     value: percent(self.fraction(module, progress)),
@@ -2674,11 +2894,9 @@ impl Stats {
                     meta: format!("{} / {}", size_text(disk.total - disk.free), size_text(disk.total)),
                     chart,
                     limit,
-                    rails: vec![root],
-                    blocks: vec![
-                        Block::facts(None, vec![("讀取", speed_text(disk.read)), ("寫入", speed_text(disk.write))]),
-                        Block { title: Some(("SMART", "健康")), rails: if config.stats_disk_smart { smart } else { Vec::new() }, facts: Vec::new() },
-                    ],
+                    rails: Vec::new(),
+                    blocks: vec![Block::facts(None, vec![("讀取", speed_text(disk.read)), ("寫入", speed_text(disk.write))])],
+                    cards: cards.into_iter().map(|(_, card)| card).collect(),
                     cores: None,
                     processes: processes("讀寫", &sample.top_disk, speed_text, most.max(1.0)),
                     fans: Vec::new(),
@@ -2709,6 +2927,7 @@ impl Stats {
                     limit,
                     rails: Vec::new(),
                     blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
+                    cards: Vec::new(),
                     cores: None,
                     // Only the way more goes, which is the one that matters.
                     processes: (!sample.top_network.is_empty()).then(|| {
@@ -2778,6 +2997,7 @@ impl Stats {
                     limit: shown.limit.map(text).unwrap_or_default(),
                     rails,
                     blocks,
+                    cards: Vec::new(),
                     cores: None,
                     processes: None,
                     fans,
@@ -2809,6 +3029,8 @@ impl Panel {
             hovered: None,
             pressed: None,
             parts: Vec::new(),
+            scroll: 0,
+            fans_view: None,
             shown: None,
             picture: None,
             id: Id::new(),
@@ -2839,6 +3061,15 @@ impl Panel {
                 let well = rect(PADDING, y, inner, block.height(cell_width, &label));
                 y += well.size.h + GAP;
                 (block, well)
+            })
+            .collect();
+        let cards: Vec<(&Card, Rectangle<i32, Logical>)> = content
+            .cards
+            .iter()
+            .map(|card| {
+                let well = rect(PADDING, y, inner, card.height());
+                y += well.size.h + GAP;
+                (card, well)
             })
             .collect();
         let cores = content.cores.as_ref().map(|_| {
@@ -2872,7 +3103,15 @@ impl Panel {
             y += well.size.h + GAP;
             well
         });
-        let height = self.footer_at(y);
+        // Kept to the screen under the bar by scrolling from the disks, else the processes,
+        // else all under the line, down to the footer.
+        let below_hero = hero.loc.y + hero.size.h + GAP;
+        let top = cards.first().map(|(_, well)| well.loc.y).or(processes.map(|well| well.loc.y)).unwrap_or(below_hero);
+        let bottom = (y - GAP).max(top);
+        let cut = (self.footer_at(y) - shown.room).clamp(0, (bottom - top - LIST_ROW * 2).max(0));
+        self.scroll = self.scroll.clamp(0, cut);
+        let scrolled = Scrolled { top, bottom, view: bottom - top - cut, scroll: self.scroll };
+        let height = self.footer_at(y - cut);
         let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
             return;
         };
@@ -2916,102 +3155,155 @@ impl Panel {
         }
 
         for (block, well) in &blocks {
-            draw_well(&cr, &colors, *well, 8.0);
-            if let Some((left, right)) = block.title {
-                title(*well, left, right);
-            }
-            let mut block_y = f64::from(well.loc.y + if block.title.is_some() { TITLE_ROW } else { 6 });
-            for rail in &block.rails {
-                draw_rail(&cr, &colors, rail, (text_left(*well), block_y, cell_width), slide);
-                block_y += f64::from(rail.height());
-            }
-            let columns = block.columns(cell_width, &label);
-            let cell = cell_width / columns as f64;
-            for (index, (name, value)) in block.facts.iter().enumerate() {
-                let at = text_left(*well) + cell * (index % columns) as f64;
-                let top = block_y + f64::from(FACT_ROW) * (index / columns) as f64;
-                show_line(&cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
-                show_line(&cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
-            }
-        }
-        if let (Some(well), Some(values)) = (cores, &content.cores) {
-            draw_well(&cr, &colors, well, 8.0);
-            title(well, "核心", &values.len().to_string());
-            let area = rect(well.loc.x + PADDING, well.loc.y + TITLE_ROW, inner - PADDING * 2, CORES_HEIGHT);
-            draw_columns(&cr, to_f64(area), values, 2.0, colors.ink, true);
-        }
-        if let Some(well) = fans {
-            draw_well(&cr, &colors, well, 8.0);
-            title(well, "風扇", "");
-            for (part, area) in &self.parts {
-                let (index, center) = (match part {
-                    Part::FanMode(index) | Part::FanSpeed(index) => *index,
-                    _ => continue,
-                }, f64::from(area.loc.y + area.size.h / 2));
-                let Some((_, name, speed, manual, duty, reveal)) = content.fans.iter().find(|fan| fan.0 == index) else {
-                    continue;
-                };
-                let left = f64::from(area.loc.x + PADDING - INSET);
-                let right = f64::from(area.loc.x + area.size.w - PADDING + INSET);
-                if let Part::FanSpeed(_) = part {
-                    // Grown open from under its fan's row, clipped to how far it has come and
-                    // fading in with it.
-                    let (x, top, w, h) = to_f64(*area);
-                    let center = top + f64::from(LIST_ROW) / 2.0 - f64::from(LIST_ROW) * (1.0 - reveal) / 2.0;
-                    cr.save().ok();
-                    cr.rectangle(x, top, w, h);
-                    cr.clip();
-                    cr.push_group();
-                    let value = percent(*duty);
-                    let value_width = f64::from(text_size("100%", &label).0);
-                    show_right(&cr, &value, &label, (right, center), colors.ink_3);
-                    let track = right - value_width - 12.0 - f64::from(FAN_KNOB) - left - f64::from(FAN_KNOB);
-                    draw_slider(&cr, &colors, shown.dark, (left + f64::from(FAN_KNOB), center, track), *duty);
-                    let _ = cr.pop_group_to_source();
-                    let _ = cr.paint_with_alpha(*reveal);
-                    cr.restore().ok();
-                    continue;
+            paint_well(&cr, scrolled, well.loc.y, || {
+                draw_well(&cr, &colors, *well, 8.0);
+                if let Some((left, right)) = block.title {
+                    title(*well, left, right);
                 }
-                let color = draw_list_row(&cr, &colors, *area, manual.is_some() && shown.hovered == Some(*part));
-                show_text(&cr, name, &label, left, center, color);
-                let shown_speed = match manual {
-                    Some(true) => format!("{speed} · 手動"),
-                    Some(false) => format!("{speed} · 自動"),
-                    None => speed.clone(),
-                };
-                show_right(&cr, &shown_speed, &label, (right, center), color);
-            }
-        }
-        if let (Some(well), Some((heading, rows))) = (processes, &content.processes) {
-            draw_well(&cr, &colors, well, 8.0);
-            title(well, "程序", heading);
-            // Each one's share drawn as the row's length, as the task manager draws it.
-            for (index, row) in rows.iter().enumerate() {
-                let ProcessRow { name, amount: value, share, icon } = row;
-                let row = rect(well.loc.x + INSET, well.loc.y + TITLE_ROW + DETAIL_ROW * index as i32 + 1, inner - INSET * 2, DETAIL_ROW - 2);
-                let (x, top, w, h) = to_f64(row);
-                let length = w * share;
-                if length >= 1.0 {
-                    text::rounded_rectangle(&cr, x, top, length, h, 6.0_f64.min(length / 2.0));
-                    cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.08);
-                    let _ = cr.fill();
+                let mut block_y = f64::from(well.loc.y + if block.title.is_some() { TITLE_ROW } else { 6 });
+                for rail in &block.rails {
+                    draw_rail(&cr, &colors, rail, (text_left(*well), block_y, cell_width), slide);
+                    block_y += f64::from(rail.height());
                 }
-                let center = top + h / 2.0;
-                let icon_size = f64::from(PROCESS_ICON);
-                // An application's icon, as the Dock draws it; a process of none, the task
-                // manager's icon for a process.
-                let process = || text::named_icon(PROCESS_SYMBOL, "", PROCESS_ICON, colors.ink_3);
-                if let Some(icon) = icon.clone().or_else(process) {
+                let columns = block.columns(cell_width, &label);
+                let cell = cell_width / columns as f64;
+                for (index, (name, value)) in block.facts.iter().enumerate() {
+                    let at = text_left(*well) + cell * (index % columns) as f64;
+                    let top = block_y + f64::from(FACT_ROW) * (index / columns) as f64;
+                    show_line(&cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
+                    show_line(&cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
+                }
+            });
+        }
+        for (card, well) in &cards {
+            paint_well(&cr, scrolled, well.loc.y, || {
+                draw_well(&cr, &colors, *well, 8.0);
+                let center = f64::from(well.loc.y + 18);
+                let (words, figure) = &card.state;
+                let figure_color = if card.level >= WARN { level_color(card.level, colors.ink) } else { colors.ink_3 };
+                let mut right = text_right(*well);
+                show_right(&cr, figure, &small, (right, center), figure_color);
+                right -= f64::from(text_size(figure, &small).0);
+                show_right(&cr, words, &small, (right, center), colors.ink_3);
+                right -= f64::from(text_size(words, &small).0);
+                let icon_size = f64::from(DRIVE_ICON);
+                if let Some(icon) = text::named_icon(card.icon, "", DRIVE_ICON, colors.ink_3) {
                     cr.save().ok();
-                    cr.translate(text_left(well), center - icon_size / 2.0);
+                    cr.translate(text_left(*well), center - icon_size / 2.0);
                     crate::stacks::paint_fitted(&cr, &icon, icon_size, 1.0);
                     cr.restore().ok();
                 }
-                let name_left = text_left(well) + icon_size + 8.0;
-                let value_width = f64::from(text_size(value, &label).0);
-                show_line(&cr, name, &label, (name_left, center, text_right(well) - name_left - value_width - 8.0), colors.ink);
-                show_right(&cr, value, &label, (text_right(well), center), colors.ink_3);
+                let name_left = text_left(*well) + icon_size + 6.0;
+                show_line(&cr, &card.name, &small, (name_left, center, right - name_left - 8.0), colors.ink_3);
+                let mut rail_y = f64::from(well.loc.y + TITLE_ROW);
+                for rail in &card.rails {
+                    draw_rail(&cr, &colors, rail, (text_left(*well), rail_y, cell_width), slide);
+                    rail_y += f64::from(rail.height());
+                }
+            });
+        }
+        if let (Some(well), Some(values)) = (cores, &content.cores) {
+            paint_well(&cr, scrolled, well.loc.y, || {
+                draw_well(&cr, &colors, well, 8.0);
+                title(well, "核心", &values.len().to_string());
+                let area = rect(well.loc.x + PADDING, well.loc.y + TITLE_ROW, inner - PADDING * 2, CORES_HEIGHT);
+                draw_columns(&cr, to_f64(area), values, 2.0, colors.ink, true);
+            });
+        }
+        if let Some(well) = fans {
+            paint_well(&cr, scrolled, well.loc.y, || {
+                draw_well(&cr, &colors, well, 8.0);
+                title(well, "風扇", "");
+                for (part, area) in &self.parts {
+                    let (index, center) = (match part {
+                        Part::FanMode(index) | Part::FanSpeed(index) => *index,
+                        _ => continue,
+                    }, f64::from(area.loc.y + area.size.h / 2));
+                    let Some((_, name, speed, manual, duty, reveal)) = content.fans.iter().find(|fan| fan.0 == index) else {
+                        continue;
+                    };
+                    let left = f64::from(area.loc.x + PADDING - INSET);
+                    let right = f64::from(area.loc.x + area.size.w - PADDING + INSET);
+                    if let Part::FanSpeed(_) = part {
+                        // Grown open from under its fan's row, clipped to how far it has come and
+                        // fading in with it.
+                        let (x, top, w, h) = to_f64(*area);
+                        let center = top + f64::from(LIST_ROW) / 2.0 - f64::from(LIST_ROW) * (1.0 - reveal) / 2.0;
+                        cr.save().ok();
+                        cr.rectangle(x, top, w, h);
+                        cr.clip();
+                        cr.push_group();
+                        let value = percent(*duty);
+                        let value_width = f64::from(text_size("100%", &label).0);
+                        show_right(&cr, &value, &label, (right, center), colors.ink_3);
+                        let track = right - value_width - 12.0 - f64::from(FAN_KNOB) - left - f64::from(FAN_KNOB);
+                        draw_slider(&cr, &colors, shown.dark, (left + f64::from(FAN_KNOB), center, track), *duty);
+                        let _ = cr.pop_group_to_source();
+                        let _ = cr.paint_with_alpha(*reveal);
+                        cr.restore().ok();
+                        continue;
+                    }
+                    let color = draw_list_row(&cr, &colors, *area, manual.is_some() && shown.hovered == Some(*part));
+                    show_text(&cr, name, &label, left, center, color);
+                    let shown_speed = match manual {
+                        Some(true) => format!("{speed} · 手動"),
+                        Some(false) => format!("{speed} · 自動"),
+                        None => speed.clone(),
+                    };
+                    show_right(&cr, &shown_speed, &label, (right, center), color);
+                }
+            });
+        }
+        if let (Some(well), Some((heading, rows))) = (processes, &content.processes) {
+            paint_well(&cr, scrolled, well.loc.y, || {
+                draw_well(&cr, &colors, well, 8.0);
+                title(well, "程序", heading);
+                // Each one's share drawn as the row's length, as the task manager draws it.
+                for (index, row) in rows.iter().enumerate() {
+                    let ProcessRow { name, amount: value, share, icon } = row;
+                    let row = rect(well.loc.x + INSET, well.loc.y + TITLE_ROW + DETAIL_ROW * index as i32 + 1, inner - INSET * 2, DETAIL_ROW - 2);
+                    let (x, top, w, h) = to_f64(row);
+                    let length = w * share;
+                    if length >= 1.0 {
+                        text::rounded_rectangle(&cr, x, top, length, h, 6.0_f64.min(length / 2.0));
+                        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.08);
+                        let _ = cr.fill();
+                    }
+                    let center = top + h / 2.0;
+                    let icon_size = f64::from(PROCESS_ICON);
+                    // An application's icon, as the Dock draws it; a process of none, the task
+                    // manager's icon for a process.
+                    let process = || text::named_icon(PROCESS_SYMBOL, "", PROCESS_ICON, colors.ink_3);
+                    if let Some(icon) = icon.clone().or_else(process) {
+                        cr.save().ok();
+                        cr.translate(text_left(well), center - icon_size / 2.0);
+                        crate::stacks::paint_fitted(&cr, &icon, icon_size, 1.0);
+                        cr.restore().ok();
+                    }
+                    let name_left = text_left(well) + icon_size + 8.0;
+                    let value_width = f64::from(text_size(value, &label).0);
+                    show_line(&cr, name, &label, (name_left, center, text_right(well) - name_left - value_width - 8.0), colors.ink);
+                    show_right(&cr, value, &label, (text_right(well), center), colors.ink_3);
+                }
+            });
+        }
+        if scrolled.cut() > 0 {
+            let (length, view) = (f64::from(bottom - top), f64::from(scrolled.view));
+            let at = f64::from(top) + f64::from(scrolled.scroll) * view / length;
+            let x = f64::from(WIDTH - PADDING / 2) - 1.5;
+            text::rounded_rectangle(&cr, x, at, 3.0, view * view / length, 1.5);
+            cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.3);
+            let _ = cr.fill();
+        }
+        // The fans' rows, found where they are drawn.
+        if let Some(well) = fans {
+            let shift = scrolled.shift(well.loc.y);
+            for (part, area) in &mut self.parts {
+                if matches!(part, Part::FanMode(_) | Part::FanSpeed(_)) {
+                    area.loc.y -= shift;
+                }
             }
+            self.fans_view = scrolled.holds(well.loc.y).then(|| rect(0, top, WIDTH, scrolled.view));
         }
 
         self.draw_footer(&cr, shown);
@@ -3183,7 +3475,8 @@ impl Nekoland {
         }
         let modules = self.menu_bar.stats.shown(&self.config);
         let dark = self.menu_bar.dark;
-        let Some(hovered) = self.menu_bar.stats_panel().map(|panel| panel.hovered) else {
+        let room = self.bar_size().h - (MENU_BAR_HEIGHT + GAP_BELOW_BAR) - crate::notices::MARGIN;
+        let Some((hovered, scroll)) = self.menu_bar.stats_panel().map(|panel| (panel.hovered, panel.scroll)) else {
             return;
         };
         let stats = &mut self.menu_bar.stats;
@@ -3196,6 +3489,8 @@ impl Nekoland {
             fahrenheit,
             fan_drag: stats.fan_drag.map(|(index, level)| (index, (level * 1000.0) as u32)),
             fan_reveal: stats.fan_reveals(),
+            scroll,
+            room,
         };
         if self.menu_bar.stats_panel().is_some_and(|panel| panel.shown.as_ref() == Some(&shown) && panel.picture.is_some()) {
             return;
@@ -3223,6 +3518,8 @@ impl Nekoland {
             }
             View::Summary => panel.draw_summary(stats, &modules, &shown, (progress, &self.config)),
         }
+        // As far as it scrolls, which drawing it found.
+        let shown = Shown { scroll: panel.scroll, ..shown };
         panel.shown = (text::icon_waits() == waits).then_some(shown);
         self.menu_bar.popup = Some(Popup::Stats(panel));
     }
@@ -3263,6 +3560,22 @@ impl Nekoland {
         let panel = self.menu_bar.stats_panel()?;
         let at = local - Point::from((panel.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR));
         Rectangle::new((0, 0).into(), panel.picture.as_ref()?.size).contains(at).then_some(at)
+    }
+
+    /// The wheel over the panel scrolls the part of it that scrolls. Returns whether it was
+    /// over it.
+    pub fn stats_scroll(&mut self, pos: Point<f64, Logical>, amount: f64) -> bool {
+        let Some(local) = self.local(pos) else {
+            return false;
+        };
+        if self.stats_local(local).is_none() {
+            return false;
+        }
+        // It is kept within what there is to scroll when the panel is drawn next.
+        if let Some(Popup::Stats(panel)) = &mut self.menu_bar.popup {
+            panel.scroll += amount.round() as i32;
+        }
+        true
     }
 
     /// A press on the output, at `local`. Returns whether it was on the panel.
@@ -3389,6 +3702,13 @@ mod tests {
     fn disks_are_counted_without_their_partitions() {
         let diskstats = "259 0 nvme0n1 10 0 200 0 5 0 100 0\n259 1 nvme0n1p1 10 0 200 0 5 0 100 0\n7 0 loop0 1 0 8 0 0 0 0 0";
         assert_eq!(parse_disk_sectors(diskstats, |name| name == "nvme0n1"), (200, 100));
+    }
+
+    #[test]
+    fn mounted_filesystems_are_read_with_their_mount_points() {
+        let mounts = "/dev/nvme0n1p5 / ext4 rw 0 0\n/dev/nvme0n1p1 /boot/efi vfat rw 0 0\nproc /proc proc rw 0 0\n\
+            /dev/sda1 /run/media/me/My\\040Disk exfat rw 0 0";
+        assert_eq!(parse_mounts(mounts), vec![("/dev/nvme0n1p5", "/".to_string()), ("/dev/sda1", "/run/media/me/My Disk".to_string())]);
     }
 
     #[test]
