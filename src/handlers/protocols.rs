@@ -162,6 +162,56 @@ impl FractionalScaleHandler for Nekoland {
 }
 
 impl Nekoland {
+    /// Puts an input method's popup under the caret or, where the screen ends, above it, inside
+    /// the screen's width, as wlroots does; and tells the input method where the caret is from
+    /// the popup, so it knows which side the text is on. `told` makes it tell even when the popup
+    /// stays where it was.
+    pub fn place_input_popup(&self, popup: &ImePopupSurface, told: bool) {
+        let Some(parent) = popup.get_parent() else { return };
+        let Some(window) = self.window_for_surface(&parent.surface) else {
+            return;
+        };
+        let Some(window_loc) = self.space.element_location(&window) else {
+            return;
+        };
+        let Some(output) = (self.space.outputs_for_element(&window).into_iter().next())
+            .or_else(|| self.space.outputs().next().cloned())
+        else {
+            return;
+        };
+        let Some(screen) = self.space.output_geometry(&output) else {
+            return;
+        };
+        // The caret is in the window's surface, which starts before its geometry by its shadow.
+        let surface_loc = window_loc - window.geometry().loc;
+        let caret = popup.text_input_rectangle();
+        let size = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
+
+        let caret_top = surface_loc.y + caret.loc.y;
+        let caret_bottom = caret_top + caret.size.h;
+        let fits_below = caret_bottom + size.h <= screen.loc.y + screen.size.h;
+        let fits_above = caret_top - size.h >= screen.loc.y;
+        let top = if fits_below || !fits_above {
+            caret_bottom
+        } else {
+            caret_top - size.h
+        };
+        let screen_right = screen.loc.x + screen.size.w;
+        let left = (surface_loc.x + caret.loc.x)
+            .min(screen_right - size.w)
+            .max(screen.loc.x);
+
+        let location = Point::from((left, top)) - surface_loc;
+        if !told && location == popup.location() {
+            return;
+        }
+        popup.set_location(location);
+        let from_popup = caret.loc - location;
+        popup
+            .surface_role
+            .text_input_rectangle(from_popup.x, from_popup.y, caret.size.w, caret.size.h);
+    }
+
     pub fn display_scale(&self) -> f64 {
         (self.space.outputs().next()).map_or(1.0, |output| output.current_scale().fractional_scale())
     }
@@ -189,12 +239,16 @@ delegate_alpha_modifier!(Nekoland);
 
 impl InputMethodHandler for Nekoland {
     fn new_popup(&mut self, surface: ImePopupSurface) {
+        self.place_input_popup(&surface, true);
         if let Err(err) = self.popups.track_popup(PopupKind::from(surface)) {
             tracing::warn!("input method popup: {err}");
         }
     }
 
-    fn popup_repositioned(&mut self, _surface: ImePopupSurface) {}
+    // smithay has just moved the popup to the caret and sent the input method the caret as is.
+    fn popup_repositioned(&mut self, surface: ImePopupSurface) {
+        self.place_input_popup(&surface, true);
+    }
 
     fn dismiss_popup(&mut self, surface: ImePopupSurface) {
         if let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) {

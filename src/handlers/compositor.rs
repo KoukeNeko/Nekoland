@@ -2,6 +2,7 @@ use crate::{grabs::resize_grab, state::ClientState, Nekoland};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_drm_syncobj, delegate_shm,
+    desktop::PopupKind,
     reexports::{
         calloop::{EventSource, Interest},
         wayland_server::{
@@ -101,6 +102,10 @@ impl CompositorHandler for Nekoland {
         };
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        // An input method's popup changes size with what it shows, and may no longer fit below.
+        if let Some(PopupKind::InputMethod(popup)) = self.popups.find_popup(surface) {
+            self.place_input_popup(&popup, false);
+        }
         self.layer_commit(surface);
         resize_grab::handle_commit(&mut self.space, surface);
     }
