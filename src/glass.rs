@@ -86,6 +86,12 @@ fn spread(tier: Tier) -> f32 {
     BLUR[tier as usize].load(Ordering::Relaxed) as f32 / 1000.0 * MAX_SPREAD
 }
 
+/// Whether one blur serves both tiers: bars and menus blur the same scene, and with the same
+/// strength, as the configuration starts them with, the same picture comes out of it.
+fn shared() -> bool {
+    spread(Tier::Bar) == spread(Tier::Menu)
+}
+
 /// How far from a pane a change behind it still shows in a blur of `spread`, in pixels.
 fn reach(spread: f32) -> i32 {
     (spread.ceil() as i32).max(1) << (LEVELS + 1)
@@ -263,13 +269,19 @@ impl Glass {
         areas: &[(Tier, Rectangle<i32, Physical>)],
         behind: &[E],
     ) -> Result<(), Box<dyn std::error::Error>> {
+        // The desktop is back: the lock's blur is let go of.
+        self.lock = Blur::default();
+        let shared = shared();
+        if shared {
+            self.bars = Blur::default();
+        }
         for tier in [Tier::Bar, Tier::Menu] {
             let of_tier: Vec<_> = areas
                 .iter()
-                .filter(|(of, _)| *of == tier)
+                .filter(|(of, _)| shared || *of == tier)
                 .map(|(_, area)| *area)
                 .collect();
-            if of_tier.is_empty() {
+            if of_tier.is_empty() || (shared && tier == Tier::Bar) {
                 continue;
             }
             let blur = if tier == Tier::Bar { &mut self.bars } else { &mut self.menus };
@@ -362,7 +374,7 @@ impl Glass {
 
     /// The glass behind something the compositor draws itself, which names it with `id`.
     pub fn pane_with(&self, id: Id, tier: Tier, rect: Rectangle<i32, Physical>, radius: i32) -> Option<Pane> {
-        let blur = if tier == Tier::Bar { &self.bars } else { &self.menus };
+        let blur = if tier == Tier::Bar && !shared() { &self.bars } else { &self.menus };
         blur.pane(&self.pane, id, rect, radius)
     }
 
