@@ -43,6 +43,15 @@ use crate::{
 /// The display's name, which Settings keeps its scale under.
 const OUTPUT_NAME: &str = "winit";
 const SCREEN_CHECK: Duration = Duration::from_secs(1);
+/// Windows' GPU as WSL shows it to Linux, which Mesa draws on through Direct3D 12. For a
+/// window on Wayland Mesa picks llvmpipe unless told otherwise: every frame is then drawn by
+/// the CPU, a thread a core, and each window's pixels are kept in memory a second time (with
+/// three windows the compositor held 107 MB of its own, against 69 MB on the GPU, and showing
+/// the desktop took 75% of a core against 15%).
+const WINDOWS_GPU: &str = "/dev/dxg";
+const MESA_DRIVER: &str = "GALLIUM_DRIVER";
+const MESA_DRIVER_WINDOWS: &str = "d3d12";
+const MESA_DRIVER_CPU: &str = "llvmpipe";
 
 pub fn init_winit(
     event_loop: &mut EventLoop<Nekoland>,
@@ -57,7 +66,23 @@ pub fn init_winit(
         // In an xrdp session there is no window manager: the window is the whole screen.
         .with_decorations(!state.remote)
         .with_visible(true);
-    let (backend, winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
+    // A driver already chosen is kept; what is started from here draws as the compositor does.
+    let on_windows_gpu = std::env::var_os(MESA_DRIVER).is_none() && std::path::Path::new(WINDOWS_GPU).exists();
+    if on_windows_gpu {
+        std::env::set_var(MESA_DRIVER, MESA_DRIVER_WINDOWS);
+    }
+    let made = winit::init_from_attributes::<GlesRenderer>(attributes);
+    if let (true, Err(err)) = (on_windows_gpu, &made) {
+        // A Mesa built without the driver, or Windows lending no GPU. winit makes its event
+        // loop once in a process, so the CPU's turn is a new start.
+        tracing::warn!("no drawing on Windows' GPU ({err}): starting again on the CPU");
+        std::env::set_var(MESA_DRIVER, MESA_DRIVER_CPU);
+        let failed = std::os::unix::process::CommandExt::exec(
+            std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)),
+        );
+        return Err(failed.into());
+    }
+    let (backend, winit) = made?;
     if state.remote {
         cover_screen(backend.window());
     }
