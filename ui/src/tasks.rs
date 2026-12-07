@@ -1,6 +1,8 @@
-//! `nekoland-tasks`: the task manager. Four meters across the top, the CPU, memory, disks
-//! and network over the last minute, and below them each application with its processes,
-//! then the user's other processes. A meter, pressed, sorts the table by what it measures.
+//! `nekoland-tasks`: the task manager, in five pages. 處理程序: meters across the top, the
+//! CPU, memory, disks, network and GPU over the last minute, and below them each application
+//! with its processes, then the user's other processes; a meter, pressed, sorts the table by
+//! what it measures. 效能: each of those devices with what the machine says of it. 詳細資料:
+//! every process on the machine. 啟動: what starts at login. 服務: systemd's services.
 //! 結束 asks an application to quit, or a process to end; 強制結束 kills it.
 
 use std::{
@@ -14,13 +16,28 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 mod alert;
+#[path = "tasks/details.rs"]
+mod details;
+#[path = "tasks/gpu.rs"]
+mod gpu;
 mod ipc;
+#[path = "tasks/perf.rs"]
+mod perf;
 #[path = "tasks/proc.rs"]
 mod proc;
+#[path = "tasks/services.rs"]
+mod services;
+#[path = "tasks/startup.rs"]
+mod startup;
+#[path = "tasks/table.rs"]
+mod table;
 
 use proc::{Machine, Proc};
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Tasks";
+/// Names the page to open on, as `performance`, and after a colon the device on it, as
+/// `performance:gpu`: for what opens the task manager to show one thing, and for screenshots.
+const PAGE_ENV: &str = "NEKOLAND_TASKS_PAGE";
 /// How far back the meters draw, in readings a second apart.
 const HISTORY: usize = 60;
 /// How long a row that was ended stays hidden while what it ended quits; it comes back if
@@ -28,10 +45,44 @@ const HISTORY: usize = 60;
 const ENDING: Duration = Duration::from_secs(5);
 /// Readings at 90% or more in a row before a meter is marked as running hot.
 const HOT_FOR: usize = 5;
+/// How long a reading of the processes is shown again, when only the page changes, before
+/// they are read anew.
+const FRESH: Duration = Duration::from_millis(1500);
+/// What every page stands in from the window's edges by, and what stands between two things
+/// side by side.
+const MARGIN: i32 = 12;
+const GAP: i32 = 8;
+/// How high a row of the first page is, which is what the theme makes a row of a table.
+const ROW_HEIGHT: i32 = 34;
 /// How wide each column of amounts is.
 const COLUMN_WIDTH: i32 = 132;
 /// How far an amount, and its column's title, stand in from the column's right edge.
 const CELL_INSET: i32 = 8;
+/// Narrower than this, the pages' switcher moves from the header to the window's foot.
+const NARROW: f64 = 860.0;
+/// Which of the meters is the GPU's.
+const GPU: usize = 4;
+
+/// A meter's readings, the newest last.
+type History = Rc<RefCell<VecDeque<f64>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Processes,
+    Performance,
+    Details,
+    Startup,
+    Services,
+}
+
+/// The pages: the name `NEKOLAND_TASKS_PAGE` knows each by, its title and its icon.
+const PAGES: [(Page, &str, &str, &str); 5] = [
+    (Page::Processes, "processes", "處理程序", "view-list-symbolic"),
+    (Page::Performance, "performance", "效能", "power-profile-performance-symbolic"),
+    (Page::Details, "details", "詳細資料", "view-grid-symbolic"),
+    (Page::Startup, "startup", "啟動", "system-shutdown-symbolic"),
+    (Page::Services, "services", "服務", "emblem-system-symbolic"),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Resource {
@@ -99,13 +150,30 @@ fn parse_windows(reply: &str) -> Vec<TaskWindow> {
         .collect()
 }
 
-/// The rows, from this reading and the one `seconds` before, when the machine had used
-/// `elapsed` fewer clock ticks: each application, then its processes when it has more than
-/// one, then the user's own processes that belong to none.
+/// What a process used since the reading in `before`, `seconds` and `elapsed` clock ticks of
+/// every core ago: its share of the whole machine's CPU in percent, and its bytes a second
+/// to and from disk.
+fn rates(proc: &Proc, before: &HashMap<i32, Proc>, elapsed: f64, seconds: f64) -> (f64, f64) {
+    before
+        .get(&proc.pid)
+        .filter(|old| old.started == proc.started)
+        .map_or((0.0, 0.0), |old| {
+            (
+                proc.ticks.saturating_sub(old.ticks) as f64 / elapsed.max(1.0) * 100.0,
+                proc.io
+                    .zip(old.io)
+                    .map_or(0.0, |(now, then)| now.saturating_sub(then) as f64 / seconds),
+            )
+        })
+}
+
+/// The rows, from this reading and the one `seconds` and `elapsed` clock ticks before: each
+/// application, then its processes when it has more than one, then the user's own processes
+/// that belong to none.
 fn entries(
     procs: &[Proc],
     before: &HashMap<i32, Proc>,
-    elapsed: u64,
+    elapsed: f64,
     seconds: f64,
     windows: &[TaskWindow],
     uid: u32,
@@ -139,17 +207,7 @@ fn entries(
     let mut children = Vec::new();
     let mut background = Vec::new();
     for proc in procs {
-        let (cpu, disk) = before
-            .get(&proc.pid)
-            .filter(|old| old.started == proc.started)
-            .map_or((0.0, 0.0), |old| {
-                (
-                    proc.ticks.saturating_sub(old.ticks) as f64 / elapsed.max(1) as f64 * 100.0,
-                    proc.io
-                        .zip(old.io)
-                        .map_or(0.0, |(now, then)| now.saturating_sub(then) as f64 / seconds),
-                )
-            });
+        let (cpu, disk) = rates(proc, before, elapsed, seconds);
         let memory = proc.memory.unwrap_or(0);
         let process = |parent: Option<String>| Entry {
             key: format!("pid:{}", proc.pid),
@@ -229,103 +287,135 @@ fn uptime_text(seconds: u64) -> String {
     }
 }
 
+/// Bytes a second, as `1.2 MB/s`.
+fn rate_text(rate: f64) -> String {
+    match rate as u64 {
+        // `format_size` spells these out, as `12 bytes`, which is long beside `1.2 kB`.
+        bytes @ 0..=999 => format!("{bytes} B/s"),
+        bytes => format!("{}/s", glib::format_size(bytes)),
+    }
+}
+
 fn amount_text(resource: Resource, amount: f64) -> String {
     match resource {
         Resource::Cpu => format!("{amount:.1}%"),
         Resource::Memory => glib::format_size(amount as u64).to_string(),
         Resource::Disk if amount < 1.0 => String::new(),
-        Resource::Disk => format!("{}/s", glib::format_size(amount as u64)),
+        Resource::Disk => rate_text(amount),
     }
 }
 
-/// A meter: what it measures now, over a curve of the last minute.
+/// A curve of `history`, the newest at the right. `full` is the amount at its top; None for
+/// the largest it holds.
+fn curve(history: &History, full: Option<f64>, height: i32) -> gtk::DrawingArea {
+    let graph = gtk::DrawingArea::builder().content_height(height).build();
+    let points = history.clone();
+    graph.set_draw_func(move |graph, cr, width, height| {
+        let points = points.borrow();
+        let top = full.unwrap_or_else(|| points.iter().copied().fold(1.0, f64::max));
+        let (width, height) = (width as f64, height as f64);
+        let step = width / (HISTORY - 1) as f64;
+        let start = width - step * (points.len().max(1) - 1) as f64;
+        let at = |index: usize, amount: f64| {
+            (
+                start + step * index as f64,
+                0.5 + (height - 1.0) * (1.0 - (amount / top).min(1.0)),
+            )
+        };
+        let ink = graph.color();
+        let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
+        for (index, amount) in points.iter().enumerate() {
+            let (x, y) = at(index, *amount);
+            if index == 0 {
+                cr.move_to(x, y);
+            } else {
+                cr.line_to(x, y);
+            }
+        }
+        if points.is_empty() {
+            return;
+        }
+        let path = cr.copy_path();
+        cr.line_to(width, height);
+        cr.line_to(start, height);
+        cr.close_path();
+        cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * 0.18);
+        // A failed fill or stroke leaves the curve blank, with nothing better to show.
+        let _ = cr.fill();
+        if let Ok(path) = path {
+            cr.append_path(&path);
+        }
+        cr.set_source_rgba(red, green, blue, ink.alpha().into());
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    });
+    graph
+}
+
+/// The line under a page's list: what it counts, and what else there is to say of it.
+fn footer(labels: &[&gtk::Label]) -> gtk::Box {
+    let line = gtk::Box::builder()
+        .spacing(GAP)
+        .margin_top(GAP - 2)
+        .margin_bottom(GAP - 2)
+        .margin_start(MARGIN)
+        .margin_end(MARGIN)
+        .build();
+    for label in labels {
+        for class in ["caption", "dim-label", "numeric"] {
+            label.add_css_class(class);
+        }
+        line.append(*label);
+    }
+    let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    footer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    footer.append(&line);
+    footer
+}
+
+/// A meter: what it measures now, over a curve of the last minute. All are buttons, drawn
+/// alike by the theme; the ones that sort the table are the ones that can be pressed.
 struct Meter {
-    root: gtk::Widget,
+    root: gtk::ToggleButton,
+    title: gtk::Label,
     value: gtk::Label,
     graph: gtk::DrawingArea,
-    history: Rc<RefCell<VecDeque<f64>>>,
+    history: History,
+    /// The amount at the top of the curve; None for the largest it has seen.
+    full: Option<f64>,
 }
 
 impl Meter {
-    /// `full` is the amount at the top of the curve; None for the largest it has seen.
-    fn new(title: &str, toggle: bool, full: Option<f64>) -> Self {
+    fn new(title: &str, full: Option<f64>) -> Self {
+        let title = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .css_classes(["caption"])
+            .build();
         let value = gtk::Label::builder()
             .xalign(0.0)
-            .css_classes(["tm-meter-value"])
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["title-3", "numeric"])
             .build();
-        let graph = gtk::DrawingArea::builder()
-            .content_height(28)
-            .hexpand(true)
-            .margin_top(4)
-            .build();
-        let history = Rc::new(RefCell::new(VecDeque::with_capacity(HISTORY)));
-        let points = history.clone();
-        graph.set_draw_func(move |graph, cr, width, height| {
-            let points = points.borrow();
-            let top = full.unwrap_or_else(|| points.iter().copied().fold(1.0, f64::max));
-            let (width, height) = (width as f64, height as f64);
-            let step = width / (HISTORY - 1) as f64;
-            let start = width - step * (points.len().max(1) - 1) as f64;
-            let at = |index: usize, amount: f64| {
-                (
-                    start + step * index as f64,
-                    0.5 + (height - 1.0) * (1.0 - (amount / top).min(1.0)),
-                )
-            };
-            let ink = graph.color();
-            let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
-            for (index, amount) in points.iter().enumerate() {
-                let (x, y) = at(index, *amount);
-                if index == 0 {
-                    cr.move_to(x, y);
-                } else {
-                    cr.line_to(x, y);
-                }
-            }
-            if points.is_empty() {
-                return;
-            }
-            let path = cr.copy_path();
-            cr.line_to(width, height);
-            cr.line_to(start, height);
-            cr.close_path();
-            cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * 0.18);
-            // A failed fill or stroke leaves the curve blank, with nothing better to show.
-            let _ = cr.fill();
-            if let Ok(path) = path {
-                cr.append_path(&path);
-            }
-            cr.set_source_rgba(red, green, blue, ink.alpha().into());
-            cr.set_line_width(1.0);
-            let _ = cr.stroke();
-        });
+        let history: History = Rc::new(RefCell::new(VecDeque::with_capacity(HISTORY)));
+        let graph = curve(&history, full, 28);
+        graph.set_margin_top(4);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        content.append(
-            &gtk::Label::builder()
-                .label(title)
-                .xalign(0.0)
-                .css_classes(["tm-meter-title"])
-                .build(),
-        );
+        content.append(&title);
         content.append(&value);
         content.append(&graph);
-        let root: gtk::Widget = if toggle {
-            gtk::ToggleButton::builder()
-                .child(&content)
-                .hexpand(true)
-                .css_classes(["tm-meter"])
-                .build()
-                .upcast()
-        } else {
-            content.set_hexpand(true);
-            content.add_css_class("tm-meter");
-            content.upcast()
-        };
+        let root = gtk::ToggleButton::builder()
+            .child(&content)
+            .hexpand(true)
+            .css_classes(["tm-meter"])
+            .build();
         Self {
             root,
+            title,
             value,
             graph,
             history,
+            full,
         }
     }
 
@@ -335,14 +425,16 @@ impl Meter {
             history.pop_front();
         }
         history.push_back(amount);
-        let hot =
-            history.len() >= HOT_FOR && history.iter().rev().take(HOT_FOR).all(|amount| *amount >= 90.0);
+        // Only a share can run hot: a rate has no most.
+        let hot = self.full.is_some()
+            && history.len() >= HOT_FOR
+            && history.iter().rev().take(HOT_FOR).all(|amount| *amount >= 90.0);
         drop(history);
         self.value.set_label(text);
         if hot {
-            self.root.add_css_class("tm-hot");
+            self.value.add_css_class("error");
         } else {
-            self.root.remove_css_class("tm-hot");
+            self.value.remove_css_class("error");
         }
         self.graph.queue_draw();
     }
@@ -356,28 +448,31 @@ impl Meter {
     }
 }
 
-/// A row's widgets.
+/// A row's widgets. A row is made for every process, seen or not, so it is made of as few
+/// as will do: the amounts are one widget, and what only some rows need is made for those.
 struct Row {
     row: gtk::ListBoxRow,
     revealer: gtk::Revealer,
-    expander: gtk::Button,
+    line: gtk::Box,
+    /// What opens an application's processes; its other rows have none.
+    expander: Option<gtk::Button>,
     name: gtk::Label,
-    tag: gtk::Label,
-    force: gtk::Button,
-    cells: Vec<Amount>,
+    /// 沒有回應 and the button to force the application to quit, once it has not answered.
+    stuck: OnceCell<(gtk::Label, gtk::Button)>,
+    amounts: gtk::DrawingArea,
+    cells: Rc<RefCell<[Amount; RESOURCES.len()]>>,
 }
 
 /// A resource's cell in a row: its amount over a bar as long as its share of the longest.
+#[derive(Default)]
 struct Amount {
-    bar: gtk::DrawingArea,
-    label: gtk::Label,
+    text: String,
     /// The share drawn, the one it moves from, and the one it moves to, while the bars move
     /// to another resource.
-    shown: Rc<Cell<f64>>,
-    from: Cell<f64>,
-    to: Cell<f64>,
+    shown: f64,
+    from: f64,
+    to: f64,
 }
-
 /// The pane with the selected row's details.
 struct Info {
     root: gtk::Box,
@@ -413,9 +508,8 @@ impl Info {
             .css_classes(["title-4"])
             .build();
         let grid = gtk::Grid::builder()
-            .row_spacing(6)
-            .column_spacing(12)
-            .margin_top(8)
+            .row_spacing(GAP)
+            .column_spacing(MARGIN)
             .build();
         let facts = FACTS
             .iter()
@@ -433,7 +527,7 @@ impl Info {
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)
                     .hexpand(true)
-                    .css_classes(["tm-num"])
+                    .css_classes(["numeric"])
                     .build();
                 grid.attach(&title, 0, row as i32, 1, 1);
                 grid.attach(&value, 1, row as i32, 1, 1);
@@ -442,11 +536,11 @@ impl Info {
             .collect();
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .margin_top(16)
-            .margin_bottom(16)
-            .margin_start(16)
-            .margin_end(16)
+            .spacing(GAP)
+            .margin_top(MARGIN)
+            .margin_bottom(MARGIN)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
             .build();
         root.append(&icon);
         root.append(&name);
@@ -460,13 +554,32 @@ impl Info {
     }
 }
 
+/// The processes as read the last two times: what each used is worked out between the two.
+struct Readings {
+    before: HashMap<i32, Proc>,
+    then: Instant,
+    last: Vec<Proc>,
+    at: Instant,
+}
+
 struct Tasks {
     window: adw::ApplicationWindow,
+    stack: adw::ViewStack,
     list: gtk::ListBox,
     split: adw::OverlaySplitView,
     search: gtk::SearchEntry,
-    /// CPU, memory, disks, network.
+    search_bar: gtk::SearchBar,
+    /// The header's buttons, which each page gives its own use, or none: 結束, 資訊, ⋯ and
+    /// the search.
+    end: gtk::Button,
+    show_info: gtk::ToggleButton,
+    more: gtk::MenuButton,
+    find: gtk::ToggleButton,
+    /// CPU, memory, disks, network, GPU.
     meters: Vec<Meter>,
+    meter_grid: gtk::Grid,
+    /// Whether the window is narrower than NARROW.
+    narrow: Cell<bool>,
     columns: Vec<gtk::Label>,
     count: gtk::Label,
     uptime: gtk::Label,
@@ -481,8 +594,17 @@ struct Tasks {
     ended: RefCell<HashMap<String, Instant>>,
     /// Each application's name and icon, by its ID.
     apps: RefCell<HashMap<String, (String, Option<gio::Icon>)>>,
-    /// The last reading: the processes, the machine, and when.
-    before: RefCell<(HashMap<i32, Proc>, Machine, Instant)>,
+    /// The pages after the first, each made when it is first shown.
+    performance: OnceCell<Rc<perf::Performance>>,
+    details: OnceCell<details::Details>,
+    startup: OnceCell<Rc<startup::Startup>>,
+    services: OnceCell<Rc<services::Services>>,
+    /// The machine as last read, and when.
+    before: RefCell<(Machine, Instant)>,
+    procs: RefCell<Readings>,
+    gpu: RefCell<Option<gpu::Gpu>>,
+    /// Set while the GPU is being read, and for good once a reading finds the machine has none.
+    reading_gpu: Cell<bool>,
     uid: u32,
     clock_ticks: u64,
 }
@@ -493,36 +615,50 @@ thread_local! {
 
 impl Tasks {
     fn open(app: &adw::Application) -> Rc<Self> {
-        let meters = vec![
-            Meter::new("CPU", true, Some(100.0)),
-            Meter::new("記憶體", true, Some(100.0)),
-            Meter::new("磁碟", true, None),
-            Meter::new("網路", false, None),
-        ];
-        let meter_row = gtk::Box::builder()
-            .spacing(8)
-            .homogeneous(true)
-            .css_classes(["tm-meters"])
+        let meters: Vec<Meter> = [
+            ("CPU", Some(100.0)),
+            ("記憶體", Some(100.0)),
+            ("磁碟", None),
+            ("網路", None),
+            ("GPU", Some(100.0)),
+        ]
+        .into_iter()
+        .map(|(title, full)| Meter::new(title, full))
+        .collect();
+        for meter in &meters[1..RESOURCES.len()] {
+            meter.root.set_group(Some(&meters[0].root));
+        }
+        // What the network and the GPU carry is not known process by process, so there is
+        // nothing for these two to sort.
+        for meter in &meters[RESOURCES.len()..] {
+            meter.root.set_can_target(false);
+            meter.root.set_focusable(false);
+        }
+        let meter_grid = gtk::Grid::builder()
+            .column_spacing(GAP)
+            .row_spacing(GAP)
+            .column_homogeneous(true)
+            .margin_top(MARGIN)
+            .margin_bottom(MARGIN)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
             .build();
-        for meter in &meters {
-            meter_row.append(&meter.root);
-        }
-        for meter in &meters[1..3] {
-            if let (Some(first), Some(this)) = (
-                meters[0].root.downcast_ref::<gtk::ToggleButton>(),
-                meter.root.downcast_ref::<gtk::ToggleButton>(),
-            ) {
-                this.set_group(Some(first));
-            }
-        }
 
-        let columns_row = gtk::Box::builder().spacing(8).css_classes(["tm-columns"]).build();
+        let columns_row = gtk::Box::builder()
+            .spacing(GAP)
+            .margin_top(GAP - 2)
+            .margin_bottom(GAP - 2)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
+            .build();
         columns_row.append(
             &gtk::Label::builder()
                 .label("名稱")
                 .xalign(0.0)
                 .hexpand(true)
-                .margin_start(48)
+                // Past the arrow and the icon, over the names.
+                .margin_start(2 * (16 + GAP))
+                .css_classes(["caption-heading", "dim-label"])
                 .build(),
         );
         let columns: Vec<gtk::Label> = RESOURCES
@@ -532,6 +668,7 @@ impl Tasks {
                     .xalign(1.0)
                     .width_request(COLUMN_WIDTH - CELL_INSET)
                     .margin_end(CELL_INSET)
+                    .css_classes(["caption-heading"])
                     .build();
                 columns_row.append(&label);
                 label
@@ -547,9 +684,23 @@ impl Tasks {
             .vexpand(true)
             .child(&list)
             .build();
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&columns_row);
-        content.append(&scrolled);
+        let count = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+        let uptime = gtk::Label::builder().xalign(1.0).build();
+        let processes = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        processes.append(&meter_grid);
+        processes.append(&columns_row);
+        processes.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        processes.append(&scrolled);
+        processes.append(&footer(&[&count, &uptime]));
+
+        let stack = adw::ViewStack::new();
+        for (page, name, title, icon) in PAGES {
+            if page == Page::Processes {
+                stack.add_titled_with_icon(&processes, Some(name), title, icon);
+            } else {
+                stack.add_titled_with_icon(&adw::Bin::new(), Some(name), title, icon);
+            }
+        }
 
         let info = Info::new();
         let split = adw::OverlaySplitView::builder()
@@ -557,7 +708,7 @@ impl Tasks {
             .show_sidebar(false)
             .min_sidebar_width(260.0)
             .max_sidebar_width(300.0)
-            .content(&content)
+            .content(&stack)
             // Scrolled, or a long path in it makes the window taller even while it is hidden.
             .sidebar(
                 &gtk::ScrolledWindow::builder()
@@ -570,11 +721,7 @@ impl Tasks {
         let end = gtk::Button::builder()
             .label("結束")
             .action_name("win.end")
-            .build();
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("更多")
-            .menu_model(&menu(false))
+            .css_classes(["suggested-action"])
             .build();
         let show_info = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
@@ -584,23 +731,43 @@ impl Tasks {
             .bind_property("active", &split, "show-sidebar")
             .bidirectional()
             .build();
-        let search = gtk::SearchEntry::builder().placeholder_text("搜尋").build();
-        let header = adw::HeaderBar::new();
-        header.pack_end(&search);
-        header.pack_end(&show_info);
-        header.pack_end(&more);
-        header.pack_end(&end);
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("更多")
+            .build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("搜尋")
+            .hexpand(true)
+            .build();
+        let search_bar = gtk::SearchBar::builder()
+            .child(&adw::Clamp::builder().maximum_size(360).child(&search).build())
+            .build();
+        // Not typed into from anywhere in the window: capturing keys keeps the field's
+        // text input on, and with it on, the window's menus close as soon as they open.
+        search_bar.connect_entry(&search);
+        let find = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("搜尋")
+            .build();
+        find.bind_property("active", &search_bar, "search-mode-enabled")
+            .bidirectional()
+            .build();
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
+        let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+        header.pack_start(&end);
+        header.pack_start(&show_info);
+        header.pack_start(&more);
+        header.pack_end(&find);
 
-        let count = gtk::Label::builder().xalign(0.0).hexpand(true).build();
-        let uptime = gtk::Label::builder().xalign(1.0).build();
-        let status = gtk::Box::builder().css_classes(["tm-status"]).build();
-        status.append(&count);
-        status.append(&uptime);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.add_top_bar(&meter_row);
+        view.add_top_bar(&search_bar);
         view.set_content(Some(&split));
-        view.add_bottom_bar(&status);
+        view.add_bottom_bar(&switcher_bar);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -611,18 +778,35 @@ impl Tasks {
             .height_request(400)
             .content(&view)
             .build();
-        // Not typed into from anywhere in the window: capturing keys keeps the field's
-        // text input on, and with it on, the window's menus close as soon as they open.
+        // A narrow window has no room for the switcher between the header's buttons, nor
+        // for the pane beside the pages.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            NARROW,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
+        narrow.add_setter(&header, "title-widget", Some(&None::<gtk::Widget>.to_value()));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow.clone());
         app.set_accels_for_action("win.search", &["<Control>f"]);
         app.set_accels_for_action("win.info", &["<Control>i"]);
 
-        let procs = proc::read_procs();
+        let now = Instant::now();
         let tasks = Rc::new(Self {
             window,
+            stack,
             list,
             split,
             search,
+            search_bar,
+            end,
+            show_info,
+            more,
+            find,
             meters,
+            meter_grid,
+            narrow: Cell::new(false),
             columns,
             count,
             uptime,
@@ -635,17 +819,48 @@ impl Tasks {
             expanded: RefCell::default(),
             ended: RefCell::default(),
             apps: RefCell::default(),
-            before: RefCell::new((
-                procs.into_iter().map(|proc| (proc.pid, proc)).collect(),
-                proc::read_machine(),
-                Instant::now(),
-            )),
+            performance: OnceCell::new(),
+            details: OnceCell::new(),
+            startup: OnceCell::new(),
+            services: OnceCell::new(),
+            before: RefCell::new((proc::read_machine(), now)),
+            procs: RefCell::new(Readings {
+                before: HashMap::new(),
+                then: now,
+                last: proc::read_procs(),
+                at: now,
+            }),
+            gpu: RefCell::new(None),
+            reading_gpu: Cell::new(false),
             // SAFETY: neither call has preconditions.
             uid: unsafe { libc::getuid() },
             clock_ticks: u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100),
         });
+        let narrowed = |is_narrow: bool| {
+            glib::clone!(
+                #[weak]
+                tasks,
+                move |_: &adw::Breakpoint| {
+                    tasks.narrow.set(is_narrow);
+                    tasks.lay_meters();
+                }
+            )
+        };
+        narrow.connect_apply(narrowed(true));
+        narrow.connect_unapply(narrowed(false));
         tasks.connect();
+        tasks.lay_meters();
         tasks.show_sort();
+        if let Ok(asked) = std::env::var(PAGE_ENV) {
+            let (page, device) = asked.split_once(':').unwrap_or((&asked, ""));
+            if PAGES.iter().any(|(_, name, ..)| *name == page) {
+                tasks.stack.set_visible_child_name(page);
+            }
+            if let Some(performance) = tasks.performance.get().filter(|_| !device.is_empty()) {
+                performance.choose_named(device);
+            }
+        }
+        tasks.show_page();
         TASKS.set(Some(tasks.clone()));
         tasks.window.connect_close_request(|_| {
             TASKS.set(None);
@@ -687,12 +902,9 @@ impl Tasks {
         let tween = adw::TimedAnimation::new(&self.list, 0.0, 1.0, 200, moved);
         let _ = self.tween.set(tween);
         for (resource, meter) in RESOURCES.iter().zip(&self.meters) {
-            let Some(toggle) = meter.root.downcast_ref::<gtk::ToggleButton>() else {
-                continue;
-            };
-            toggle.set_active(*resource == self.sort.get());
+            meter.root.set_active(*resource == self.sort.get());
             let resource = *resource;
-            toggle.connect_toggled(glib::clone!(
+            meter.root.connect_toggled(glib::clone!(
                 #[weak(rename_to = tasks)]
                 self,
                 move |toggle| {
@@ -703,6 +915,11 @@ impl Tasks {
                 }
             ));
         }
+        self.stack.connect_visible_child_notify(glib::clone!(
+            #[weak(rename_to = tasks)]
+            self,
+            move |_| tasks.show_page()
+        ));
 
         self.list.set_sort_func(glib::clone!(
             #[weak(rename_to = tasks)]
@@ -750,7 +967,10 @@ impl Tasks {
                     &gtk::Label::builder()
                         .label(title)
                         .xalign(0.0)
-                        .css_classes(["tm-section"])
+                        .margin_top(MARGIN)
+                        .margin_bottom(GAP / 2)
+                        .margin_start(MARGIN)
+                        .css_classes(["caption-heading", "dim-label"])
                         .build(),
                 ));
             }
@@ -763,12 +983,24 @@ impl Tasks {
         self.search.connect_search_changed(glib::clone!(
             #[weak(rename_to = tasks)]
             self,
-            move |_| tasks.filter()
+            move |_| {
+                tasks.filter();
+                if let Some(details) = tasks.details.get() {
+                    details.table.list();
+                }
+                if let Some(services) = tasks.services.get() {
+                    services.refilter();
+                }
+            }
         ));
         self.split.connect_show_sidebar_notify(glib::clone!(
             #[weak(rename_to = tasks)]
             self,
-            move |_| tasks.show_amounts()
+            move |_| {
+                tasks.lay_meters();
+                tasks.show_amounts();
+                tasks.show_selection();
+            }
         ));
 
         let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
@@ -782,8 +1014,8 @@ impl Tasks {
                 click.set_state(gtk::EventSequenceState::Claimed);
                 tasks.list.select_row(Some(&row));
                 let popover = gtk::PopoverMenu::from_model(Some(&menu(true)));
-                // On the box around the list, as a list box gives a popover no place.
-                let Some(content) = tasks.split.content() else {
+                // On the page around the list, as a list box gives a popover no place.
+                let Some(content) = tasks.stack.visible_child() else {
                     return;
                 };
                 let point = tasks
@@ -808,66 +1040,173 @@ impl Tasks {
             }
         ));
         self.list.add_controller(click);
+        self.list.add_controller(end_on_delete());
 
-        let keys = gtk::ShortcutController::new();
-        keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string("Delete"),
-            Some(gtk::NamedAction::new("win.end")),
-        ));
-        self.list.add_controller(keys);
-
-        let end = gio::SimpleAction::new("end", None);
-        end.connect_activate(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_, _| tasks.end_selected()
-        ));
-        let force = gio::SimpleAction::new("force-quit", None);
-        force.connect_activate(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_, _| {
-                if let Some(key) = tasks.selected() {
-                    tasks.ask_force_quit(&key);
-                }
+        let action = |name: &str, run: fn(&Rc<Self>)| {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(glib::clone!(
+                #[weak(rename_to = tasks)]
+                self,
+                move |_, _| run(&tasks)
+            ));
+            self.window.add_action(&action);
+        };
+        action("end", Self::end_selected);
+        action("force-quit", |tasks| {
+            if let Some(entry) = tasks.target() {
+                tasks.ask_force_quit(entry);
             }
-        ));
-        let info = gio::SimpleAction::new("info", None);
-        info.connect_activate(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_, _| tasks.split.set_show_sidebar(true)
-        ));
-        for action in [&end, &force] {
-            action.set_enabled(false);
-        }
-        self.window.add_action(&end);
-        self.window.add_action(&force);
-        self.window.add_action(&info);
-        let search = gio::SimpleAction::new("search", None);
-        search.connect_activate(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_, _| {
+        });
+        action("info", |tasks| tasks.split.set_show_sidebar(true));
+        action("search", |tasks| {
+            if tasks.find.is_sensitive() {
+                tasks.search_bar.set_search_mode(true);
                 tasks.search.grab_focus();
             }
-        ));
-        self.window.add_action(&search);
+        });
+        for (name, verb, named) in [("start", "start", "啟動"), ("restart", "restart", "重新啟動")] {
+            let action = gio::SimpleAction::new(name, None);
+            action.connect_activate(glib::clone!(
+                #[weak(rename_to = tasks)]
+                self,
+                move |_, _| {
+                    if let Some(services) = tasks.services.get() {
+                        services.run(verb, named);
+                    }
+                }
+            ));
+            self.window.add_action(&action);
+        }
     }
 
-    /// Reads /proc and the compositor's windows again, and shows what changed.
+    fn page(&self) -> Page {
+        let name = self.stack.visible_child_name();
+        PAGES
+            .iter()
+            .find(|(_, known, ..)| name.as_deref() == Some(*known))
+            .map_or(Page::Processes, |(page, ..)| *page)
+    }
+
+    /// What is searched for, in lower case, as the pages made later ask for it.
+    fn query(&self) -> impl Fn() -> String + 'static {
+        let search = self.search.clone();
+        move || search.text().trim().to_lowercase()
+    }
+
+    /// Makes the page that now shows, the first time it does; gives the header's buttons
+    /// their use on it; and fills it, as the others are left alone while they do not show.
+    fn show_page(self: &Rc<Self>) {
+        let page = self.page();
+        // Rows are most of what this program keeps in memory: a table that was left is
+        // emptied, and 詳細資料, the largest, has the first page's rows let go as well.
+        if page == Page::Details {
+            self.show_entries(Vec::new());
+        }
+        if let Some(details) = self.details.get().filter(|_| page != Page::Details) {
+            details.table.clear();
+        }
+        if let Some(services) = self.services.get().filter(|_| page != Page::Services) {
+            services.clear();
+        }
+        // What that freed goes back to the system, which the allocator would keep otherwise.
+        #[cfg(target_env = "gnu")]
+        unsafe {
+            libc::malloc_trim(0);
+        }
+        let place = self.stack.visible_child().and_downcast::<adw::Bin>();
+        let put = |child: &gtk::Widget| {
+            if let Some(place) = &place {
+                place.set_child(Some(child));
+            }
+        };
+        match page {
+            Page::Processes => {}
+            Page::Performance => {
+                if self.performance.get().is_none() {
+                    let curves = self
+                        .meters
+                        .iter()
+                        .map(|meter| (meter.history.clone(), meter.full))
+                        .collect();
+                    let performance = perf::Performance::new(curves);
+                    put(performance.root.upcast_ref());
+                    performance.choose_named("");
+                    let _ = self.performance.set(performance);
+                    self.show_performance();
+                }
+            }
+            Page::Details => {
+                self.details.get_or_init(|| {
+                    let details = details::Details::new(self.query());
+                    details.table.connect_selected(glib::clone!(
+                        #[weak(rename_to = tasks)]
+                        self,
+                        move || tasks.show_selection()
+                    ));
+                    details.table.view.add_controller(end_on_delete());
+                    put(details.root.upcast_ref());
+                    details
+                });
+            }
+            Page::Startup => {
+                let startup = self.startup.get_or_init(|| {
+                    let startup = startup::Startup::new();
+                    put(startup.root.upcast_ref());
+                    startup
+                });
+                startup.show();
+            }
+            Page::Services => {
+                let services = self.services.get_or_init(|| {
+                    let services = services::Services::new(
+                        self.query(),
+                        glib::clone!(
+                            #[weak(rename_to = tasks)]
+                            self,
+                            move || tasks.show_selection()
+                        ),
+                    );
+                    put(services.root.upcast_ref());
+                    services
+                });
+                services.refresh();
+            }
+        }
+        let of_processes = matches!(page, Page::Processes | Page::Details);
+        let of_services = page == Page::Services;
+        self.end.set_label(if of_services { "停止" } else { "結束" });
+        // Kept in its place, so that the buttons after it stay in theirs.
+        self.end.set_child_visible(of_processes || of_services);
+        self.show_info.set_sensitive(of_processes);
+        self.more.set_sensitive(of_processes || of_services);
+        self.more.set_menu_model(Some(&if of_services {
+            services_menu()
+        } else {
+            menu(false)
+        }));
+        self.find.set_sensitive(of_processes || of_services);
+        if !of_processes {
+            self.split.set_show_sidebar(false);
+        }
+        if !(of_processes || of_services) {
+            self.search_bar.set_search_mode(false);
+        }
+        if of_processes {
+            self.show_processes(true);
+        }
+        self.show_selection();
+    }
+
+    /// Reads the machine again for the meters, whichever page shows, so that their curves
+    /// are whole; and what the page that shows needs besides.
     fn refresh(self: &Rc<Self>) {
-        let procs = proc::read_procs();
         let machine = proc::read_machine();
         let now = Instant::now();
-        let windows = ipc::msg("tasks")
-            .map(|reply| parse_windows(&reply))
-            .unwrap_or_default();
-        let mut list = {
-            let (before, machine_before, then) = &*self.before.borrow();
+        {
+            let (before, then) = &*self.before.borrow();
             let seconds = now.duration_since(*then).as_secs_f64().max(0.001);
-            let elapsed = machine.total.saturating_sub(machine_before.total);
-            let busy = machine.busy.saturating_sub(machine_before.busy);
+            let elapsed = machine.total.saturating_sub(before.total);
+            let busy = machine.busy.saturating_sub(before.busy);
             let cpu = busy as f64 / elapsed.max(1) as f64 * 100.0;
             self.meters[0].push(cpu, &format!("{cpu:.0}%"));
             let used = machine.memory_total.saturating_sub(machine.memory_available);
@@ -879,15 +1218,138 @@ impl Tasks {
                     glib::format_size(machine.memory_total)
                 ),
             );
-            for (meter, (now, then)) in self.meters[2..].iter().zip([
-                (machine.disk, machine_before.disk),
-                (machine.network, machine_before.network),
-            ]) {
+            for (meter, (now, then)) in self.meters[2..GPU]
+                .iter()
+                .zip([(machine.disk, before.disk), (machine.network, before.network)])
+            {
                 let rate = now.saturating_sub(then) as f64 / seconds;
-                meter.push(rate, &format!("{}/s", glib::format_size(rate as u64)));
+                meter.push(rate, &rate_text(rate));
             }
-            entries(&procs, before, elapsed, seconds, &windows, self.uid)
+        }
+        self.before.replace((machine, now));
+        match self.page() {
+            Page::Processes => {
+                self.read_gpu();
+                self.show_processes(false);
+            }
+            Page::Performance => {
+                self.read_gpu();
+                self.show_performance();
+            }
+            Page::Details => self.show_processes(false),
+            Page::Startup => {}
+            Page::Services => {
+                if let Some(services) = self.services.get() {
+                    services.refresh();
+                }
+            }
+        }
+    }
+
+    /// Asks for the GPU's reading off the main thread, as `nvidia-smi` takes longer than a
+    /// frame: one at a time, and only while a page that shows it is open, so its curve
+    /// stands still meanwhile.
+    fn read_gpu(self: &Rc<Self>) {
+        if self.reading_gpu.replace(true) {
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = tasks)]
+            self,
+            async move {
+                let Some(reading) = gio::spawn_blocking(gpu::read_discrete).await.ok().flatten() else {
+                    // A machine with none is not asked again; one whose reading failed is.
+                    tasks.reading_gpu.set(tasks.gpu.borrow().is_none());
+                    return;
+                };
+                tasks.reading_gpu.set(false);
+                let meter = &tasks.meters[GPU];
+                meter.title.set_label(&match reading.temperature {
+                    Some(degrees) => format!("GPU · {degrees:.0} °C"),
+                    None => "GPU".to_string(),
+                });
+                let percent = reading.usage * 100.0;
+                meter.push(percent, &format!("{percent:.0}%"));
+                if tasks.gpu.replace(Some(reading)).is_none() {
+                    tasks.lay_meters();
+                }
+            }
+        ));
+    }
+
+    /// The meters in one row, or in rows of two or three where the window, or the pane
+    /// beside them, leaves each too little room; the GPU's among them once there is one.
+    fn lay_meters(&self) {
+        let shown = if self.gpu.borrow().is_some() {
+            &self.meters[..]
+        } else {
+            &self.meters[..GPU]
         };
+        let per_row = match shown.len() {
+            count if !(self.narrow.get() || self.split.shows_sidebar()) => count,
+            count if count > 4 => 3,
+            _ => 2,
+        };
+        for meter in &self.meters {
+            if meter.root.parent().is_some() {
+                self.meter_grid.remove(&meter.root);
+            }
+        }
+        for (index, meter) in shown.iter().enumerate() {
+            self.meter_grid
+                .attach(&meter.root, (index % per_row) as i32, (index / per_row) as i32, 1, 1);
+        }
+    }
+
+    fn show_performance(&self) {
+        if let Some(performance) = self.performance.get() {
+            performance.refresh(&self.before.borrow().0, self.gpu.borrow().as_ref());
+        }
+    }
+
+    /// Shows the processes on the page that shows, 處理程序 or 詳細資料: read again, unless
+    /// `kept` and the last reading is still fresh, as when only the page changed.
+    fn show_processes(self: &Rc<Self>, kept: bool) {
+        {
+            let mut readings = self.procs.borrow_mut();
+            if !kept || readings.at.elapsed() > FRESH {
+                let last = std::mem::replace(&mut readings.last, proc::read_procs());
+                readings.before = last.into_iter().map(|proc| (proc.pid, proc)).collect();
+                readings.then = std::mem::replace(&mut readings.at, Instant::now());
+            }
+        }
+        let list = {
+            let readings = self.procs.borrow();
+            let seconds = readings.at.duration_since(readings.then).as_secs_f64().max(0.001);
+            // By the clock, as the machine's own count of ticks is read at another moment.
+            let elapsed = seconds * self.clock_ticks as f64 * self.before.borrow().0.cores.max(1) as f64;
+            if self.page() == Page::Details {
+                if let Some(details) = self.details.get() {
+                    details.show(&readings.last, &readings.before, elapsed, seconds);
+                }
+                None
+            } else {
+                let windows = ipc::msg("tasks")
+                    .map(|reply| parse_windows(&reply))
+                    .unwrap_or_default();
+                Some(entries(
+                    &readings.last,
+                    &readings.before,
+                    elapsed,
+                    seconds,
+                    &windows,
+                    self.uid,
+                ))
+            }
+        };
+        if let Some(list) = list {
+            self.show_entries(list);
+        }
+        self.show_selection();
+    }
+
+    /// The first page's rows, from the entries read.
+    fn show_entries(self: &Rc<Self>, mut list: Vec<Entry>) {
         for entry in &mut list {
             if let Some(app) = &entry.app {
                 entry.name = self.app_name(app).0;
@@ -902,11 +1364,6 @@ impl Tasks {
         self.uptime
             .set_label(&proc::uptime().map(uptime_text).unwrap_or_default());
         self.ranks.replace(ranks(&list, self.sort.get()));
-        self.before.replace((
-            procs.into_iter().map(|proc| (proc.pid, proc)).collect(),
-            machine,
-            now,
-        ));
         self.ended.borrow_mut().retain(|_, at| at.elapsed() < ENDING);
 
         let mut rows = self.rows.borrow_mut();
@@ -931,7 +1388,6 @@ impl Tasks {
         self.list.invalidate_sort();
         self.filter();
         self.list.invalidate_headers();
-        self.show_selection();
     }
 
     fn app_name(&self, app: &str) -> (String, Option<gio::Icon>) {
@@ -946,47 +1402,52 @@ impl Tasks {
     }
 
     fn new_row(self: &Rc<Self>, entry: &Entry) -> Row {
-        let line = gtk::Box::builder().spacing(8).css_classes(["tm-line"]).build();
-        let expander = gtk::Button::builder()
-            .icon_name("pan-end-symbolic")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat", "tm-expander"])
+        let line = gtk::Box::builder()
+            .spacing(GAP)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
+            .height_request(ROW_HEIGHT)
             .build();
-        expander.set_child_visible(false);
-        let key = entry.key.clone();
-        expander.connect_clicked(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |expander| {
-                let open = {
-                    let mut expanded = tasks.expanded.borrow_mut();
-                    if !expanded.remove(&key) {
-                        expanded.insert(key.clone());
-                    }
-                    expanded.contains(&key)
-                };
-                expander.set_icon_name(if open {
-                    "pan-down-symbolic"
-                } else {
-                    "pan-end-symbolic"
-                });
-                tasks.filter();
-            }
-        ));
-        if entry.parent.is_some() {
-            expander.set_margin_start(24);
-        }
-        line.append(&expander);
-        match &entry.app {
-            Some(app) => {
-                let icon = gtk::Image::builder().pixel_size(16).build();
-                match self.app_name(app).1 {
-                    Some(gicon) => icon.set_from_gicon(&gicon),
-                    None => icon.set_icon_name(Some("application-x-executable-symbolic")),
+        let expander = entry.app.as_ref().map(|app| {
+            let expander = gtk::Button::builder()
+                .icon_name("pan-end-symbolic")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "tm-expander"])
+                .build();
+            let key = entry.key.clone();
+            expander.connect_clicked(glib::clone!(
+                #[weak(rename_to = tasks)]
+                self,
+                move |expander| {
+                    let open = {
+                        let mut expanded = tasks.expanded.borrow_mut();
+                        if !expanded.remove(&key) {
+                            expanded.insert(key.clone());
+                        }
+                        expanded.contains(&key)
+                    };
+                    expander.set_icon_name(if open {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    });
+                    tasks.filter();
                 }
-                line.append(&icon);
+            ));
+            line.append(&expander);
+            let icon = gtk::Image::builder().pixel_size(16).build();
+            match self.app_name(app).1 {
+                Some(gicon) => icon.set_from_gicon(&gicon),
+                None => icon.set_icon_name(Some("application-x-executable-symbolic")),
             }
-            None => line.append(&dot()),
+            line.append(&icon);
+            expander
+        });
+        if expander.is_none() {
+            let dot = dot();
+            // Under the applications' icons, and an application's own processes a step in.
+            dot.set_margin_start((16 + GAP) * if entry.parent.is_some() { 2 } else { 1 });
+            line.append(&dot);
         }
         let name = gtk::Label::builder()
             .xalign(0.0)
@@ -994,71 +1455,42 @@ impl Tasks {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         line.append(&name);
-        let tag = gtk::Label::builder()
-            .label("沒有回應")
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .css_classes(["tm-tag"])
+        let cells: Rc<RefCell<[Amount; RESOURCES.len()]>> = Rc::default();
+        let amounts = gtk::DrawingArea::builder()
+            .content_width(RESOURCES.len() as i32 * (COLUMN_WIDTH + GAP) - GAP)
             .build();
-        line.append(&tag);
-        let force = gtk::Button::builder()
-            .label("強制結束")
-            .valign(gtk::Align::Center)
-            .visible(false)
-            .css_classes(["tm-force"])
-            .build();
-        let key = entry.key.clone();
-        force.connect_clicked(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_| tasks.ask_force_quit(&key)
-        ));
-        line.append(&force);
-        let cells = RESOURCES
-            .iter()
-            .map(|_| {
-                let shown = Rc::new(Cell::new(0.0));
-                let bar = gtk::DrawingArea::new();
-                let share = shown.clone();
-                bar.set_draw_func(move |bar, cr, width, height| {
-                    let length = width as f64 * share.get();
-                    if length < 1.0 {
-                        return;
+        amounts.set_draw_func(glib::clone!(
+            #[strong]
+            cells,
+            move |amounts, cr, _, height| {
+                let ink = amounts.color();
+                let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
+                let layout = amounts.create_pango_layout(None);
+                // Figures as wide as each other, so that the amounts stand in columns.
+                let figures = gtk::pango::AttrList::new();
+                figures.insert(gtk::pango::AttrFontFeatures::new("tnum"));
+                layout.set_attributes(Some(&figures));
+                for (index, cell) in cells.borrow().iter().enumerate() {
+                    let (left, wide) = (f64::from(index as i32 * (COLUMN_WIDTH + GAP)), f64::from(COLUMN_WIDTH));
+                    if wide * cell.shown >= 1.0 {
+                        cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * 0.18);
+                        // 2px clear above and below, so that the bars of rows next to each other stay apart.
+                        cr.rectangle(left, 2.0, wide * cell.shown, height as f64 - 4.0);
+                        // A failed fill leaves the bar out, with nothing better to show.
+                        let _ = cr.fill();
                     }
-                    let ink = bar.color();
-                    cr.set_source_rgba(
-                        ink.red().into(),
-                        ink.green().into(),
-                        ink.blue().into(),
-                        ink.alpha() as f64 * 0.18,
+                    layout.set_text(&cell.text);
+                    let (text_wide, text_high) = layout.pixel_size();
+                    cr.set_source_rgba(red, green, blue, ink.alpha().into());
+                    cr.move_to(
+                        left + wide - f64::from(CELL_INSET + text_wide),
+                        f64::from(height - text_high) / 2.0,
                     );
-                    // 2px clear above and below, so that the bars of rows next to each other stay apart.
-                    cr.rectangle(0.0, 2.0, length, height as f64 - 4.0);
-                    // A failed fill leaves the bar out, with nothing better to show.
-                    let _ = cr.fill();
-                });
-                let amount = gtk::Label::builder()
-                    .halign(gtk::Align::End)
-                    .margin_end(CELL_INSET)
-                    .css_classes(["tm-num"])
-                    .build();
-                // The bar behind the amount, the whole cell high.
-                let cell = gtk::Overlay::builder()
-                    .child(&bar)
-                    .width_request(COLUMN_WIDTH)
-                    .hexpand(false)
-                    .build();
-                cell.add_overlay(&amount);
-                line.append(&cell);
-                Amount {
-                    bar,
-                    label: amount,
-                    shown,
-                    from: Cell::new(0.0),
-                    to: Cell::new(0.0),
+                    pangocairo::functions::show_layout(cr, &layout);
                 }
-            })
-            .collect();
+            }
+        ));
+        line.append(&amounts);
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideUp)
             .transition_duration(160)
@@ -1072,16 +1504,53 @@ impl Tasks {
         Row {
             row,
             revealer,
+            line,
             expander,
             name,
-            tag,
-            force,
+            stuck: OnceCell::new(),
+            amounts,
             cells,
         }
     }
 
+    /// 沒有回應 and 強制結束 on the row of an application that does not answer, made when
+    /// one first does not.
+    fn show_stuck(self: &Rc<Self>, row: &Row, key: &str, stuck: bool, with_button: bool) {
+        if !stuck && row.stuck.get().is_none() {
+            return;
+        }
+        let (tag, force) = row.stuck.get_or_init(|| {
+            let tag = gtk::Label::builder()
+                .label("沒有回應")
+                .valign(gtk::Align::Center)
+                .css_classes(["caption", "error"])
+                .build();
+            let force = gtk::Button::builder()
+                .label("強制結束")
+                .valign(gtk::Align::Center)
+                .css_classes(["destructive-action"])
+                .build();
+            let key = key.to_string();
+            force.connect_clicked(glib::clone!(
+                #[weak(rename_to = tasks)]
+                self,
+                move |_| {
+                    let entry = tasks.entries.borrow().get(&key).cloned();
+                    if let Some(entry) = entry {
+                        tasks.ask_force_quit(entry);
+                    }
+                }
+            ));
+            row.line.insert_child_after(&tag, Some(&row.name));
+            row.line.insert_child_after(&force, Some(&tag));
+            (tag, force)
+        });
+        tag.set_visible(stuck);
+        force.set_visible(stuck && with_button);
+    }
+
     /// Each row's name, amounts and bars, from the entries.
-    fn show_amounts(&self) {
+    fn show_amounts(self: &Rc<Self>) {
         let entries = self.entries.borrow();
         let sort = self.sort.get();
         let longest = entries
@@ -1102,34 +1571,33 @@ impl Tasks {
             } else {
                 row.name.set_label(&entry.name);
             }
-            row.expander.set_child_visible(entry.app.is_some() && count > 1);
-            row.tag.set_visible(!entry.responsive);
-            row.force.set_visible(!entry.responsive && !info_shown);
-            if row.row.has_css_class("tm-alert") == entry.responsive {
-                if entry.responsive {
-                    row.row.remove_css_class("tm-alert");
-                } else {
-                    row.row.add_css_class("tm-alert");
-                }
+            if let Some(expander) = &row.expander {
+                expander.set_child_visible(count > 1);
             }
+            self.show_stuck(row, key, !entry.responsive, !info_shown);
             let hidden = ended.contains_key(key)
                 || entry
                     .parent
                     .as_ref()
                     .is_some_and(|parent| ended.contains_key(parent));
             row.revealer.set_reveal_child(!hidden);
-            for (resource, cell) in RESOURCES.iter().zip(&row.cells) {
-                cell.label
-                    .set_label(&amount_text(*resource, entry.amount(*resource)));
-                let share = if *resource == sort && longest > 0.0 {
+            let mut changed = false;
+            for (resource, cell) in RESOURCES.iter().zip(row.cells.borrow_mut().iter_mut()) {
+                let text = amount_text(*resource, entry.amount(*resource));
+                changed |= cell.text != text;
+                cell.text = text;
+                cell.to = if *resource == sort && longest > 0.0 {
                     entry.amount(*resource) / longest
                 } else {
                     0.0
                 };
-                cell.to.set(share);
-                if !moving && cell.shown.replace(share) != share {
-                    cell.bar.queue_draw();
+                if !moving {
+                    changed |= cell.shown != cell.to;
+                    cell.shown = cell.to;
                 }
+            }
+            if changed {
+                row.amounts.queue_draw();
             }
         }
     }
@@ -1137,32 +1605,31 @@ impl Tasks {
     /// The bars `progress` of the way from the resource they showed to the one they show.
     fn move_bars(&self, progress: f64) {
         for row in self.rows.borrow().values() {
-            for cell in &row.cells {
-                let (from, to) = (cell.from.get(), cell.to.get());
-                cell.shown.set(from + (to - from) * progress);
-                cell.bar.queue_draw();
+            for cell in row.cells.borrow_mut().iter_mut() {
+                cell.shown = cell.from + (cell.to - cell.from) * progress;
             }
+            row.amounts.queue_draw();
         }
     }
 
     /// The column the table is sorted by, and the order and bars that follow from it.
-    fn show_sort(&self) {
+    fn show_sort(self: &Rc<Self>) {
         let sort = self.sort.get();
         for ((resource, label), title) in RESOURCES.iter().zip(&self.columns).zip(["CPU", "記憶體", "磁碟"])
         {
             if *resource == sort {
                 label.set_label(&format!("{title} ▾"));
-                label.add_css_class("tm-sorted");
+                label.remove_css_class("dim-label");
             } else {
                 label.set_label(title);
-                label.remove_css_class("tm-sorted");
+                label.add_css_class("dim-label");
             }
         }
         let list: Vec<Entry> = self.entries.borrow().values().cloned().collect();
         self.ranks.replace(ranks(&list, sort));
         for row in self.rows.borrow().values() {
-            for cell in &row.cells {
-                cell.from.set(cell.shown.get());
+            for cell in row.cells.borrow_mut().iter_mut() {
+                cell.from = cell.shown;
             }
         }
         let tween = self.tween.get();
@@ -1176,7 +1643,6 @@ impl Tasks {
         self.list.invalidate_sort();
         self.list.invalidate_headers();
     }
-
     /// Whether a row is in the table: an application's processes when it is open, and with
     /// a search, the rows whose names have it.
     fn shows(&self, key: &str) -> bool {
@@ -1215,20 +1681,54 @@ impl Tasks {
             .filter(|key| self.entries.borrow().contains_key(key))
     }
 
-    /// The actions and the information pane, for the selected row.
+    /// What 結束 and 強制結束 act on: the row selected on the page that shows, a process
+    /// of 詳細資料 as a row of one process.
+    fn target(&self) -> Option<Entry> {
+        match self.page() {
+            Page::Processes => self.selected().and_then(|key| self.entries.borrow().get(&key).cloned()),
+            Page::Details => self.details.get()?.table.selected(|detail| Entry {
+                key: format!("pid:{}", detail.pid),
+                name: detail.name.clone(),
+                app: None,
+                parent: None,
+                main: detail.pid,
+                pids: vec![detail.pid],
+                responsive: true,
+                cpu: detail.cpu,
+                memory: detail.memory.unwrap_or(0),
+                disk: detail.disk,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The actions, for what is selected on the page that shows; and the information pane,
+    /// while it is open.
     fn show_selection(&self) {
-        let selected = self.selected();
-        for name in ["end", "force-quit"] {
+        let page = self.page();
+        let target = self.target();
+        let service = page == Page::Services && self.services.get().is_some_and(|services| services.has_selection());
+        for (name, enabled) in [
+            ("end", target.is_some() || service),
+            ("force-quit", target.is_some()),
+            ("info", matches!(page, Page::Processes | Page::Details)),
+            ("start", service),
+            ("restart", service),
+        ] {
             if let Some(action) = self
                 .window
                 .lookup_action(name)
                 .and_downcast::<gio::SimpleAction>()
             {
-                action.set_enabled(selected.is_some());
+                action.set_enabled(enabled);
             }
         }
-        let entries = self.entries.borrow();
-        let Some(entry) = selected.and_then(|key| entries.get(&key)) else {
+        // What the pane tells is read from each of the processes, which is not worth doing
+        // every second for a pane that is closed.
+        if !self.split.shows_sidebar() {
+            return;
+        }
+        let Some(entry) = target else {
             self.info.icon.set_visible(false);
             self.info.name.set_label("未選取");
             for (title, value) in &self.info.facts {
@@ -1246,16 +1746,17 @@ impl Tasks {
         }
         self.info.icon.set_visible(true);
         self.info.name.set_label(&entry.name);
-        let before = self.before.borrow();
-        let main = before.0.get(&entry.main);
+        let readings = self.procs.borrow();
+        let of = |pid: i32| readings.last.iter().find(|proc| proc.pid == pid);
+        let main = of(entry.main);
         let threads: u32 = entry
             .pids
             .iter()
-            .filter_map(|pid| before.0.get(pid))
+            .filter_map(|pid| of(*pid))
             .map(|proc| proc.threads)
             .sum();
         let started = main.and_then(|main| {
-            let boot = before.1.boot + main.started / self.clock_ticks.max(1);
+            let boot = self.before.borrow().0.boot + main.started / self.clock_ticks.max(1);
             glib::DateTime::from_unix_local(boot as i64)
                 .ok()?
                 .format("%-m月%-d日 %H:%M")
@@ -1308,11 +1809,15 @@ impl Tasks {
         }
     }
 
-    fn end_selected(&self) {
-        let Some(key) = self.selected() else { return };
-        let Some(entry) = self.entries.borrow().get(&key).cloned() else {
+    /// 結束, and on 服務, where the button reads 停止, stopping the selected service.
+    fn end_selected(self: &Rc<Self>) {
+        if self.page() == Page::Services {
+            if let Some(services) = self.services.get() {
+                services.run("stop", "停止");
+            }
             return;
-        };
+        }
+        let Some(entry) = self.target() else { return };
         let quitting = entry
             .app
             .as_ref()
@@ -1322,10 +1827,7 @@ impl Tasks {
         }
     }
 
-    fn ask_force_quit(self: &Rc<Self>, key: &str) {
-        let Some(entry) = self.entries.borrow().get(key).cloned() else {
-            return;
-        };
+    fn ask_force_quit(self: &Rc<Self>, entry: Entry) {
         alert::confirm(
             &self.window,
             &format!("強制結束「{}」？", entry.name),
@@ -1369,18 +1871,28 @@ impl Tasks {
 
     /// Folds an ended row away, and takes what it used off the meters, before the next
     /// reading shows it gone.
-    fn collapse(&self, entry: &Entry) {
+    fn collapse(self: &Rc<Self>, entry: &Entry) {
         self.ended.borrow_mut().insert(entry.key.clone(), Instant::now());
         self.list.unselect_all();
         // Left on the list, the focus would select the next row it lands on, which Delete
         // would then end.
         GtkWindowExt::set_focus(&self.window, gtk::Widget::NONE);
-        let memory_total = self.before.borrow().1.memory_total.max(1) as f64;
+        let memory_total = self.before.borrow().0.memory_total.max(1) as f64;
         self.meters[0].drop_by(entry.cpu);
         self.meters[1].drop_by(entry.memory as f64 / memory_total * 100.0);
         self.meters[2].drop_by(entry.disk);
         self.show_amounts();
     }
+}
+
+/// Delete ends what is selected in the list it is on.
+fn end_on_delete() -> gtk::ShortcutController {
+    let keys = gtk::ShortcutController::new();
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("Delete"),
+        Some(gtk::NamedAction::new("win.end")),
+    ));
+    keys
 }
 
 /// What stands for a process with no icon of its own: a small ring.
@@ -1413,7 +1925,7 @@ fn dot() -> gtk::DrawingArea {
     dot
 }
 
-/// The ⋯ menu, and with 結束 first, the menu of a row.
+/// The ⋯ menu of the pages of processes, and with 結束 first, the menu of a row.
 fn menu(with_end: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     if with_end {
@@ -1424,50 +1936,29 @@ fn menu(with_end: bool) -> gio::Menu {
     menu
 }
 
-/// The one colour beyond paper and ink, for what is not answering or running hot; dark
-/// text on it in the dark, where it is lighter.
-fn css(dark: bool) -> String {
-    let (alert, on_alert) = if dark {
-        ("#ff7a45", "#1c1c1e")
-    } else {
-        ("#d9480f", "#ffffff")
-    };
-    format!(
-        "
-.tm-meters {{ padding: 4px 12px 12px; }}
-.tm-meter {{ padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--card-bg-color); }}
-.tm-meter:checked {{ background: var(--accent-bg-color); color: var(--accent-fg-color); border-color: transparent; }}
-.tm-meter-title {{ font-size: 12px; font-weight: 500; }}
-.tm-meter-value {{ font-size: 22px; font-weight: 500; font-feature-settings: \"tnum\"; }}
-.tm-meter.tm-hot {{ border-color: {alert}; }}
-.tm-meter.tm-hot .tm-meter-value {{ color: {alert}; }}
-.tm-columns {{ padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--border-color); }}
-.tm-sorted {{ font-weight: 600; }}
-.tm-list {{ background: none; }}
-.tm-list > row {{ padding: 0; border-radius: 0; }}
-.tm-list > row:selected {{ background: var(--accent-bg-color); color: var(--accent-fg-color); }}
-.tm-line {{ padding: 0 12px; min-height: 24px; }}
-.tm-expander {{ min-width: 16px; min-height: 16px; padding: 0; }}
-.tm-num {{ font-feature-settings: \"tnum\"; }}
-.tm-section {{ padding: 10px 12px 4px 36px; font-size: 12px; font-weight: 600; opacity: 0.7; }}
-.tm-tag {{ padding: 0 6px; border-radius: 4px; font-size: 12px; color: {alert}; border: 1px solid alpha({alert}, 0.4); background: alpha({alert}, 0.1); }}
-.tm-force {{ min-height: 22px; padding: 0 8px; border-radius: 6px; background: {alert}; color: {on_alert}; }}
-.tm-status {{ padding: 4px 12px; font-size: 12px; }}
-"
-    )
+/// The ⋯ menu of 服務, where the button beside it stops the selected service.
+fn services_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append(Some("啟動"), Some("win.start"));
+    menu.append(Some("重新啟動"), Some("win.restart"));
+    menu
 }
+
+/// What the theme's own classes do not say: the room in a meter, which holds more than a
+/// button's label; the arrow that opens an application's processes, smaller than a button;
+/// and rows and facts that start at their page's margin.
+const CSS: &str = "
+.tm-meter { padding: 8px 12px; }
+.tm-expander { min-width: 16px; min-height: 16px; padding: 0; }
+.tm-list > row { padding: 0; }
+.tm-facts > flowboxchild { padding: 0; }
+";
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         let provider = gtk::CssProvider::new();
-        let styles = adw::StyleManager::default();
-        provider.load_from_string(&css(styles.is_dark()));
-        styles.connect_dark_notify(glib::clone!(
-            #[strong]
-            provider,
-            move |styles| provider.load_from_string(&css(styles.is_dark()))
-        ));
+        provider.load_from_string(CSS);
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,
@@ -1495,6 +1986,7 @@ mod tests {
             ppid,
             uid,
             name: format!("p{pid}"),
+            state: 'S',
             ticks,
             started: 7,
             threads: 1,
@@ -1549,7 +2041,7 @@ mod tests {
             proc(70, 1, 0, 0, Some(5)),
         ];
         let windows = parse_windows("41\tfirefox\t1\n52\tgedit\t0\n");
-        let list = entries(&now, &before, 200, 1.0, &windows, 1000);
+        let list = entries(&now, &before, 200.0, 1.0, &windows, 1000);
         let keys: Vec<&str> = list.iter().map(|entry| entry.key.as_str()).collect();
         assert_eq!(keys, ["app:firefox", "app:gedit", "pid:41", "pid:42", "pid:60"]);
         let firefox = &list[0];
