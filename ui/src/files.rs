@@ -98,6 +98,9 @@ const CSS: &str = "
 .nf-column-frame { border-right: 1px solid var(--border-color); }
 .nf-facts { background: none; }
 .nf-pathbar { min-height: 30px; }
+/* The look's glass shows through a split view's content once it is collapsed, the path bar
+ * having no background of its own. */
+.nf-content { background-color: var(--window-bg-color); }
 /* A toggle group's buttons 8px apart, as the other buttons are, not joined by lines. */
 toggle-group > separator { min-width: 0; margin: 0 4px; background: none; }
 /* The design language's gutter and gap in the toolbar, where libadwaita leaves 7px and 6px;
@@ -706,7 +709,10 @@ impl Window {
             .build();
         let search = gtk::SearchEntry::builder()
             .placeholder_text("搜尋")
-            .width_chars(16)
+            // As wide as before where there is room, and narrower in half a small display,
+            // where the bar's end, the window's buttons with it, was cut off.
+            .width_chars(4)
+            .max_width_chars(16)
             .build();
         let empty_trash = gtk::Button::builder()
             .label("清空")
@@ -730,6 +736,7 @@ impl Window {
 
         let content = adw::ToolbarView::builder()
             .top_bar_style(adw::ToolbarStyle::RaisedBorder)
+            .css_classes(["nf-content"])
             .build();
         content.add_top_bar(&header);
         content.add_top_bar(&tab_bar);
@@ -765,7 +772,7 @@ impl Window {
             .build();
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            720.0,
+            800.0,
             adw::LengthUnit::Sp,
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
