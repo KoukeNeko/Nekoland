@@ -561,8 +561,13 @@ fn switcher_front(
             .map(SceneElement::Picture)
         })
         .collect();
-    for (window, rect, _, _) in thumbnails {
-        elements.extend(window_fitted(renderer, window, *rect, output_loc, scale));
+    for (window, rect, _, _) in state.switcher_thumbnails() {
+        elements.extend(window_fitted(renderer, window, *rect, output_loc, scale, 1.0));
+    }
+    // Snap Assist's come in with its panel.
+    let fade = state.snap_assist_fade();
+    for (window, rect, _, _) in state.snap_assist_thumbnails() {
+        elements.extend(window_fitted(renderer, window, *rect, output_loc, scale, fade));
     }
     elements
 }
@@ -669,7 +674,7 @@ fn dock_front(
         .map(SceneElement::Picture)
     }));
     for (window, rect) in state.dock_thumbnails() {
-        elements.extend(window_fitted(renderer, &window, rect, output_loc, scale));
+        elements.extend(window_fitted(renderer, &window, rect, output_loc, scale, 1.0));
     }
     elements
 }
@@ -909,6 +914,7 @@ fn window_fitted(
     rect: Rectangle<i32, Logical>,
     output_loc: Point<i32, Logical>,
     scale: f64,
+    alpha: f32,
 ) -> Vec<SceneElement> {
     let geometry = window.geometry();
     let Some((factor, fitted)) = fit(geometry.size, rect) else {
@@ -921,7 +927,7 @@ fn window_fitted(
         renderer,
         Point::from((-geometry.loc.x, -geometry.loc.y)).to_physical_precise_round(scale),
         Scale::from(scale),
-        1.0,
+        alpha,
     )
     .into_iter()
     .filter_map(|surface| {

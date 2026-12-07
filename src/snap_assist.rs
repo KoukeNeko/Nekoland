@@ -15,7 +15,7 @@ use smithay::{
 
 use crate::{
     arrange::{self, Arrangement, Part},
-    control::{draw_panel, ease_out, show_line, OPEN_TIME},
+    control::{draw_panel, ease_out, show_line},
     glass::Tier,
     menubar::{colors, font, Overlay, MENU_RADIUS},
     text::{self, Picture},
@@ -41,6 +41,9 @@ const THUMB_H: i32 = 150;
 /// Around a window and its name in its cell, which is lit when it is the one chosen.
 const CELL_INSET: i32 = 10;
 const HEADER: i32 = 28;
+/// How long the panel takes to come in, in seconds: longer than a menu, as Windows' is, for
+/// the blur of half a display to be seen arriving.
+const OPEN: f64 = 0.25;
 const ICON: i32 = 20;
 
 struct Candidate {
@@ -251,7 +254,7 @@ impl Nekoland {
             .is_some_and(|assist| assist.rect.contains(pos.to_i32_round()))
     }
 
-    /// A press on a window puts it in the part; one off the panel closes it. Returns whether
+    /// A press on a window puts it in the part; one anywhere else closes it. Returns whether
     /// the panel took the press.
     pub fn snap_assist_press(&mut self, pos: Point<f64, Logical>) -> bool {
         if self.snap_assist.is_none() {
@@ -265,7 +268,11 @@ impl Nekoland {
                 self.pick_snap_assist();
                 true
             }
-            None if self.snap_assist_covers(pos) => true,
+            // On the panel but on no window: closed, and the press goes no further, as Windows'.
+            None if self.snap_assist_covers(pos) => {
+                self.snap_assist = None;
+                true
+            }
             None => {
                 // The press closes it and goes on to what is under it, as Windows' does.
                 self.snap_assist = None;
@@ -408,6 +415,11 @@ impl Nekoland {
             assist.cells.push(cell);
         }
         drop(cr);
+        // It comes in from when it is first drawn, not from when it was offered: the window
+        // it is beside takes frames to settle, which would use the fade up unseen.
+        if assist.picture.is_none() {
+            assist.opened = Instant::now();
+        }
         assist.picture = text::picture(surface);
         assist.drawn = (text::icon_waits() == waits).then_some(key);
         assist.rect = rect;
@@ -425,6 +437,16 @@ impl Nekoland {
         self.snap_assist.as_ref().map_or(&[], |assist| &assist.thumbnails)
     }
 
+    /// How far the panel has come in: its glass, its picture and the windows on it alike.
+    pub fn snap_assist_fade(&self) -> f32 {
+        if !self.config.animations {
+            return 1.0;
+        }
+        self.snap_assist
+            .as_ref()
+            .map_or(1.0, |assist| ease_out(assist.opened.elapsed().as_secs_f64() / OPEN) as f32)
+    }
+
     pub fn snap_assist_overlay(&self) -> Option<Overlay<'_>> {
         let assist = self.snap_assist.as_ref()?;
         let picture = assist.picture.as_ref()?;
@@ -433,7 +455,7 @@ impl Nekoland {
             rect: Rectangle::new(assist.rect.loc, picture.size),
             glass: Some((Tier::Menu, MENU_RADIUS)),
             alpha: 1.0,
-            fade: ease_out(assist.opened.elapsed().as_secs_f64() / OPEN_TIME) as f32,
+            fade: self.snap_assist_fade(),
             picture,
         })
     }
