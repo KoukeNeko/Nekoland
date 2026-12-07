@@ -40,6 +40,8 @@ use crate::{
 };
 
 /// How often an xrdp session's window looks whether the screen it covers changed size.
+/// The display's name, which Settings keeps its scale under.
+const OUTPUT_NAME: &str = "winit";
 const SCREEN_CHECK: Duration = Duration::from_secs(1);
 
 pub fn init_winit(
@@ -69,7 +71,7 @@ pub fn init_winit(
     let frame = Rc::new(Cell::new(frame_time(mode.refresh)));
 
     let output = Output::new(
-        "winit".to_string(),
+        OUTPUT_NAME.to_string(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -80,8 +82,7 @@ pub fn init_winit(
     );
     let _global = output.create_global::<Nekoland>(display_handle);
     // As the host scales its own windows, unless the configuration says otherwise.
-    let scale = |host: f64| Scale::Fractional(state.config.scale.unwrap_or(host));
-    let initial = scale(backend.scale_factor());
+    let initial = Scale::Fractional(chosen_scale(&state.config, backend.scale_factor()));
     crate::text::set_picture_scale(initial.fractional_scale());
     output.change_current_state(
         Some(mode),
@@ -185,21 +186,17 @@ pub fn init_winit(
                 kept = None;
                 let refresh = refresh_rate(backend.window());
                 frame.set(frame_time(refresh));
-                let scale = Scale::Fractional(state.config.scale.unwrap_or(scale_factor));
-                crate::text::set_picture_scale(scale.fractional_scale());
-                output.change_current_state(
-                    Some(Mode {
-                        size,
-                        refresh,
-                    }),
-                    None,
-                    Some(scale),
-                    None,
-                );
-                smithay::desktop::layer_map_for_output(&output).arrange();
+                let scale = chosen_scale(&state.config, scale_factor);
+                fit_display(state, &output, Some(Mode { size, refresh }), scale);
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => {
+                // Another scale chosen in Settings, which no change of the window's size tells of.
+                let scale = chosen_scale(&state.config, backend.scale_factor());
+                if scale != output.current_scale().fractional_scale() {
+                    kept = None;
+                    fit_display(state, &output, None, scale);
+                }
                 state.prepare_frame();
 
                 // The host draws the cursor: none is among the elements.
@@ -286,6 +283,23 @@ pub fn init_winit(
     })?;
 
     Ok(())
+}
+
+/// The scale chosen for this display or for all in the configuration, else the host's own
+/// for its windows.
+fn chosen_scale(config: &crate::config::Config, host: f64) -> f64 {
+    config.display_scales.get(OUTPUT_NAME).copied().or(config.scale).unwrap_or(host)
+}
+
+/// Gives the display a new size or scale, and fits what is on it: the bars are drawn again
+/// and the windows moved to lie inside it, as on the other backends.
+fn fit_display(state: &mut Nekoland, output: &Output, mode: Option<Mode>, scale: f64) {
+    crate::text::set_picture_scale(scale);
+    output.change_current_state(mode, None, Some(Scale::Fractional(scale)), None);
+    smithay::desktop::layer_map_for_output(output).arrange();
+    state.dock.drawn = None;
+    state.menu_bar.drawn = None;
+    state.fit_windows_to_display();
 }
 
 /// Draws a frame where the window's buffers cannot tell how old they are, as with Mesa's
