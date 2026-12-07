@@ -349,10 +349,15 @@ impl Pane {
             .hexpand(true)
             .transition_type(gtk::StackTransitionType::Crossfade)
             .transition_duration(120)
+            // As narrow as the view shown can be, not as the widest of them all: the gallery,
+            // with its facts beside it, held every view to 513 points.
+            .hhomogeneous(false)
             .css_classes(["view"])
             .build();
         views.add_named(&crate::browse::scrolled(&grid), Some("icons"));
-        views.add_named(&crate::browse::scrolled(&column_view), Some("list"));
+        // Sideways too, as Windows' details are: in a third of a small display the columns
+        // are wider than the window, and held to their width they held the window to it.
+        views.add_named(&gtk::ScrolledWindow::builder().child(&column_view).build(), Some("list"));
         views.add_named(&columns_scroller, Some("columns"));
         views.add_named(&gallery, Some("gallery"));
         views.add_named(&status, Some("status"));
@@ -709,6 +714,8 @@ impl Pane {
                 &gtk::Label::builder()
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    // Room for a name still, where the list is wider than its window.
+                    .width_chars(12)
                     .build(),
             );
             line.append(&tags::dots(&[]));
@@ -1877,6 +1884,8 @@ impl Pane {
             let button = gtk::Button::builder()
                 .label(label)
                 .css_classes(["flat", "nf-crumb", "nf-small"])
+                // Its own 22px in the 30px bar, not the bar's whole height.
+                .valign(gtk::Align::Center)
                 .build();
             if index == last {
                 button.add_css_class("current");

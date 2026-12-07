@@ -777,6 +777,22 @@ impl Window {
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
+        // A third of a small display: the bar keeps the way around and the search, and what
+        // the menu bar's 顯示方式 has as well goes. Of the breakpoints that hold, the last
+        // added is the one applied, so this one collapses the sidebar too.
+        let slim = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            600.0,
+            adw::LengthUnit::Sp,
+        ));
+        slim.add_setter(&split, "collapsed", Some(&true.to_value()));
+        for hidden in [views.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref(), preview.upcast_ref()] {
+            slim.add_setter(hidden, "visible", Some(&false.to_value()));
+        }
+        // The bar gives the search field the width it asks for before the window's buttons
+        // theirs, so here it asks for little.
+        slim.add_setter(&search, "max-width-chars", Some(&6.to_value()));
+        window.add_breakpoint(slim);
 
         let win = Rc::new(Window {
             window,
