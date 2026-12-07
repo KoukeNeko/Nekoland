@@ -1569,6 +1569,19 @@ pub fn trash(paths: Vec<PathBuf>) {
     });
 }
 
+/// Has a helper that is only listened to end when the thread starting it does, and so when
+/// this compositor does however it ends: one with nothing more to write never finds its
+/// pipe closed, and stayed behind.
+pub fn ends_with_us(command: &mut Command) -> &mut Command {
+    // SAFETY: prctl is all that runs between the fork and the exec, and may there.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(command, || {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        })
+    }
+}
+
 /// Starts a shell command as a client of this compositor.
 pub fn spawn(command: &str) {
     spawned(command);
@@ -1602,6 +1615,13 @@ pub fn spawned(command: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_helper_ends_with_the_thread_that_started_it() {
+        let started = std::thread::spawn(|| ends_with_us(Command::new("sleep").arg("30")).spawn().unwrap());
+        let ended = started.join().unwrap().wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(libc::SIGTERM));
+    }
 
     #[test]
     fn a_setting_written_in_another_text_is_not_taken_for_one() {

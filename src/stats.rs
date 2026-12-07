@@ -1477,7 +1477,9 @@ impl Helper {
             return;
         }
         self.tried = true;
-        let start = |program: &&str| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+        let start = |program: &&str| {
+            crate::config::ends_with_us(Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())).spawn().ok()
+        };
         let Some(child) = programs.iter().find_map(start) else {
             return;
         };

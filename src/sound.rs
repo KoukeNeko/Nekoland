@@ -230,7 +230,7 @@ pub fn watch(events: Sender<Event>) {
     let (look, looks) = mpsc::channel();
     let _ = LOOK.set(look.clone());
     let listening = std::thread::Builder::new().name("nekoland-sound-events".into()).spawn(move || loop {
-        match pactl().arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        match crate::config::ends_with_us(pactl().arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null())).spawn() {
             Ok(mut server) => {
                 HEARD.store(true, Ordering::Relaxed);
                 let lines = server.stdout.take().map(BufReader::new).into_iter().flat_map(BufRead::lines);

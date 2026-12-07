@@ -129,12 +129,10 @@ pub fn watch(events: Sender<Event>) {
     }
     let spawned = std::thread::Builder::new().name("nekoland-vpn".into()).spawn(move || loop {
         let mut told: Option<Vec<Tunnel>> = None;
-        let child = Command::new(CLI)
-            .args(["watch", "-json"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
+        let child = crate::config::ends_with_us(
+            Command::new(CLI).args(["watch", "-json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()),
+        )
+        .spawn();
         match child {
             Ok(mut child) => {
                 let lines = BufReader::new(child.stdout.take().expect("piped")).lines();
