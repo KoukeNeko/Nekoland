@@ -93,7 +93,17 @@ const HEADLESS_FLAG: &str = "--headless";
 /// cost each program of it some 150 MB more than Cairo does (243 MB against 89 MB for the
 /// task manager on a Hyper-V VM). A choice already made is kept.
 fn draw_gtk_without_gl_when_gpuless() {
-    if std::env::var_os(GTK_RENDERER).is_none() && !has_render_node() {
+    if !has_render_node() {
+        draw_gtk_without_gl();
+    }
+}
+
+/// Has the programs started from here draw with Cairo, unless a choice was made. Also where
+/// there is a GPU that programs cannot hand buffers over from, as in WSL and where its node
+/// is not this user's to open: GTK then draws with Vulkan and OpenGL on the CPU all the same
+/// (273 MB against 87 MB for Files in WSL).
+pub(crate) fn draw_gtk_without_gl() {
+    if std::env::var_os(GTK_RENDERER).is_none() {
         std::env::set_var(GTK_RENDERER, GTK_RENDERER_WITHOUT_GL);
     }
 }

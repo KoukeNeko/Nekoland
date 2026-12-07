@@ -2774,14 +2774,12 @@ impl GlesFrame<'_, '_> {
             .or_else(|| self.tex_program_override.as_ref().map(|(p, a)| (p, &**a)))
             .unwrap_or((&self.renderer.tex_program, &[]));
         let program_variant = tex_program.variant_for_format(
+            &self.renderer.gl,
             if !tex.0.is_external { tex.0.format } else { None },
             tex.0.has_alpha,
-        );
-        let program = if self.renderer.debug_flags.is_empty() {
-            &program_variant.normal
-        } else {
-            &program_variant.debug
-        };
+            !self.renderer.debug_flags.is_empty(),
+        )?;
+        let program = &program_variant.program;
 
         // render
         let gl = &self.renderer.gl;

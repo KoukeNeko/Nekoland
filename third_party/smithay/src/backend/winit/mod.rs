@@ -126,10 +126,17 @@ where
     let (display, context, surface, is_x11) = {
         let display = unsafe { EGLDisplay::new(window.clone())? };
 
+        // Nekoland: no depth or stencil buffer, which upstream asks for and nothing drawn here
+        // reads: a software GL keeps one the size of the window in memory.
+        let flat = |format: PixelFormatRequirements| PixelFormatRequirements {
+            depth_bits: None,
+            stencil_bits: None,
+            ..format
+        };
         let context =
-            EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_10_bit())
+            EGLContext::new_with_config(&display, gl_attributes, flat(PixelFormatRequirements::_10_bit()))
                 .or_else(|_| {
-                    EGLContext::new_with_config(&display, gl_attributes, PixelFormatRequirements::_8_bit())
+                    EGLContext::new_with_config(&display, gl_attributes, flat(PixelFormatRequirements::_8_bit()))
                 })?;
 
         let (surface, is_x11) = match window.window_handle().map(|handle| handle.as_raw()) {

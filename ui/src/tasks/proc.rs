@@ -15,7 +15,7 @@ pub struct Proc {
     /// When it started, in clock ticks after boot.
     pub started: u64,
     pub threads: u32,
-    /// Memory in use, in bytes; None for a kernel thread.
+    /// Memory of its own in use, in bytes; None for a kernel thread.
     pub memory: Option<u64>,
     /// Bytes read from and written to disk so far; None when it is not the user's to read.
     pub io: Option<u64>,
@@ -72,7 +72,12 @@ fn read_proc(pid: i32) -> Option<Proc> {
         threads: field("Threads:")
             .and_then(|threads| threads.parse().ok())
             .unwrap_or(1),
-        memory: field("VmRSS:")
+        // What is the process's alone, as the task managers of Windows and GNOME count it:
+        // the files it maps, its libraries' code among them, are shared with the others and
+        // the kernel's to drop, and a window's buffers are counted again in the compositor.
+        // A kernel before 4.5 does not tell them apart.
+        memory: field("RssAnon:")
+            .or_else(|| field("VmRSS:"))
             .and_then(|rss| rss.split_whitespace().next()?.parse::<u64>().ok())
             .map(|kb| kb * 1024),
         io: std::fs::read_to_string(dir.join("io"))

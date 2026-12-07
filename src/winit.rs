@@ -127,7 +127,10 @@ pub fn init_winit(
                     importer.borrow_mut().renderer().import_dmabuf(dmabuf, None).is_ok()
                 }));
             }
-            other => tracing::warn!("no dmabuf for clients: no render node ({other:?})"),
+            other => {
+                tracing::warn!("no dmabuf for clients: no render node ({other:?})");
+                crate::draw_gtk_without_gl();
+            }
         }
     }
 

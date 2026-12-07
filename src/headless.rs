@@ -159,6 +159,8 @@ pub fn init_headless(
             .create_global_with_default_feedback::<Nekoland>(&state.display_handle, &feedback);
         let importer = renderer.clone();
         state.dmabuf_import = Some(Box::new(move |dmabuf| importer.borrow_mut().import_dmabuf(dmabuf, None).is_ok()));
+    } else {
+        crate::draw_gtk_without_gl();
     }
     let snapping = renderer.clone();
     state.snapshooter = Some(Box::new(move |window, scale| {
