@@ -39,7 +39,7 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     wl-clipboard xclip dbus-user-session dconf-gsettings-backend gsettings-desktop-schemas
     xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
     network-manager wpasupplicant network-manager-openvpn openvpn bluez cups locales rsync
-    pipewire pipewire-pulse wireplumber brightnessctl power-profiles-daemon orca
+    pipewire pipewire-pulse pulseaudio-utils wireplumber brightnessctl power-profiles-daemon orca
     grub-common plymouth plymouth-label python3-fonttools fonts-ubuntu fonts-noto-cjk fonts-noto-color-emoji adwaita-icon-theme yaru-theme-icon
     qt-style-kvantum ubuntu-wallpapers fcitx5 fcitx5-chewing nautilus gnome-text-editor gnome-calculator
     file libimage-exiftool-perl ffmpeg poppler-utils libheif-examples libopenjp2-tools imagemagick libarchive-tools sqlite3 desktop-file-utils

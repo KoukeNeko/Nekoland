@@ -1,6 +1,6 @@
-//! The system's own items in the menu bar, as on the Mac: the sound, and the network; and
-//! what the control center reads besides: the sound outputs and inputs, the microphone's volume, the display's
-//! brightness, the Wi-Fi networks, whether there is Bluetooth, and what plays.
+//! The system's own items in the menu bar, as on the Mac: the network and the battery; and
+//! what the control center reads besides: the display's brightness, the Wi-Fi networks,
+//! whether there is Bluetooth, and what plays. The sound is `sound`'s.
 
 use std::{collections::HashMap, net::Ipv4Addr, path::Path, process::Command, time::Duration};
 
@@ -8,8 +8,6 @@ use smithay::reexports::calloop::channel::Sender;
 
 use crate::dbus::Event;
 
-/// How often the sound is looked at; wpctl has no way to say when it changes.
-const SOUND_POLL: Duration = Duration::from_secs(2);
 /// How often the network and the battery are looked at in sysfs.
 const POWER_AND_NETWORK_POLL: Duration = Duration::from_secs(3);
 
@@ -61,29 +59,6 @@ pub struct Network {
     pub interface: String,
     pub connected: bool,
     pub address: Option<Ipv4Addr>,
-}
-
-/// Watches the default output's volume on a thread, and says when it changes. Without
-/// PipeWire there is nothing to watch, and the menu bar shows no sound item.
-pub fn watch_sound(events: Sender<Event>) {
-    let spawned = std::thread::Builder::new()
-        .name("nekoland-sound".into())
-        .spawn(move || {
-            let mut last = None;
-            loop {
-                let now = read_volume(DEFAULT_SINK);
-                if now != last {
-                    if events.send(Event::Sound(now)).is_err() {
-                        return;
-                    }
-                    last = now;
-                }
-                std::thread::sleep(SOUND_POLL);
-            }
-        });
-    if let Err(err) = spawned {
-        tracing::warn!("no sound item: {err}");
-    }
 }
 
 /// Watches the network and the battery on a thread, and says when either changes, so that
@@ -152,88 +127,6 @@ pub fn watch_orientation(events: Sender<Event>) {
 
 const SENSOR_PROXY: &str = "net.hadess.SensorProxy";
 const ORIENTATION_POLL: std::time::Duration = std::time::Duration::from_millis(500);
-
-pub const DEFAULT_SINK: &str = "@DEFAULT_AUDIO_SINK@";
-pub const DEFAULT_SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
-
-/// The volume of `target`, the default output or input as wpctl names them.
-pub fn read_volume(target: &str) -> Option<Volume> {
-    let output = Command::new("wpctl").args(["get-volume", target]).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_volume(&String::from_utf8_lossy(&output.stdout))
-}
-
-/// wpctl says "Volume: 0.40", followed by " [MUTED]" when muted.
-fn parse_volume(text: &str) -> Option<Volume> {
-    let level: f64 = text
-        .trim()
-        .strip_prefix("Volume:")?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()?;
-    Some(Volume {
-        percent: (level * 100.0).round() as u32,
-        muted: text.contains("[MUTED]"),
-    })
-}
-
-/// A device PipeWire plays sound on, or records it from.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AudioDevice {
-    pub id: u32,
-    pub description: String,
-    pub default: bool,
-}
-
-/// The sound outputs and inputs, the default of each marked; none without PipeWire.
-pub fn read_audio_devices() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
-    let Ok(output) = Command::new("pw-dump").output() else {
-        return Default::default();
-    };
-    parse_audio_devices(&String::from_utf8_lossy(&output.stdout))
-}
-
-fn parse_audio_devices(dump: &str) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
-    use serde_json::Value;
-    let objects: Vec<Value> = match serde_json::from_str(dump) {
-        Ok(objects) => objects,
-        Err(err) => {
-            tracing::warn!("pw-dump: {err}");
-            return Default::default();
-        }
-    };
-    let devices = |class: &str, default_key: &str| {
-        // PipeWire keeps the default by node name, in its "default" metadata.
-        let default = objects
-            .iter()
-            .filter(|object| object["props"]["metadata.name"] == "default")
-            .flat_map(|object| object["metadata"].as_array().into_iter().flatten())
-            .find(|entry| entry["key"] == default_key)
-            .and_then(|entry| entry["value"]["name"].as_str());
-        objects
-            .iter()
-            .filter_map(|object| {
-                let props = &object["info"]["props"];
-                if props["media.class"] != class {
-                    return None;
-                }
-                let name = props["node.name"].as_str()?;
-                Some(AudioDevice {
-                    id: u32::try_from(object["id"].as_u64()?).ok()?,
-                    description: props["node.description"].as_str().unwrap_or(name).to_string(),
-                    default: Some(name) == default,
-                })
-            })
-            .collect()
-    };
-    (
-        devices("Audio/Sink", "default.audio.sink"),
-        devices("Audio/Source", "default.audio.source"),
-    )
-}
 
 /// The display's brightness in percent, from its backlight; none without one.
 pub fn read_brightness() -> Option<u32> {
@@ -614,39 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn audio_devices_are_read_from_pw_dump() {
-        let dump = r#"[
-            {"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
-             "metadata": [{"key": "default.audio.sink", "value": {"name": "alsa_output.usb"}}]},
-            {"id": 41, "info": {"props": {"media.class": "Audio/Sink", "node.name": "alsa_output.pci", "node.description": "Built-in Audio"}}},
-            {"id": 42, "info": {"props": {"media.class": "Audio/Sink", "node.name": "alsa_output.usb"}}},
-            {"id": 43, "info": {"props": {"media.class": "Audio/Source", "node.name": "alsa_input.pci"}}}
-        ]"#;
-        assert_eq!(
-            parse_audio_devices(dump),
-            (
-                vec![
-                    AudioDevice {
-                        id: 41,
-                        description: "Built-in Audio".into(),
-                        default: false
-                    },
-                    AudioDevice {
-                        id: 42,
-                        description: "alsa_output.usb".into(),
-                        default: true
-                    },
-                ],
-                vec![AudioDevice {
-                    id: 43,
-                    description: "alsa_input.pci".into(),
-                    default: false
-                },]
-            )
-        );
-    }
-
-    #[test]
     fn wifi_networks_are_read_from_nmcli() {
         let list = "*:72:WPA2:Home\n:40:WPA2:Home\n:80:--:Caf\\:e\n:20::\n:55:WPA2 802.1X:Office\n";
         assert_eq!(
@@ -681,24 +541,5 @@ mod tests {
             Some(50)
         );
         assert_eq!(parse_brightness(""), None);
-    }
-
-    #[test]
-    fn volume_is_read_from_wpctl() {
-        assert_eq!(
-            parse_volume("Volume: 0.40\n"),
-            Some(Volume {
-                percent: 40,
-                muted: false
-            })
-        );
-        assert_eq!(
-            parse_volume("Volume: 1.00 [MUTED]\n"),
-            Some(Volume {
-                percent: 100,
-                muted: true
-            })
-        );
-        assert_eq!(parse_volume("not a volume"), None);
     }
 }

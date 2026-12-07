@@ -145,8 +145,8 @@ pub enum Event {
         window: u32,
         address: Option<AppMenuAddress>,
     },
-    /// The default output's volume, or None when there is no sound server to ask.
-    Sound(Option<crate::system::Volume>),
+    /// The sound as it is now, or None when there is no sound server to ask.
+    Sound(Option<crate::sound::Mixer>),
     /// The interface the computer is most likely online through, or None without one.
     Network(Option<crate::system::Network>),
     /// The computer's own battery, or None without one.
