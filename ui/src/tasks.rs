@@ -1257,7 +1257,7 @@ impl Tasks {
             #[weak(rename_to = tasks)]
             self,
             async move {
-                let Some(reading) = gio::spawn_blocking(gpu::read_discrete).await.ok().flatten() else {
+                let Some(reading) = gio::spawn_blocking(|| gpu::read_amd().or_else(gpu::read_nvidia)).await.ok().flatten() else {
                     // A machine with none is not asked again; one whose reading failed is.
                     tasks.reading_gpu.set(tasks.gpu.borrow().is_none());
                     return;

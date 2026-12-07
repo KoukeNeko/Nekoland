@@ -49,8 +49,12 @@ pub fn parse_nvidia(line: &str) -> Option<Gpu> {
 const NVIDIA_QUERY: &str = "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,\
     power.limit,clocks.gr,clocks.mem,fan.speed,utilization.memory,utilization.encoder,utilization.decoder,\
     pcie.link.gen.current,pcie.link.width.current";
+/// What `nvidia-smi` is asked for a line `parse_nvidia` reads: one, or with `-l SECONDS`
+/// after these one every so often for as long as it runs.
+pub const NVIDIA_ARGS: [&str; 2] = [NVIDIA_QUERY, "--format=csv,noheader,nounits"];
 
-pub fn read_discrete() -> Option<Gpu> {
+/// AMD's, from sysfs.
+pub fn read_amd() -> Option<Gpu> {
     let mut cards: Vec<PathBuf> = std::fs::read_dir("/sys/class/drm")
         .ok()?
         .flatten()
@@ -58,7 +62,7 @@ pub fn read_discrete() -> Option<Gpu> {
         .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("card") && !name.contains('-')))
         .collect();
     cards.sort();
-    let amd = cards.iter().find_map(|card| {
+    cards.iter().find_map(|card| {
         let device = card.join("device");
         let usage = read_number(device.join("gpu_busy_percent"))? / 100.0;
         let memory = read_number(device.join("mem_info_vram_used")).zip(read_number(device.join("mem_info_vram_total")));
@@ -69,17 +73,16 @@ pub fn read_discrete() -> Option<Gpu> {
             .find_map(|hwmon| read_number(hwmon.path().join("temp1_input")))
             .map(|milli| milli / 1000.0);
         Some(Gpu { name: "AMD Radeon".into(), usage, memory, temperature, ..Default::default() })
-    });
-    amd.or_else(|| {
-        // shortcut: one nvidia-smi a reading costs it a start each time; stream it with
-        // `-lms` if that shows in the CPU's own use.
-        let output = Command::new("nvidia-smi")
-            .args([NVIDIA_QUERY, "--format=csv,noheader,nounits"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
-        parse_nvidia(String::from_utf8_lossy(&output.stdout).lines().next()?)
     })
+}
+
+/// NVIDIA's, from one `nvidia-smi` started for it.
+// shortcut: a start each reading took a fifth of what the menu bar's readings cost at rest,
+// which now keep one running (`stats::Nvidia`); the task manager, read only while it is
+// open, still starts one each second. Keep one running there too if that shows.
+pub fn read_nvidia() -> Option<Gpu> {
+    let output = Command::new("nvidia-smi").args(NVIDIA_ARGS).output().ok().filter(|output| output.status.success())?;
+    parse_nvidia(String::from_utf8_lossy(&output.stdout).lines().next()?)
 }
 
 #[cfg(test)]

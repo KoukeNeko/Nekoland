@@ -46,7 +46,6 @@ mod proc;
 #[path = "../ui/src/tasks/gpu.rs"]
 mod gpu;
 pub use gpu::Gpu;
-use gpu::read_discrete;
 
 type Rgb = (f64, f64, f64);
 
@@ -55,6 +54,9 @@ const HISTORY: usize = 300;
 /// How long a new reading takes to slide in and the bars to grow to it.
 const SETTLE: f64 = 0.4;
 const MAX_PROCESSES: usize = 10;
+/// How long apart the busiest processes are read behind a closed panel: every fifth reading
+/// at one a second, a little under five seconds so that the fifth is not a moment early.
+const LISTS_EVERY: Duration = Duration::from_millis(4500);
 /// Where a value turns yellow, and red, as in Stats.
 const WARN: f64 = 0.8;
 const ALERT: f64 = 0.9;
@@ -246,6 +248,9 @@ struct Asked {
     /// Whether the GPU's panel is open: what lists its processes where fdinfo does not costs
     /// too much to be kept running behind a closed one.
     gpu_shown: bool,
+    /// Whether any panel is open: the busiest processes are read with every reading for
+    /// one, and seldom behind a closed bar.
+    listing: bool,
     public_ip: bool,
     interface: String,
     gpu: String,
@@ -258,6 +263,7 @@ static ASKED: Mutex<Asked> = Mutex::new(Asked {
     intervals: [2; 6],
     processes: [0; 6],
     gpu_shown: false,
+    listing: false,
     public_ip: false,
     interface: String::new(),
     gpu: String::new(),
@@ -607,10 +613,12 @@ struct Before {
     /// WSL Windows' counters, else NVIDIA's own monitor.
     gpu_host: Host,
     pmon: Pmon,
+    nvidia: Nvidia,
     public_ip: Option<(Instant, String, Option<(String, String)>)>,
-    /// When each module, and the processes, were read last.
+    /// When each module, the processes and the sockets were read last.
     at: HashMap<Module, Option<Instant>>,
     processes_at: Option<Instant>,
+    sockets_at: Option<Instant>,
     host: Host,
 }
 
@@ -1146,8 +1154,8 @@ fn drm_busy(previous: &Engines, clients: &Clients, seconds: f64) -> (Option<f64>
 
 /// Every GPU that has a busy figure: AMD's, NVIDIA's, then Intel's, the discrete ones first;
 /// and how busy each process that says so in fdinfo keeps one, from 0 to 1.
-fn read_gpus(before: &mut Before, elapsed: Option<f64>) -> (Vec<Gpu>, Vec<(i32, f64)>) {
-    let mut gpus: Vec<Gpu> = read_discrete().into_iter().collect();
+fn read_gpus(before: &mut Before, elapsed: Option<f64>, every: u32) -> (Vec<Gpu>, Vec<(i32, f64)>) {
+    let mut gpus: Vec<Gpu> = read_discrete(before, every).into_iter().collect();
     let clients = read_clients();
     let previous = std::mem::replace(&mut before.engines, engine_readings(&clients));
     let Some(seconds) = elapsed.filter(|seconds| *seconds > 0.0) else {
@@ -1633,6 +1641,56 @@ impl Pmon {
     }
 }
 
+/// NVIDIA's own reading of its card, whose driver tells of it nowhere else: one `nvidia-smi`
+/// kept running while the reading is shown, which writes a line every so many seconds. One
+/// started for each reading took a quarter of everything the readings cost at rest.
+#[derive(Default)]
+struct Nvidia {
+    helper: Helper,
+    /// The seconds between its lines it was started with.
+    seconds: u32,
+    /// Its last line; none before its first, and once it has ended.
+    reading: Option<Gpu>,
+}
+
+impl Nvidia {
+    /// Starts it, to write every `seconds`, when `wanted`, and stops it when not.
+    fn keep(&mut self, wanted: bool, seconds: u32) {
+        if !wanted || seconds != self.seconds {
+            self.helper.keep(false, &[], &[]);
+            *self = Self { seconds, ..Default::default() };
+        }
+        if wanted {
+            let seconds = seconds.to_string();
+            self.helper.keep(true, &["nvidia-smi"], &[&gpu::NVIDIA_ARGS[..], &["-l", &seconds]].concat());
+        }
+    }
+
+    fn read(&mut self) -> Option<Gpu> {
+        let (lines, ended) = self.helper.poll();
+        if let Some(reading) = lines.iter().rev().find_map(|line| gpu::parse_nvidia(line)) {
+            self.reading = Some(reading);
+        }
+        if ended {
+            self.reading = None;
+        }
+        match (&self.reading, &self.helper.child) {
+            // Running and yet to write its first line: a reading asked for by itself
+            // meanwhile, for the bar not to wait for it.
+            (None, Some(_)) => gpu::read_nvidia(),
+            (reading, _) => reading.clone(),
+        }
+    }
+}
+
+/// The discrete GPU's reading: AMD's, else NVIDIA's, asked for every `seconds`.
+fn read_discrete(before: &mut Before, seconds: u32) -> Option<Gpu> {
+    gpu::read_amd().or_else(|| {
+        before.nvidia.keep(true, seconds);
+        before.nvidia.read()
+    })
+}
+
 /// The `count` busiest, the processes of one name, as a program's many are, taken together.
 fn busiest(amounts: Vec<(String, f64)>, count: usize) -> Vec<(String, f64)> {
     let mut by_name: HashMap<String, f64> = HashMap::new();
@@ -1767,6 +1825,7 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     let reads = |module: Module| due & module.bit() != 0;
     let wants = |module: Module| asked.wanted & module.bit() != 0;
     let count = |module: Module| asked.processes[module as usize].min(MAX_PROCESSES);
+    let every = |module: Module| asked.intervals[module as usize].clamp(1, 10);
     sample.fresh = due;
     sample.sensor.clone_from(&asked.sensor);
     let mut rapl = Vec::new();
@@ -1798,7 +1857,7 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     let mut gpu_busy = Vec::new();
     if reads(Module::Gpu) {
         let elapsed = lap(before.at.entry(Module::Gpu).or_default());
-        let (mut gpus, by_process) = read_gpus(before, elapsed);
+        let (mut gpus, by_process) = read_gpus(before, elapsed, every(Module::Gpu));
         before.pmon.poll();
         before.gpu_host.poll();
         gpu_busy = by_process.into_iter().chain(before.pmon.busy.iter().copied()).filter(|(_, share)| *share > 0.0).collect();
@@ -1813,7 +1872,7 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     }
     if reads(Module::Sensors) {
         // The GPU's own reading where it is shown, else one for its power alone.
-        let discrete = if wants(Module::Gpu) { None } else { read_discrete() };
+        let discrete = if wants(Module::Gpu) { None } else { read_discrete(before, every(Module::Sensors)) };
         // NVIDIA's own driver registers no hwmon chip: its temperature comes with its reading.
         let gpu_temperature = sample.gpu.iter().chain(&sample.other_gpus).chain(&discrete).find_map(|gpu| gpu.temperature);
         if let Some(celsius) = gpu_temperature.filter(|_| !sample.temperatures.iter().any(|(name, _)| name.starts_with("GPU"))) {
@@ -1831,17 +1890,21 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
         let elapsed = lap(before.at.entry(Module::Disk).or_default());
         sample.disk = read_disk(before, elapsed, &asked.mount);
     }
-    let mut network_elapsed = None;
     if reads(Module::Network) {
-        network_elapsed = lap(before.at.entry(Module::Network).or_default());
-        sample.network = read_network(before, network_elapsed, &asked.interface);
+        let elapsed = lap(before.at.entry(Module::Network).or_default());
+        sample.network = read_network(before, elapsed, &asked.interface);
         sample.public_ip = match sample.network.as_ref().filter(|_| asked.public_ip) {
             Some(net) => read_public_ip(before, &net.interface),
             None => None,
         };
     }
-    let by_process = [Module::Cpu, Module::Ram, Module::Disk].into_iter().any(|module| reads(module) && count(module) > 0);
-    let by_network = reads(Module::Network) && count(Module::Network) > 0;
+    // Every process's files are a long walk, and `ss` a program to start: behind a closed
+    // panel the busiest are read only every `LISTS_EVERY`, so that one opened has its lists at
+    // once, no older than that, and reads them with every reading from then on.
+    let listed = |at: Option<Instant>| asked.listing || at.is_none_or(|at| at.elapsed() >= LISTS_EVERY);
+    let by_process =
+        listed(before.processes_at) && [Module::Cpu, Module::Ram, Module::Disk].into_iter().any(|module| reads(module) && count(module) > 0);
+    let by_network = listed(before.sockets_at) && reads(Module::Network) && count(Module::Network) > 0;
     let by_gpu = reads(Module::Gpu) && count(Module::Gpu) > 0;
     // Under WSL the GPU's processes are Windows' own, which none of Linux's stands for.
     let mut top_gpu = before.gpu_host.reading.gpu.clone();
@@ -1867,7 +1930,8 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
         }
         if by_network {
             let apps = procs.iter().filter_map(|proc| Some((proc.name.as_str(), *owners.get(&proc.pid)?))).collect();
-            sample.top_network = read_network_processes(before, network_elapsed, count(Module::Network), &apps);
+            let elapsed = lap(&mut before.sockets_at);
+            sample.top_network = read_network_processes(before, elapsed, count(Module::Network), &apps);
         }
     }
     if by_gpu {
@@ -1938,6 +2002,10 @@ fn spawn_reader() -> Option<Receiver<Sample>> {
             let listed = asked.gpu_shown && asked.wanted & Module::Gpu.bit() != 0 && asked.processes[Module::Gpu as usize] > 0;
             before.gpu_host.keep(listed, &HOST_GPU_COUNTERS);
             before.pmon.keep(listed && before.gpu_host.wsl == Some(false));
+            // Started by the first reading that finds no other card.
+            if asked.wanted & (Module::Gpu.bit() | Module::Sensors.bit()) == 0 {
+                before.nvidia.keep(false, 0);
+            }
             let now = Instant::now();
             let due = Module::ALL
                 .into_iter()
@@ -4024,6 +4092,7 @@ impl Nekoland {
             intervals: Module::ALL.map(|module| module.interval(config)),
             processes: Module::ALL.map(|module| module.processes(config) as usize),
             gpu_shown: self.stats_panel_view() == Some(View::Module(Module::Gpu)),
+            listing: self.stats_panel_view().is_some(),
             public_ip: config.stats_network_public_ip,
             interface: config.stats_network_interface.clone(),
             gpu: config.stats_gpu_shown.clone(),
