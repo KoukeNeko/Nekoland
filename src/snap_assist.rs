@@ -53,6 +53,8 @@ struct Candidate {
 }
 
 pub struct SnapAssist {
+    /// The window whose placing offered the rest of the layout.
+    beside: Window,
     output: Output,
     /// The parts still to fill, the one shown first, each with the command that names it.
     zones: Vec<(&'static str, Part)>,
@@ -126,6 +128,7 @@ impl Nekoland {
             return;
         }
         self.snap_assist = Some(SnapAssist {
+            beside: window.clone(),
             output,
             zones,
             candidates,
@@ -292,7 +295,8 @@ impl Nekoland {
             return;
         };
         assist.candidates.retain(|candidate| candidate.window.alive());
-        if assist.candidates.is_empty() {
+        // Closed, the window placed leaves no layout to fill the rest of.
+        if assist.candidates.is_empty() || !assist.beside.alive() {
             self.snap_assist = None;
             return;
         }

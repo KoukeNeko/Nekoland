@@ -82,8 +82,9 @@ pub struct Hover {
     /// Which file is at a point in a Nautilus window, asked of a thread, and since when the
     /// pointer has rested there.
     asking: Option<(Point<f64, Logical>, Instant, Receiver<Option<nautilus::Answer>>)>,
-    /// The file Nautilus showed under the pointer, and where on the screen its cell is.
-    pointed: Option<(Rectangle<f64, Logical>, Item)>,
+    /// The file Nautilus showed under the pointer, the window it is in, and where in that
+    /// window its cell is.
+    pointed: Option<(smithay::desktop::Window, Rectangle<f64, Logical>, Item)>,
     nautilus: Option<nautilus::Asker>,
     /// What GTK calls each window on the bus, which Nautilus says the folders of.
     gtk_windows: HashMap<WlSurface, String>,
@@ -250,8 +251,12 @@ impl Nekoland {
         self.stack_hovered_item()
             .or_else(|| self.desktop_resting_item(pos))
             .or_else(|| {
-                let (cell, item) = self.hover.pointed.as_ref()?;
-                cell.contains(pos).then(|| item.clone())
+                // The cell is in its window: one that moved took it along, and one that is
+                // gone or covered there has no file under the pointer, which need not move.
+                let (window, cell, item) = self.hover.pointed.as_ref()?;
+                let (under, _) = self.space.element_under(pos)?;
+                let local = pos - self.space.element_location(window)?.to_f64();
+                (under == window && cell.contains(local)).then(|| item.clone())
             })
     }
 
@@ -300,14 +305,17 @@ impl Nekoland {
                 return;
             }
             if let Some((item, (left, top, width, height))) = answer {
-                let Some((_, window)) = self.nautilus_question(pos) else {
+                if self.nautilus_question(pos).is_none() {
+                    return;
+                }
+                let Some((window, _)) = self.space.element_under(pos) else {
                     return;
                 };
                 let cell = Rectangle::new(
-                    window + Point::from((f64::from(left), f64::from(top))),
+                    Point::from((f64::from(left), f64::from(top))),
                     Size::from((f64::from(width), f64::from(height))),
                 );
-                self.hover.pointed = Some((cell, item.clone()));
+                self.hover.pointed = Some((window.clone(), cell, item.clone()));
                 if self.hover.resting.as_ref().map(|(resting, _)| &resting.path) != Some(&item.path) {
                     self.hover.resting = Some((item, since));
                 }
