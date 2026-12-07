@@ -10,6 +10,9 @@ pub struct Proc {
     pub ppid: i32,
     pub uid: u32,
     pub name: String,
+    /// What it is doing, as the kernel's letter: R running, S sleeping, I idle, Z ended and
+    /// not yet collected.
+    pub state: char,
     /// CPU time used so far, in clock ticks.
     pub ticks: u64,
     /// When it started, in clock ticks after boot.
@@ -67,6 +70,7 @@ fn read_proc(pid: i32) -> Option<Proc> {
         ppid: number(1)? as i32,
         uid: field("Uid:")?.split_whitespace().next()?.parse().ok()?,
         name: full_name(&comm, &cmdline),
+        state: fields.first()?.chars().next()?,
         ticks: number(11)? + number(12)?,
         started: number(19)?,
         threads: field("Threads:")
@@ -381,6 +385,7 @@ mod tests {
             ppid,
             uid: 1000,
             name: String::new(),
+            state: 'S',
             ticks: 0,
             started: 0,
             threads: 1,

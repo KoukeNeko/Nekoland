@@ -783,15 +783,21 @@ thumbnails from Files' cache, made with `pdftoppm` and `ffmpeg` when missing. It
 `shell/io.github.koukeneko.Nekoland.Files.desktop`. It remembers the view, the preview, hidden
 files and the icon size in `~/.config/nekoland/files.ini`.
 
-`nekoland-tasks`, from `ui/`, is the task manager: four meters across the top, the CPU,
-memory, disks and network over the last minute, and below them each application with its
-processes, then the user's other processes, read from `/proc` every second. Pressing the CPU,
-記憶體 or 磁碟 meter sorts the table by it and draws each row's share as a bar. 結束 (Delete)
-asks an application to quit as the Dock does, or sends a process SIGTERM; 強制結束 kills it
-after asking. An application whose window does not answer the compositor's ping within three
-seconds is marked 沒有回應. It asks the compositor through `nekoland msg tasks`, which lists
-each window's process, application and whether it answers, and `quit-app` and
-`force-quit-app`.
+`nekoland-tasks`, from `ui/`, is the task manager, in five pages chosen in the header bar, or
+at the bottom of a narrow window. 處理程序 has meters across the top, the CPU, memory, disks,
+network and a GPU where there is one, over the last minute, and below them each application
+with its processes, then the user's other processes, read from `/proc` every second. Pressing
+the CPU, 記憶體 or 磁碟 meter sorts the table by it and draws each row's share as a bar. 結束
+(Delete) asks an application to quit as the Dock does, or sends a process SIGTERM; 強制結束
+kills it after asking. An application whose window does not answer the compositor's ping
+within three seconds is marked 沒有回應. It asks the compositor through `nekoland msg tasks`,
+which lists each window's process, application and whether it answers, and `quit-app` and
+`force-quit-app`. 效能 shows one device at a time, its curve and what `/proc` and `/sys` tell
+of it; 詳細資料 lists every process on the machine in columns to sort by; 啟動 switches the
+`autostart` commands on and off, one switched off being kept in
+`~/.config/nekoland/autostart-off.toml`; 服務 lists systemd's services, to stop, start and
+restart. Ctrl+F searches a list, and `NEKOLAND_TASKS_PAGE=performance:gpu` opens on a page,
+and on a device of 效能.
 
 `nekoland-preview`, from `ui/`, is 預覽程式: PDFs and pictures, as the Mac's Preview opens
 them, with its menus and keys (⌘ is Ctrl, ⌥ is Alt), one file or many in a window. The
