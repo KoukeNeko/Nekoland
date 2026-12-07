@@ -54,11 +54,14 @@ GPU drawn with the browser's WebGL2, and in its Terminal window:
 ```
 sudo apt-get update && sudo apt-get install -y curl ca-certificates
 curl -fsSL https://raw.githubusercontent.com/KoukeNeko/Nekoland/main/install.sh | sh
-nekoland
+env -u WAYLAND_DISPLAY -u DISPLAY dbus-run-session nekoland
 ```
 
 `install.sh` downloads the build CI made for Debian 13 on arm64, which is what that guest is,
-and Nekoland takes the page's display. Everything stays in the browser's own storage.
+and Nekoland takes the page's display. Most of its twenty-five minutes or so there go to the
+packages a desktop runs with, half a gigabyte of them. Plain `nekoland` opens as a window on
+unkernel's own desktop instead, as its shells name that desktop's Wayland display, and has no
+session bus. Everything stays in the browser's own storage.
 
 From a terminal it is `npx unkernel --distro debian --display=1280x720 --gpu`, and from a page
 of your own `createKernel({ gpu: true, … })`. Without `install.sh`, this is what it runs with

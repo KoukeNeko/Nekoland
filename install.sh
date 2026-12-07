@@ -288,6 +288,9 @@ config=${XDG_CONFIG_HOME:-$HOME/.config}/nekoland/config.toml
 if [ ! -e "$config" ]; then
     say "Writing $config"
     install -Dm 644 "$src/shell/config.toml" "$config"
+    # Ubuntu's wallpaper is not in Debian's apt: a colour then, where there would be black.
+    [ -e /usr/share/backgrounds/warty-final-ubuntu.png ] ||
+        sed -i 's|swaybg -m fill -i /usr/share/backgrounds/warty-final-ubuntu.png|swaybg -c 3a4a5c|' "$config"
 fi
 
 # Logging in on the first console starts Nekoland and logs out once it ends, so that quitting
