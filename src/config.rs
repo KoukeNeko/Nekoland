@@ -258,6 +258,7 @@ pub struct Config {
     pub stats_sensors_interval: u32,
     /// How many of the busiest processes the panels list, none for 0.
     pub stats_cpu_processes: u32,
+    pub stats_gpu_processes: u32,
     pub stats_ram_processes: u32,
     pub stats_disk_processes: u32,
     pub stats_network_processes: u32,
@@ -1114,6 +1115,7 @@ impl Default for Config {
             stats_network_interval: 2,
             stats_sensors_interval: 2,
             stats_cpu_processes: 5,
+            stats_gpu_processes: 5,
             stats_ram_processes: 5,
             stats_disk_processes: 5,
             stats_network_processes: 5,

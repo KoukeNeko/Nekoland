@@ -161,14 +161,15 @@ impl Module {
         }
     }
 
-    /// How many of its busiest processes its panel lists; the GPU's and the sensors' none.
+    /// How many of its busiest processes its panel lists; the sensors' none.
     fn processes(self, config: &Config) -> u32 {
         match self {
             Module::Cpu => config.stats_cpu_processes,
+            Module::Gpu => config.stats_gpu_processes,
             Module::Ram => config.stats_ram_processes,
             Module::Disk => config.stats_disk_processes,
             Module::Network => config.stats_network_processes,
-            Module::Gpu | Module::Sensors => 0,
+            Module::Sensors => 0,
         }
     }
 
@@ -242,6 +243,9 @@ struct Asked {
     wanted: u32,
     intervals: [u32; 6],
     processes: [usize; 6],
+    /// Whether the GPU's panel is open: what lists its processes where fdinfo does not costs
+    /// too much to be kept running behind a closed one.
+    gpu_shown: bool,
     public_ip: bool,
     interface: String,
     gpu: String,
@@ -253,6 +257,7 @@ static ASKED: Mutex<Asked> = Mutex::new(Asked {
     wanted: 0,
     intervals: [2; 6],
     processes: [0; 6],
+    gpu_shown: false,
     public_ip: false,
     interface: String::new(),
     gpu: String::new(),
@@ -426,8 +431,10 @@ pub struct Sample {
     pub voltages: Vec<(String, f64)>,
     pub power: Option<Power>,
     /// The busiest processes: by CPU, in percent of one core, and by memory, in bytes; by
-    /// disk, read and written, and by network, in and out, in bytes a second.
+    /// disk, read and written, and by network, in and out, in bytes a second; and by GPU, in
+    /// percent of the engine each keeps busiest.
     pub top_cpu: Vec<(String, f64)>,
+    pub top_gpu: Vec<(String, f64)>,
     pub top_ram: Vec<(String, f64)>,
     pub top_disk: Vec<(String, f64)>,
     pub top_network: Vec<(String, f64, f64)>,
@@ -594,8 +601,12 @@ struct Before {
     io: HashMap<i32, u64>,
     /// Each socket's bytes sent and received, by its addresses.
     sockets: HashMap<String, (u64, u64)>,
-    /// Each Intel GPU client's busy time on each engine, in nanoseconds.
-    engines: HashMap<(String, String), u64>,
+    /// Each DRM client's reading of each engine, by its process.
+    engines: Engines,
+    /// What lists the GPU's processes while its panel is open, where fdinfo does not: under
+    /// WSL Windows' counters, else NVIDIA's own monitor.
+    gpu_host: Host,
+    pmon: Pmon,
     public_ip: Option<(Instant, String, Option<(String, String)>)>,
     /// When each module, and the processes, were read last.
     at: HashMap<Module, Option<Instant>>,
@@ -1039,72 +1050,112 @@ fn read_network(before: &mut Before, elapsed: Option<f64>, named: &str) -> Optio
     })
 }
 
-/// An i915 client's fdinfo: its client ID and each engine's busy time in nanoseconds, over
-/// how many of that engine there are.
-fn parse_fdinfo(fdinfo: &str) -> Option<(String, Vec<(String, u64, u64)>)> {
+/// One engine of a DRM client's: its name, and its busy time in nanoseconds over how many of
+/// that engine there are, or, as xe counts and as is marked, its cycles over all there were.
+type Engine = (String, u64, u64, bool);
+/// The DRM clients by process and client, each with its driver, and what each engine read
+/// before, by process, client and engine.
+type Clients = HashMap<(i32, String), (String, Vec<Engine>)>;
+type Engines = HashMap<(i32, String, String), (u64, u64)>;
+
+/// A DRM client's fdinfo, as every driver that keeps count writes it: its driver, its
+/// device's address with its ID, which no other client has, and its engines.
+fn parse_fdinfo(fdinfo: &str) -> Option<(String, String, Vec<Engine>)> {
     let field = |key: &str| fdinfo.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':')).map(str::trim);
-    if field("drm-driver")? != "i915" {
-        return None;
-    }
+    let number = |key: String| field(&key)?.parse::<u64>().ok();
+    let driver = field("drm-driver")?;
     let engines = fdinfo
         .lines()
         .filter_map(|line| {
-            let (engine, value) = line.strip_prefix("drm-engine-")?.split_once(':')?;
-            if engine.starts_with("capacity-") {
-                return None;
+            let (key, value) = line.split_once(':')?;
+            if let Some(engine) = key.strip_prefix("drm-cycles-") {
+                return Some((engine.to_string(), value.trim().parse().ok()?, number(format!("drm-total-cycles-{engine}"))?, true));
             }
+            let engine = key.strip_prefix("drm-engine-").filter(|engine| !engine.starts_with("capacity-"))?;
             let nanoseconds = value.trim().strip_suffix(" ns")?.parse().ok()?;
-            let capacity = field(&format!("drm-engine-capacity-{engine}")).and_then(|count| count.parse().ok()).unwrap_or(1);
-            Some((engine.to_string(), nanoseconds, capacity))
+            Some((engine.to_string(), nanoseconds, number(format!("drm-engine-capacity-{engine}")).unwrap_or(1), false))
         })
         .collect();
-    Some((field("drm-client-id")?.to_string(), engines))
+    Some((driver.to_string(), format!("{} {}", field("drm-pdev").unwrap_or(driver), field("drm-client-id")?), engines))
 }
 
-/// How busy Intel's GPU is: its busiest engine's share of the time between two readings, its
-/// clients' times added up, each client once however many files it has open.
-// shortcut: only i915 has busy times in nanoseconds; xe counts cycles, read once one is seen.
-fn read_intel(before: &mut Before, elapsed: Option<f64>) -> Option<Gpu> {
-    let mut clients: HashMap<String, Vec<(String, u64, u64)>> = HashMap::new();
-    for process in std::fs::read_dir("/proc").ok()?.flatten() {
+/// The DRM clients of the processes that can be read, which are the user's own: a client
+/// once a process, however many files the process has open on it.
+fn read_clients() -> Clients {
+    let mut clients = Clients::new();
+    for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = process.file_name().to_str().and_then(|name| name.parse().ok()) else {
+            continue;
+        };
         for fd in std::fs::read_dir(process.path().join("fd")).into_iter().flatten().flatten() {
             let is_gpu = std::fs::read_link(fd.path()).is_ok_and(|target| target.starts_with("/dev/dri"));
             if !is_gpu {
                 continue;
             }
-            if let Some((client, engines)) = parse_fdinfo(&read(process.path().join("fdinfo").join(fd.file_name()))) {
-                clients.insert(client, engines);
+            if let Some((driver, client, engines)) = parse_fdinfo(&read(process.path().join("fdinfo").join(fd.file_name()))) {
+                clients.insert((pid, client), (driver, engines));
             }
         }
     }
-    if clients.is_empty() {
-        return None;
-    }
-    let now: HashMap<(String, String), u64> = clients
-        .iter()
-        .flat_map(|(client, engines)| engines.iter().map(move |(engine, busy, _)| ((client.clone(), engine.clone()), *busy)))
-        .collect();
-    let capacity: HashMap<&str, u64> = clients.values().flatten().map(|(engine, _, count)| (engine.as_str(), *count)).collect();
-    let previous = std::mem::replace(&mut before.engines, now.clone());
-    let mut busy: HashMap<&str, u64> = HashMap::new();
-    for ((client, engine), nanoseconds) in &now {
-        if let Some(then) = previous.get(&(client.clone(), engine.clone())) {
-            *busy.entry(engine.as_str()).or_default() += nanoseconds.saturating_sub(*then);
-        }
-    }
-    let seconds = elapsed.filter(|seconds| *seconds > 0.0)?;
-    let usage = busy
-        .iter()
-        .map(|(engine, nanoseconds)| *nanoseconds as f64 / 1e9 / seconds / capacity.get(engine).copied().unwrap_or(1).max(1) as f64)
-        .fold(0.0, f64::max);
-    Some(Gpu { name: "Intel Graphics".into(), usage: usage.clamp(0.0, 1.0), ..Default::default() })
+    clients
 }
 
-/// Every GPU that has a busy figure: AMD's, NVIDIA's, then Intel's, the discrete ones first.
-fn read_gpus(before: &mut Before, elapsed: Option<f64>) -> Vec<Gpu> {
+/// What the clients' engines read, to count the next reading from.
+fn engine_readings(clients: &Clients) -> Engines {
+    let mut readings = Engines::new();
+    for ((pid, client), (_, engines)) in clients {
+        for (engine, busy, of, _) in engines {
+            readings.insert((*pid, client.clone(), engine.clone()), (*busy, *of));
+        }
+    }
+    readings
+}
+
+/// How busy the GPUs were kept over the `seconds` since `previous`, from 0 to 1 of an engine:
+/// Intel's by its busiest engine, each client counted once whichever processes have it,
+/// where there is one; and each process by the engine it kept busiest, its clients' added up.
+// shortcut: Intel's own figure is still i915's alone, as its GPU's row is; xe's wants it too
+// once one is seen.
+fn drm_busy(previous: &Engines, clients: &Clients, seconds: f64) -> (Option<f64>, Vec<(i32, f64)>) {
+    let mut counted = HashSet::new();
+    let (mut intel, mut by_process): (HashMap<&str, f64>, HashMap<(i32, &str), f64>) = Default::default();
+    for ((pid, client), (driver, engines)) in clients {
+        for (engine, busy, of, cycles) in engines {
+            let Some((then_busy, then_of)) = previous.get(&(*pid, client.clone(), engine.clone())) else {
+                continue;
+            };
+            let busy = busy.saturating_sub(*then_busy) as f64;
+            let share = match cycles {
+                true => busy / of.saturating_sub(*then_of).max(1) as f64,
+                false => busy / 1e9 / seconds / (*of).max(1) as f64,
+            };
+            *by_process.entry((*pid, engine.as_str())).or_default() += share;
+            if driver == "i915" && counted.insert((client.as_str(), engine.as_str())) {
+                *intel.entry(engine.as_str()).or_default() += share;
+            }
+        }
+    }
+    let mut busiest: HashMap<i32, f64> = HashMap::new();
+    for ((pid, _), share) in by_process {
+        let most = busiest.entry(pid).or_default();
+        *most = most.max(share.min(1.0));
+    }
+    let has_intel = clients.values().any(|(driver, _)| driver == "i915");
+    (has_intel.then(|| intel.values().copied().fold(0.0, f64::max).clamp(0.0, 1.0)), busiest.into_iter().collect())
+}
+
+/// Every GPU that has a busy figure: AMD's, NVIDIA's, then Intel's, the discrete ones first;
+/// and how busy each process that says so in fdinfo keeps one, from 0 to 1.
+fn read_gpus(before: &mut Before, elapsed: Option<f64>) -> (Vec<Gpu>, Vec<(i32, f64)>) {
     let mut gpus: Vec<Gpu> = read_discrete().into_iter().collect();
-    gpus.extend(read_intel(before, elapsed));
-    gpus
+    let clients = read_clients();
+    let previous = std::mem::replace(&mut before.engines, engine_readings(&clients));
+    let Some(seconds) = elapsed.filter(|seconds| *seconds > 0.0) else {
+        return (gpus, Vec::new());
+    };
+    let (intel, by_process) = drm_busy(&previous, &clients, seconds);
+    gpus.extend(intel.map(|usage| Gpu { name: "Intel Graphics".into(), usage, ..Default::default() }));
+    (gpus, by_process)
 }
 
 /// What a chip is called among the temperatures, by its hwmon name.
@@ -1290,17 +1341,33 @@ const HOST_COUNTERS: [&str; 4] = [
     r"\Processor Information(_Total)\Processor Frequency",
     r"\Processor Information(*)\% Processor Performance",
 ];
+/// What they are asked for the GPU's processes, which under WSL are Windows' own: how busy
+/// each keeps each engine, and each process's ID under its name.
+// shortcut: of the engines only those that draw and that decode and encode video, and from a
+// typeperf of its own kept only while the GPU's panel is open, started anew each time: it
+// lists nothing for 6 to 12 seconds, takes 2 to 4% of a core of Windows' for these thousand
+// columns, every engine several times that, and knows only the processes there were when it
+// started. Read the counters through PDH itself, from a helper of Nekoland's own, once the
+// list is wanted at once.
+const HOST_GPU_COUNTERS: [&str; 4] = [
+    r"\GPU Engine(*engtype_3D)\Utilization Percentage",
+    r"\GPU Engine(*engtype_VideoDecode)\Utilization Percentage",
+    r"\GPU Engine(*engtype_VideoEncode)\Utilization Percentage",
+    r"\Process(*)\ID Process",
+];
 /// The seconds between the host's readings, and where its typeperf is when it is not on the path.
 const HOST_EVERY: &str = "2";
 const HOST_TYPEPERF: &str = "/mnt/c/Windows/System32/typeperf.exe";
 
 /// What the host's counters said last: RAPL's domains in watts, as `parse_rapl` names them,
-/// each thermal zone in °C, and each core's clock in MHz.
+/// each thermal zone in °C, each core's clock in MHz, and each process that keeps a GPU busy,
+/// by name, with its busiest engine in percent.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct HostReading {
     rapl: Vec<(String, f64)>,
     zones: Vec<(String, f64)>,
     clocks: Vec<f64>,
+    gpu: Vec<(String, f64)>,
 }
 
 /// typeperf's first line: the counters' paths, a column each, without the machine's name.
@@ -1318,6 +1385,7 @@ fn parse_host_row(columns: &[String], line: &str) -> Option<HostReading> {
     }
     let mut reading = HostReading::default();
     let (mut nominal, mut cores) = (None, Vec::new());
+    let (mut engines, mut names): (HashMap<(u32, &str), f64>, HashMap<u32, &str>) = Default::default();
     for (column, value) in columns.iter().zip(values) {
         let named = column.split_once(")\\").and_then(|(of, counter)| Some((of.split_once('(')?, counter)));
         let Some((((set, instance), counter), value)) = named.zip(value) else {
@@ -1344,11 +1412,28 @@ fn parse_host_row(columns: &[String], line: &str) -> Option<HostReading> {
                 let place = instance.split_once(',').and_then(|(socket, core)| Some((socket.parse::<u32>().ok()?, core.parse::<u32>().ok()?)));
                 cores.extend(place.map(|place| (place, value)));
             }
+            // An engine as `pid_<ID>_luid_<adapter>_phys_0_eng_<index>_engtype_<kind>`, and a
+            // process by its name; a second of either of one name is numbered after a `#`.
+            ("gpu engine", _) => {
+                let of = instance.strip_prefix("pid_").and_then(|rest| rest.split_once('_'));
+                if let Some((pid, engine)) = of.and_then(|(pid, engine)| Some((pid.parse().ok()?, engine))) {
+                    *engines.entry((pid, engine.split('#').next().unwrap_or(engine))).or_default() += value;
+                }
+            }
+            ("process", "ID Process") => {
+                names.insert(value as u32, instance.split('#').next().unwrap_or(instance));
+            }
             _ => {}
         }
     }
     cores.sort_by_key(|(place, _)| *place);
     reading.clocks = cores.into_iter().filter_map(|(_, percent)| Some(nominal? * percent / 100.0)).collect();
+    let mut busiest: HashMap<u32, f64> = HashMap::new();
+    for ((pid, _), percent) in engines {
+        let most = busiest.entry(pid).or_default();
+        *most = most.max(percent);
+    }
+    reading.gpu = busiest.into_iter().filter_map(|(pid, percent)| Some((names.get(&pid)?.to_string(), percent))).collect();
     Some(reading)
 }
 
@@ -1358,50 +1443,34 @@ fn is_wsl() -> bool {
         || ["WSLInterop", "WSLInterop-late"].iter().any(|name| Path::new("/proc/sys/fs/binfmt_misc").join(name).exists())
 }
 
-/// The host's counters under WSL: one typeperf kept running while a reading of its is shown,
-/// which writes a line every `HOST_EVERY` seconds, read here without waiting for one.
+/// A program kept running that writes a line now and then, read here without waiting for one.
 #[derive(Default)]
-struct Host {
-    wsl: Option<bool>,
+struct Helper {
     child: Option<Child>,
     /// Whether it was started since it was last wanted, so that one that ends is not started
     /// over and over.
     tried: bool,
-    /// What was read of a line not yet whole, and the columns the first line named.
+    /// What was read of a line not yet whole.
     pending: Vec<u8>,
-    columns: Vec<String>,
-    /// Each zone's first reading, and the zones that have read anything else since: a board
-    /// without a zone of its own gives one that never moves, which is no temperature.
-    first: HashMap<String, f64>,
-    moved: HashSet<String>,
-    reading: HostReading,
 }
 
-impl Host {
-    /// Starts the counters when `wanted` and stops them when not.
-    fn keep(&mut self, wanted: bool) {
+impl Helper {
+    /// Starts the first of `programs` there is, with `args`, when `wanted`, and stops it when not.
+    fn keep(&mut self, wanted: bool, programs: &[&str], args: &[&str]) {
         if !wanted {
             if let Some(mut child) = self.child.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            *self = Self { wsl: self.wsl, ..Default::default() };
+            *self = Self::default();
             return;
         }
-        if self.tried || !*self.wsl.get_or_insert_with(is_wsl) {
+        if self.tried {
             return;
         }
         self.tried = true;
-        let start = |program: &str| {
-            Command::new(program)
-                .args(HOST_COUNTERS)
-                .args(["-si", HOST_EVERY])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-        };
-        let Ok(child) = start("typeperf.exe").or_else(|_| start(HOST_TYPEPERF)) else {
+        let start = |program: &&str| Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok();
+        let Some(child) = programs.iter().find_map(start) else {
             return;
         };
         if let Some(out) = &child.stdout {
@@ -1411,10 +1480,10 @@ impl Host {
         self.child = Some(child);
     }
 
-    /// Takes in what the counters wrote since the last time.
-    fn poll(&mut self) {
+    /// The whole lines it wrote since the last time, and whether it ended.
+    fn poll(&mut self) -> (Vec<String>, bool) {
         let Some(out) = self.child.as_mut().and_then(|child| child.stdout.as_mut()) else {
-            return;
+            return (Vec::new(), false);
         };
         let mut bytes = [0; 4096];
         let mut read = Vec::new();
@@ -1425,26 +1494,67 @@ impl Host {
                 Err(err) => break err.kind() != std::io::ErrorKind::WouldBlock,
             }
         };
-        self.take(&read);
         if ended {
-            // It ended: Windows has none of the counters, or was told to stop it.
             if let Some(mut child) = self.child.take() {
                 let _ = child.wait();
             }
+        }
+        (self.lines(&read), ended)
+    }
+
+    /// The whole lines among `bytes` and what was pending before them.
+    fn lines(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(bytes);
+        let mut lines = Vec::new();
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            lines.push(String::from_utf8_lossy(&line).trim().to_string());
+        }
+        lines
+    }
+}
+
+/// The host's counters under WSL: one typeperf kept running while a reading of its is shown,
+/// which writes a line every `HOST_EVERY` seconds.
+#[derive(Default)]
+struct Host {
+    wsl: Option<bool>,
+    helper: Helper,
+    /// The columns the first line named.
+    columns: Vec<String>,
+    /// Each zone's first reading, and the zones that have read anything else since: a board
+    /// without a zone of its own gives one that never moves, which is no temperature.
+    first: HashMap<String, f64>,
+    moved: HashSet<String>,
+    reading: HostReading,
+}
+
+impl Host {
+    /// Starts `counters` when `wanted` and stops them when not.
+    fn keep(&mut self, wanted: bool, counters: &[&str]) {
+        if !wanted {
+            self.helper.keep(false, &[], &[]);
+            *self = Self { wsl: self.wsl, ..Default::default() };
+        } else if *self.wsl.get_or_insert_with(is_wsl) {
+            self.helper.keep(true, &["typeperf.exe", HOST_TYPEPERF], &[counters, &["-si", HOST_EVERY][..]].concat());
+        }
+    }
+
+    /// Takes in what the counters wrote since the last time.
+    fn poll(&mut self) {
+        let (lines, ended) = self.helper.poll();
+        self.take(lines);
+        if ended {
+            // It ended: Windows has none of the counters, or was told to stop it.
             self.reading = HostReading::default();
         }
     }
 
-    /// Reads the whole lines among `bytes` and what was pending before them.
-    fn take(&mut self, bytes: &[u8]) {
-        self.pending.extend_from_slice(bytes);
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim();
-            if let Some(columns) = parse_host_columns(line) {
+    fn take(&mut self, lines: Vec<String>) {
+        for line in lines {
+            if let Some(columns) = parse_host_columns(&line) {
                 self.columns = columns;
-            } else if let Some(mut reading) = parse_host_row(&self.columns, line) {
+            } else if let Some(mut reading) = parse_host_row(&self.columns, &line) {
                 for (zone, celsius) in &reading.zones {
                     if *self.first.entry(zone.clone()).or_insert(*celsius) != *celsius {
                         self.moved.insert(zone.clone());
@@ -1452,6 +1562,72 @@ impl Host {
                 }
                 reading.zones.retain(|(zone, _)| self.moved.contains(zone));
                 self.reading = reading;
+            }
+        }
+    }
+}
+
+/// `nvidia-smi pmon`'s line of its columns' names, the time's first as `-o T` adds it.
+fn parse_pmon_columns(line: &str) -> Option<Vec<String>> {
+    let names: Vec<String> = line.strip_prefix('#')?.split_whitespace().map(str::to_string).collect();
+    names.iter().any(|name| name == "pid").then_some(names)
+}
+
+/// One of pmon's lines by its `columns`: its time, and its process's ID with how busy the
+/// process keeps the GPU's busiest part, from 0 to 1. A line of no process, or of one the
+/// driver does not say it of, has its time alone.
+fn parse_pmon_row(columns: &[String], line: &str) -> Option<(String, Option<(i32, f64)>)> {
+    if line.starts_with('#') {
+        return None;
+    }
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let field = |name: &str| fields.get(columns.iter().position(|column| column == name)?).copied();
+    // The memory's controller is no part that works for a process: left out.
+    let parts = ["sm", "enc", "dec", "jpg", "ofa"].into_iter().filter_map(|part| field(part)?.parse::<f64>().ok());
+    let busiest = parts.reduce(f64::max).map(|percent| percent / 100.0);
+    Some((field("Time")?.to_string(), field("pid").and_then(|pid| pid.parse().ok()).zip(busiest)))
+}
+
+/// NVIDIA's own monitor of its processes, whose driver has no fdinfo: kept running while
+/// the GPU's panel is open, it writes a line a process every `HOST_EVERY` seconds.
+// shortcut: what it costs on Linux is not measured (on Windows 28% of a core, where it is
+// not run); it is kept to the open panel for that, and wants measuring before it is kept on.
+#[derive(Default)]
+struct Pmon {
+    helper: Helper,
+    columns: Vec<String>,
+    /// The time of the lines it wrote last, and their processes.
+    time: String,
+    busy: Vec<(i32, f64)>,
+}
+
+impl Pmon {
+    fn keep(&mut self, wanted: bool) {
+        self.helper.keep(wanted, &["nvidia-smi"], &["pmon", "-d", HOST_EVERY, "-o", "T"]);
+        if !wanted {
+            self.busy.clear();
+        }
+    }
+
+    fn poll(&mut self) {
+        let (lines, ended) = self.helper.poll();
+        self.take(lines);
+        if ended {
+            self.busy.clear();
+        }
+    }
+
+    fn take(&mut self, lines: Vec<String>) {
+        for line in lines {
+            if let Some(columns) = parse_pmon_columns(&line) {
+                self.columns = columns;
+            } else if let Some((time, process)) = parse_pmon_row(&self.columns, &line) {
+                // Lines of one time are one reading; the next takes its place.
+                if time != self.time {
+                    self.time = time;
+                    self.busy.clear();
+                }
+                self.busy.extend(process);
             }
         }
     }
@@ -1618,9 +1794,14 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
             (sample.temperatures, sample.fans, sample.voltages, sample.critical, sample.chips) = (temperatures, fans, voltages, critical, chips);
         }
     }
+    // How busy each process keeps a GPU, from 0 to 1: fdinfo's, and NVIDIA's monitor's.
+    let mut gpu_busy = Vec::new();
     if reads(Module::Gpu) {
         let elapsed = lap(before.at.entry(Module::Gpu).or_default());
-        let mut gpus = read_gpus(before, elapsed);
+        let (mut gpus, by_process) = read_gpus(before, elapsed);
+        before.pmon.poll();
+        before.gpu_host.poll();
+        gpu_busy = by_process.into_iter().chain(before.pmon.busy.iter().copied()).filter(|(_, share)| *share > 0.0).collect();
         // The one asked for first.
         if let Some(at) = gpus.iter().position(|gpu| gpu.name == asked.gpu) {
             let asked = gpus.remove(at);
@@ -1661,11 +1842,20 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     }
     let by_process = [Module::Cpu, Module::Ram, Module::Disk].into_iter().any(|module| reads(module) && count(module) > 0);
     let by_network = reads(Module::Network) && count(Module::Network) > 0;
-    if by_process || by_network {
+    let by_gpu = reads(Module::Gpu) && count(Module::Gpu) > 0;
+    // Under WSL the GPU's processes are Windows' own, which none of Linux's stands for.
+    let mut top_gpu = before.gpu_host.reading.gpu.clone();
+    // The processes are read for the GPU only when one keeps it busy: at rest none does.
+    if by_process || by_network || (by_gpu && !gpu_busy.is_empty()) {
         let procs = proc::read_procs();
         let windows: HashMap<i32, String> = WINDOWS.lock().map(|windows| windows.iter().cloned().collect()).unwrap_or_default();
         let owners = proc::owners(&procs, &windows);
         sample.apps = owners.values().map(|app| app.to_string()).collect();
+        let named = |(pid, share): (i32, f64)| {
+            let name = owners.get(&pid).map(|app| app.to_string()).or_else(|| Some(procs.iter().find(|proc| proc.pid == pid)?.name.clone()))?;
+            Some((name, share * 100.0))
+        };
+        top_gpu.extend(gpu_busy.into_iter().filter_map(named));
         if by_process {
             let most = [Module::Cpu, Module::Ram, Module::Disk].map(count).into_iter().max().unwrap_or(0);
             let elapsed = lap(&mut before.processes_at);
@@ -1680,14 +1870,20 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
             sample.top_network = read_network_processes(before, network_elapsed, count(Module::Network), &apps);
         }
     }
+    if by_gpu {
+        // What would be written as nothing is left out.
+        top_gpu.retain(|(_, percent)| *percent >= 0.05);
+        sample.top_gpu = busiest(top_gpu, count(Module::Gpu));
+    }
     // What is no longer asked for goes.
     for module in Module::ALL.into_iter().filter(|module| count(*module) == 0) {
         match module {
             Module::Cpu => sample.top_cpu.clear(),
+            Module::Gpu => sample.top_gpu.clear(),
             Module::Ram => sample.top_ram.clear(),
             Module::Disk => sample.top_disk.clear(),
             Module::Network => sample.top_network.clear(),
-            Module::Gpu | Module::Sensors => {}
+            Module::Sensors => {}
         }
     }
     for module in Module::ALL.into_iter().filter(|module| !wants(*module)) {
@@ -1722,7 +1918,10 @@ fn spawn_reader() -> Option<Receiver<Sample>> {
         loop {
             let asked = ASKED.lock().map(|asked| asked.clone()).unwrap_or_default();
             next.retain(|module, _| asked.wanted & module.bit() != 0);
-            before.host.keep(asked.wanted & (Module::Cpu.bit() | Module::Sensors.bit()) != 0);
+            before.host.keep(asked.wanted & (Module::Cpu.bit() | Module::Sensors.bit()) != 0, &HOST_COUNTERS);
+            let listed = asked.gpu_shown && asked.wanted & Module::Gpu.bit() != 0 && asked.processes[Module::Gpu as usize] > 0;
+            before.gpu_host.keep(listed, &HOST_GPU_COUNTERS);
+            before.pmon.keep(listed && before.gpu_host.wsl == Some(false));
             let now = Instant::now();
             let due = Module::ALL
                 .into_iter()
@@ -3168,7 +3367,7 @@ impl Stats {
                     blocks: vec![Block::facts(None, facts), Block { title: None, rails: others, facts: Vec::new() }],
                     cards: Vec::new(),
                     cores: None,
-                    processes: None,
+                    processes: processes("GPU", &sample.top_gpu, |amount| format!("{amount:.1}%"), 100.0),
                     fans: Vec::new(),
                 }
             }
@@ -3808,6 +4007,7 @@ impl Nekoland {
             wanted,
             intervals: Module::ALL.map(|module| module.interval(config)),
             processes: Module::ALL.map(|module| module.processes(config) as usize),
+            gpu_shown: self.stats_panel_view() == Some(View::Module(Module::Gpu)),
             public_ip: config.stats_network_public_ip,
             interface: config.stats_network_interface.clone(),
             gpu: config.stats_gpu_shown.clone(),
@@ -4133,12 +4333,49 @@ mod tests {
     }
 
     #[test]
-    fn intel_clients_are_read_from_fdinfo() {
+    fn drm_clients_are_read_from_fdinfo() {
         let fdinfo = "drm-driver:\ti915\ndrm-client-id:\t1149\ndrm-engine-render:\t2000 ns\ndrm-engine-video:\t500 ns\ndrm-engine-capacity-video:\t2\n";
-        let (client, engines) = parse_fdinfo(fdinfo).unwrap();
-        assert_eq!(client, "1149");
-        assert_eq!(engines, vec![("render".to_string(), 2000, 1), ("video".to_string(), 500, 2)]);
-        assert!(parse_fdinfo("drm-driver:\tamdgpu\ndrm-client-id:\t1\n").is_none());
+        let (driver, client, engines) = parse_fdinfo(fdinfo).unwrap();
+        assert_eq!((driver.as_str(), client.as_str()), ("i915", "i915 1149"));
+        assert_eq!(engines, vec![("render".to_string(), 2000, 1, false), ("video".to_string(), 500, 2, false)]);
+        // xe counts cycles, of all there were.
+        let xe = "drm-driver:\txe\ndrm-client-id:\t7\ndrm-pdev:\t0000:00:02.0\ndrm-cycles-rcs:\t300\ndrm-total-cycles-rcs:\t1000\ndrm-engine-capacity-rcs:\t1\n";
+        let (_, client, engines) = parse_fdinfo(xe).unwrap();
+        assert_eq!((client.as_str(), engines), ("0000:00:02.0 7", vec![("rcs".to_string(), 300, 1000, true)]));
+        assert_eq!(parse_fdinfo("drm-driver:\tamdgpu\ndrm-client-id:\t1\n").unwrap().2, vec![]);
+        assert!(parse_fdinfo("pos:\t0\nflags:\t02\n").is_none());
+    }
+
+    #[test]
+    fn gpu_processes_are_counted_by_the_engine_each_keeps_busiest() {
+        let amd = |client: u32, gfx: u64, dec: u64| {
+            let fdinfo = format!("drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t{client}\ndrm-engine-gfx:\t{gfx} ns\ndrm-engine-dec:\t{dec} ns\n");
+            parse_fdinfo(&fdinfo).unwrap()
+        };
+        let intel = |render: u64| parse_fdinfo(&format!("drm-driver:\ti915\ndrm-client-id:\t5\ndrm-engine-render:\t{render} ns\n")).unwrap();
+        let xe = |cycles: u64, total: u64| parse_fdinfo(&format!("drm-driver:\txe\ndrm-client-id:\t5\ndrm-cycles-rcs:\t{cycles}\ndrm-total-cycles-rcs:\t{total}\n")).unwrap();
+        // Process 10 has two clients of AMD's; 20 and 30 share one of Intel's; 40 is on xe.
+        let clients = |at: u64| -> Clients {
+            let of = |pid: i32, (driver, client, engines): (String, String, Vec<Engine>)| ((pid, client), (driver, engines));
+            HashMap::from([
+                of(10, amd(1, at * 500_000_000, at * 100_000_000)),
+                of(10, amd(2, at * 250_000_000, at * 1_600_000_000)),
+                of(20, intel(at * 400_000_000)),
+                of(30, intel(at * 400_000_000)),
+                of(40, xe(at * 300, at * 1000)),
+            ])
+        };
+        let (usage, mut busy) = drm_busy(&engine_readings(&clients(1)), &clients(2), 2.0);
+        busy.sort_by_key(|(pid, _)| *pid);
+        let near = |share: f64, wanted: f64| (share - wanted).abs() < 1e-9;
+        // The client two processes share is counted once for the GPU, and for each of them.
+        assert!(near(usage.unwrap(), 0.2));
+        assert_eq!(busy.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(), vec![10, 20, 30, 40]);
+        // Decoding is the busiest of 10's: 0.05 and 0.8 of the time.
+        assert!(near(busy[0].1, 0.85) && near(busy[1].1, 0.2) && near(busy[2].1, 0.2) && near(busy[3].1, 0.3));
+        // A client not read before has nothing to count from, and no Intel means no figure.
+        let (none, new) = drm_busy(&Engines::new(), &HashMap::from([((10, "a 1".to_string()), ("amdgpu".to_string(), amd(1, 5, 5).2))]), 2.0);
+        assert_eq!((none, new), (None, Vec::new()));
     }
 
     #[test]
@@ -4362,13 +4599,61 @@ mod tests {
         let mut host = Host::default();
         let text = format!("\r\n{header}\r\n{}\r\n{}\r\n", row("3010.000000"), row("3010.000000"));
         let (first, rest) = text.as_bytes().split_at(text.len() - 40);
-        host.take(first);
-        host.take(rest);
+        let lines = host.helper.lines(first);
+        host.take(lines);
+        let lines = host.helper.lines(rest);
+        host.take(lines);
         assert_eq!(host.reading.rapl.len(), 3);
         assert!(host.reading.zones.is_empty());
-        host.take(format!("{}\r\n", row("3020.000000")).as_bytes());
+        host.take(vec![row("3020.000000")]);
         assert_eq!(host.reading.zones.len(), 1);
         assert!((host.reading.zones[0].1 - 28.85).abs() < 1e-9);
+    }
+
+    #[test]
+    fn windows_processes_are_listed_by_the_engine_each_keeps_busiest() {
+        let engine = |of: &str| format!(r#""\\PC\GPU Engine(pid_{of})\Utilization Percentage""#);
+        let header = [
+            r#""(PDH-CSV 4.0)""#.to_string(),
+            engine("10608_luid_0x00000000_0x0000E912_phys_0_eng_0_engtype_3D"),
+            engine("36880_luid_0x00000000_0x000117D4_phys_0_eng_0_engtype_3D"),
+            // A second engine of one name, as a process with two devices has.
+            engine("36880_luid_0x00000000_0x000117D4_phys_0_eng_0_engtype_3D#1"),
+            engine("36880_luid_0x00000000_0x000117D4_phys_0_eng_2_engtype_VideoDecode"),
+            // A process that started after the names were read has none, and is left out.
+            engine("99_luid_0x00000000_0x0000E912_phys_0_eng_0_engtype_3D"),
+            r#""\\PC\Process(python)\ID Process""#.to_string(),
+            r#""\\PC\Process(T3 Code (Beta)#2)\ID Process""#.to_string(),
+        ]
+        .join(",");
+        let row = r#""12/08/2026 02:25:30.296","88.810000","2.740000","3.270000","9.000000","5.000000","10608.000000","36880.000000""#;
+        let mut gpu = parse_host_row(&parse_host_columns(&header).unwrap(), row).unwrap().gpu;
+        gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert_eq!(gpu.len(), 2);
+        assert_eq!((gpu[0].0.as_str(), gpu[1].0.as_str()), ("python", "T3 Code (Beta)"));
+        assert!((gpu[0].1 - 88.81).abs() < 1e-9 && (gpu[1].1 - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nvidias_monitor_is_read_a_time_a_reading() {
+        let text = "#Time        gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command \n\
+            #HH:MM:SS    Idx           #    C/G      %      %      %      %      %      %    name \n \
+            02:33:01      0       1848   C+G      -      -      -      -      -      -    SnippingTool.ex\n \
+            02:33:01      0      10608     C     97     83      -      -      -      -    python.exe     \n \
+            02:33:01      0       4242     G      3      1      -     40      -      -    T3 Code (Beta).\n \
+            02:33:04      0      10608     C     90     77      -      -      -      -    python.exe     \n";
+        let mut pmon = Pmon::default();
+        let (first, rest) = text.split_at(text.rfind(" 02:33:04").unwrap());
+        let lines = pmon.helper.lines(first.as_bytes());
+        pmon.take(lines);
+        // What the driver says nothing of is no row; the busiest part is what counts.
+        assert_eq!(pmon.busy, vec![(10608, 0.97), (4242, 0.4)]);
+        let lines = pmon.helper.lines(rest.as_bytes());
+        pmon.take(lines);
+        assert_eq!(pmon.busy, vec![(10608, 0.9)]);
+        // Nothing on the GPU is a line of dashes.
+        pmon.take(vec!["02:33:07      0          -     -      -      -      -      -      -      -    -".into()]);
+        assert!(pmon.busy.is_empty());
     }
 
     #[test]
