@@ -280,10 +280,12 @@ pub fn app_flight(
 /// The rectangle `t` of the way from one to another; a spring's `t` may pass 1.
 pub fn lerp(from: Rectangle<i32, Logical>, to: Rectangle<i32, Logical>, t: f64) -> Rectangle<i32, Logical> {
     let mix = |a: i32, b: i32| (f64::from(a) + f64::from(b - a) * t).round() as i32;
-    Rectangle::new(
-        Point::from((mix(from.loc.x, to.loc.x), mix(from.loc.y, to.loc.y))),
-        Size::from((mix(from.size.w, to.size.w), mix(from.size.h, to.size.h))),
-    )
+    // Each edge on its own way: a size rounded apart from the place has the far edges a
+    // pixel out one frame and not the next, and what moves trembles.
+    let (left, top) = (mix(from.loc.x, to.loc.x), mix(from.loc.y, to.loc.y));
+    let right = mix(from.loc.x + from.size.w, to.loc.x + to.size.w);
+    let bottom = mix(from.loc.y + from.size.h, to.loc.y + to.size.h);
+    Rectangle::new(Point::from((left, top)), Size::from((right - left, bottom - top)))
 }
 
 /// `rect` made `factor` times its size, `pivot` staying where it is.
@@ -293,11 +295,11 @@ pub fn scaled_about(
     factor: f64,
 ) -> Rectangle<i32, Logical> {
     let from_pivot = |at: i32, pivot: i32| pivot + (f64::from(at - pivot) * factor).round() as i32;
-    let grown = |length: i32| (f64::from(length) * factor).round() as i32;
-    Rectangle::new(
-        Point::from((from_pivot(rect.loc.x, pivot.x), from_pivot(rect.loc.y, pivot.y))),
-        Size::from((grown(rect.size.w), grown(rect.size.h))),
-    )
+    // The far edges from the pivot too, not the size on its own: see `lerp`.
+    let (left, top) = (from_pivot(rect.loc.x, pivot.x), from_pivot(rect.loc.y, pivot.y));
+    let right = from_pivot(rect.loc.x + rect.size.w, pivot.x);
+    let bottom = from_pivot(rect.loc.y + rect.size.h, pivot.y);
+    Rectangle::new(Point::from((left, top)), Size::from((right - left, bottom - top)))
 }
 
 fn center(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
@@ -908,6 +910,14 @@ mod tests {
     fn a_rectangle_scales_around_what_stays_put() {
         let scaled = scaled_about(rect(100, 100, 200, 100), Point::from((200, 150)), 0.5);
         assert_eq!(scaled, rect(150, 125, 100, 50));
+        // As it grows, no edge goes back: one that did would tremble.
+        let odd = rect(101, 57, 613, 431);
+        let sizes: Vec<_> = (0..=200).map(|step| scaled_about(odd, center(odd), 0.86 + 0.0007 * f64::from(step))).collect();
+        for pair in sizes.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(b.loc.x <= a.loc.x && b.loc.y <= a.loc.y);
+            assert!(b.loc.x + b.size.w >= a.loc.x + a.size.w && b.loc.y + b.size.h >= a.loc.y + a.size.h);
+        }
         // A menu grows down from the top edge it hangs from.
         let menu = scaled_about(rect(100, 100, 200, 100), Point::from((200, 100)), 0.5);
         assert_eq!(menu, rect(150, 100, 100, 50));
