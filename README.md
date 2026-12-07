@@ -178,7 +178,7 @@ wallpaper and an input method. Every key is optional:
 | `quiet_scheduled`, `quiet_from`, `quiet_to` | Whether Do Not Disturb also holds each day from `quiet_from` to `quiet_to`, `22:00` to `07:00` unless set; off unless set |
 | `notifications_off` | The programs, by the name they send notifications under, whose notifications never show, as banners or in the Notification Center; Settings' 通知 lists those that have sent one, kept in `~/.local/state/nekoland/notifiers` |
 | `focus_follows_pointer` | Whether the keyboard goes to the window the pointer moves into, without raising it, instead of the one clicked; off unless set |
-| `edge_tiling` | Whether a window dragged to the display's edge fills the part that edge stands for, shown under it while it is held there: a side its half, a corner its quarter, the top all of it, the bottom the third the pointer is over; on unless set |
+| `edge_tiling` | Whether a window dragged to the display's edge fills the part that edge stands for, shown under it while it is held there: a side its half, a corner its quarter, the top all of it, as on Windows; on unless set |
 | `window_gap` | Points left between windows put side by side, and around them, up to 64; none unless set |
 | `animations` | Whether windows, desktops and menus move to where they go, as under Motion below, rather than jump there; on unless set |
 | `hot_corner_top_left`, `hot_corner_top_right`, `hot_corner_bottom_left`, `hot_corner_bottom_right` | What pointing into that corner of a display does: `none` (the default), `overview`, `apps` or `lock` |
@@ -847,17 +847,24 @@ application draws itself.
 
 | Keys | Action |
 | --- | --- |
-| Super, or Ctrl+Alt+Up | Overview |
+| Super, Super+Tab, or Ctrl+Alt+Up | Overview |
 | Typing in the overview | Applications, searched |
 | Ctrl+Alt+Left / Right, Super+PageUp / PageDown | Previous / next desktop |
 | Super+A | Applications |
 | Ctrl+Alt+T, Super+Return | Terminal |
-| Alt+Tab, Super+Tab | Next window |
+| Alt+Tab | Next window |
 | Ctrl+F2 | Menu bar |
 | Alt+Space | Launcher |
-| Super+Up / Down | Maximize / restore |
-| Super+Left / Right | Left / right half; again, two thirds, then a third |
-| Super+Alt+Up / Down | Top / bottom half, cycling as the sides do |
+| Super+Left / Right | As Windows' Win+arrows: that half; from it, on to the next display's far half (this one's when there is none), or back to its earlier size from the other side |
+| Super+Up / Down | As Windows': Up maximizes, or takes a half to its top quarter and a bottom quarter to its half; Down restores a maximized window, takes a half to its bottom quarter and a top quarter to its half, and minimizes any other |
+| Super+Shift+Left / Right | To the display that way |
+| Super+Shift+Up / Down | Maximize height / restore |
+| Super+Home | Minimize every other window; again, bring them back |
+| Super+M / Super+Shift+M | Minimize every window / bring them back |
+| Super+D | Show the desktop; again, bring the windows back |
+| Super+, | See through the windows to the desktop, while held |
+| Super+Z | Snap layouts |
+| Super+Alt+Up / Down | Top / bottom half; again, two thirds, then a third |
 | Super+Alt+U / I / J / K | Top left / top right / bottom left / bottom right quarter |
 | Super+Alt+D / F / G | First / center / last third |
 | Super+Alt+E / T | First / last two thirds |

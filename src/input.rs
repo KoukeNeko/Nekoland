@@ -24,6 +24,7 @@ use smithay::{
 use shortcuts::Combo;
 
 use crate::{
+    arrange::Direction,
     config,
     grabs::MoveSurfaceGrab,
     menubar::Command,
@@ -826,6 +827,15 @@ impl Nekoland {
             "hide-others" => self.run_menu_command(Command::HideOthers),
             "show-all" => self.run_menu_command(Command::ShowAll),
             "show-desktop" => self.toggle_show_desktop(),
+            "minimize-others" => self.minimize_others(),
+            "minimize-all" => self.minimize_all(),
+            "restore-all" => {
+                self.restore_minimized();
+            }
+            "snap-left" => self.snap_by_key(Direction::Left),
+            "snap-right" => self.snap_by_key(Direction::Right),
+            "snap-up" => self.snap_by_key(Direction::Up),
+            "snap-down" => self.snap_by_key(Direction::Down),
             "toggle-maximize" => self.run_menu_command(Command::Zoom),
             "sticky" => self.run_menu_command(Command::ShowOnAllDesktops),
             "workspace-first" => self.show_workspace(0, true),

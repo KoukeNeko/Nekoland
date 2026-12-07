@@ -23,7 +23,7 @@ use smithay::{
 };
 
 use crate::{
-    arrange::{self, Arrangement, Part, MAX_GAP},
+    arrange::{self, Arrangement, Direction, Part, Placed, Snap, MAX_GAP},
     config::DockPosition,
     dock::dock_space,
     focus::KeyFocus,
@@ -1190,20 +1190,92 @@ impl Nekoland {
         self.focus_window(window);
     }
 
-    /// Minimizes every window on the desktop, as Super+D does on Windows; given again, it
-    /// brings back the ones it put away that are still in the Dock.
-    pub fn toggle_show_desktop(&mut self) {
-        let hidden = std::mem::take(&mut self.desktop_shown);
-        let back: Vec<Window> = hidden.into_iter().filter(|window| self.unminimize(window)).collect();
-        if let Some(top) = back.last() {
-            self.focus_window(top);
+    /// Does what Win+arrow `direction` does on Windows to the window in front; see
+    /// `arrange::snap_key`.
+    pub fn snap_by_key(&mut self, direction: Direction) {
+        let Some(window) = self.focused_window().filter(is_managed) else {
+            return;
+        };
+        if self.is_fullscreen(&window) {
             return;
         }
+        // As last asked, not as last drawn, for keys pressed quickly one after another.
+        let maximized = match window.underlying_surface() {
+            WindowSurface::Wayland(toplevel) => {
+                toplevel.with_pending_state(|state| state.states.contains(ToplevelState::Maximized))
+            }
+            WindowSurface::X11(surface) => surface.is_maximized(),
+        };
+        let placed = if maximized {
+            Placed::Maximized
+        } else {
+            self.arranged_part(&window).map_or(Placed::Free, Placed::Part)
+        };
+        match arrange::snap_key(placed, direction) {
+            Snap::Put(command) => {
+                self.arrange_window(&window, command, false);
+            }
+            Snap::Beside(command) => {
+                let way = if direction == Direction::Left { -1 } else { 1 };
+                self.move_to_display(&window, (way, 0));
+                self.arrange_window(&window, command, false);
+            }
+            Snap::Maximize => self.maximize(&window),
+            Snap::Restore => self.restore(&window),
+            Snap::Minimize => self.minimize(&window),
+            Snap::Nothing => {}
+        }
+    }
+
+    /// Minimizes every window on the desktop but the one in front, as Win+Home does on
+    /// Windows; given again, brings them back.
+    pub fn minimize_others(&mut self) {
+        let focused = self.focused_window();
+        let hidden = std::mem::take(&mut self.others_minimized);
+        let back = hidden.into_iter().filter(|window| self.unminimize(window)).count();
+        if back == 0 {
+            self.others_minimized = self
+                .space
+                .elements()
+                .filter(|window| is_managed(window) && Some(*window) != focused.as_ref())
+                .cloned()
+                .collect();
+            for window in self.others_minimized.clone() {
+                self.minimize(&window);
+            }
+        }
+        // Brought back, they come up above it; it stays in front.
+        if let Some(focused) = focused {
+            self.focus_window(&focused);
+        }
+    }
+
+    /// Minimizes every window on the desktop, as Win+M does on Windows.
+    pub fn minimize_all(&mut self) {
         let shown: Vec<Window> = self.space.elements().filter(|window| is_managed(window)).cloned().collect();
         for window in &shown {
             self.minimize(window);
         }
-        self.desktop_shown = shown;
+        self.desktop_shown.extend(shown);
+    }
+
+    /// Brings back the windows Show Desktop or Win+M put away that are still in the Dock, as
+    /// Win+Shift+M does on Windows. Returns whether there were any.
+    pub fn restore_minimized(&mut self) -> bool {
+        let hidden = std::mem::take(&mut self.desktop_shown);
+        let back: Vec<Window> = hidden.into_iter().filter(|window| self.unminimize(window)).collect();
+        if let Some(top) = back.last() {
+            self.focus_window(top);
+        }
+        !back.is_empty()
+    }
+
+    /// Minimizes every window on the desktop, as Super+D does on Windows; given again, it
+    /// brings back the ones it put away that are still in the Dock.
+    pub fn toggle_show_desktop(&mut self) {
+        if !self.restore_minimized() {
+            self.minimize_all();
+        }
     }
 
     /// Goes on to the next window of the application that has the keyboard, as ⌘` does on

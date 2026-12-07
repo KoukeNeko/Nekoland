@@ -243,13 +243,114 @@ pub fn moved(
     Rectangle::new(loc, size)
 }
 
+/// Where a window is, for the Win+arrow keys to go on from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placed {
+    /// Where it was put by hand, or by its program.
+    Free,
+    Maximized,
+    /// In a part of the usable area a command or a drag put it in.
+    Part(Part),
+}
+
+/// What a Win+arrow key does to the window in front, as on Windows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Snap {
+    /// Into the part a command names, on the display it is on.
+    Put(&'static str),
+    /// Into the part a command names on the next display that way, or on the same display
+    /// when there is none, as Windows goes round to the other side.
+    Beside(&'static str),
+    Maximize,
+    /// Back where it was before it was put anywhere.
+    Restore,
+    Minimize,
+    Nothing,
+}
+
+/// Which end of the area a part reaches, along one way: both, the start alone, the end
+/// alone, or neither.
+#[derive(Clone, Copy, PartialEq)]
+enum Reach {
+    Full,
+    Start,
+    End,
+    Middle,
+}
+
+fn reach_of(from: f64, to: f64) -> Reach {
+    match (from <= SAME_EDGE, to >= 1.0 - SAME_EDGE) {
+        (true, true) => Reach::Full,
+        (true, false) => Reach::Start,
+        (false, true) => Reach::End,
+        (false, false) => Reach::Middle,
+    }
+}
+
+/// What Win+arrow `direction` does to a window `placed` so, as Windows 10 and 11 have it:
+/// Left and Right put it in that half, and from a half go on to the other display's far half,
+/// round to this one's when there is none, or back where it was from the other side; Up
+/// maximizes, or takes a half to its top quarter and a bottom quarter to its half; Down puts
+/// a maximized window back, a half in its bottom quarter, a top quarter in its half, and
+/// minimizes anything else.
+pub fn snap_key(placed: Placed, direction: Direction) -> Snap {
+    use Reach::{End, Full, Start};
+    let part = match placed {
+        Placed::Free => {
+            return match direction {
+                Direction::Left => Snap::Put("left"),
+                Direction::Right => Snap::Put("right"),
+                Direction::Up => Snap::Maximize,
+                Direction::Down => Snap::Minimize,
+            };
+        }
+        Placed::Maximized => {
+            return match direction {
+                Direction::Left => Snap::Put("left"),
+                Direction::Right => Snap::Put("right"),
+                Direction::Up => Snap::Nothing,
+                Direction::Down => Snap::Restore,
+            };
+        }
+        Placed::Part(part) => part,
+    };
+    let [left, top, right, bottom] = part;
+    match (direction, reach_of(left, right), reach_of(top, bottom)) {
+        (Direction::Left, Start, Full) => Snap::Beside("right"),
+        (Direction::Left, Start, Start) => Snap::Beside("top-right"),
+        (Direction::Left, Start, End) => Snap::Beside("bottom-right"),
+        (Direction::Left, End, Full) => Snap::Restore,
+        (Direction::Left, End, Start) => Snap::Put("top-left"),
+        (Direction::Left, End, End) => Snap::Put("bottom-left"),
+        (Direction::Left, ..) => Snap::Put("left"),
+        (Direction::Right, End, Full) => Snap::Beside("left"),
+        (Direction::Right, End, Start) => Snap::Beside("top-left"),
+        (Direction::Right, End, End) => Snap::Beside("bottom-left"),
+        (Direction::Right, Start, Full) => Snap::Restore,
+        (Direction::Right, Start, Start) => Snap::Put("top-right"),
+        (Direction::Right, Start, End) => Snap::Put("bottom-right"),
+        (Direction::Right, ..) => Snap::Put("right"),
+        (Direction::Up, Start, Full) => Snap::Put("top-left"),
+        (Direction::Up, End, Full) => Snap::Put("top-right"),
+        (Direction::Up, Start, End) => Snap::Put("left"),
+        (Direction::Up, End, End) => Snap::Put("right"),
+        (Direction::Up, ..) => Snap::Maximize,
+        (Direction::Down, Start, Full) => Snap::Put("bottom-left"),
+        (Direction::Down, End, Full) => Snap::Put("bottom-right"),
+        (Direction::Down, Start, Start) => Snap::Put("left"),
+        (Direction::Down, End, Start) => Snap::Put("right"),
+        (Direction::Down, Start | End, End) => Snap::Minimize,
+        (Direction::Down, ..) => Snap::Restore,
+    }
+}
+
 /// How far along an edge from a corner the pointer counts as in that corner.
 const CORNER: f64 = 60.0;
 
-/// The command for where a window let go of with the pointer at `pos` goes, as Rectangle's
-/// snap areas: a corner to that quarter, the left or right edge to that half, the top to the
-/// whole area, and the bottom to the third the pointer is over. None away from the edges,
-/// which the pointer cannot pass.
+/// The command for where a window let go of with the pointer at `pos` goes, as Windows'
+/// snap areas: a corner to that quarter, the left or right edge to that half, and the top to
+/// the whole area. None along the bottom, as on Windows, and away from the edges, which the
+/// pointer cannot pass.
 pub fn snap_command(display: Rectangle<f64, Logical>, pos: Point<f64, Logical>) -> Option<&'static str> {
     let (left, top) = (display.loc.x, display.loc.y);
     let (right, bottom) = (left + display.size.w, top + display.size.h);
@@ -275,15 +376,6 @@ pub fn snap_command(display: Rectangle<f64, Logical>, pos: Point<f64, Logical>) 
         "left"
     } else if at_right {
         "right"
-    } else if at_bottom {
-        let across = (pos.x - left) / display.size.w;
-        if across < THIRD {
-            "first-third"
-        } else if across < TWO_THIRDS {
-            "center-third"
-        } else {
-            "last-third"
-        }
     } else {
         return None;
     };
@@ -547,10 +639,42 @@ mod tests {
         assert_eq!(at(1919.0, 1079.0), Some("bottom-right"));
         assert_eq!(at(1900.0, 0.0), Some("top-right"));
         assert_eq!(at(0.0, 1060.0), Some("bottom-left"));
-        assert_eq!(at(300.0, 1079.0), Some("first-third"));
-        assert_eq!(at(960.0, 1079.0), Some("center-third"));
-        assert_eq!(at(1500.0, 1079.0), Some("last-third"));
+        assert_eq!(at(30.0, 1079.0), Some("bottom-left"));
+        assert_eq!(at(960.0, 1079.0), None);
         assert_eq!(at(800.0, 500.0), None);
+    }
+
+    #[test]
+    fn win_arrows_go_round_as_on_windows() {
+        use Direction::{Down, Left, Right, Up};
+        let part = |command| match arrangement(command) {
+            Some(Arrangement::Part(part)) => Placed::Part(part),
+            _ => panic!("{command}"),
+        };
+        // Left: a half, the other side's half round the display, then back where it was.
+        assert_eq!(snap_key(Placed::Free, Left), Snap::Put("left"));
+        assert_eq!(snap_key(part("left"), Left), Snap::Beside("right"));
+        assert_eq!(snap_key(part("right"), Left), Snap::Restore);
+        assert_eq!(snap_key(Placed::Maximized, Right), Snap::Put("right"));
+        assert_eq!(snap_key(part("left"), Right), Snap::Restore);
+        // Up and Down: maximize and back, minimize, and the quarters from a half.
+        assert_eq!(snap_key(Placed::Free, Up), Snap::Maximize);
+        assert_eq!(snap_key(Placed::Maximized, Up), Snap::Nothing);
+        assert_eq!(snap_key(Placed::Maximized, Down), Snap::Restore);
+        assert_eq!(snap_key(Placed::Free, Down), Snap::Minimize);
+        assert_eq!(snap_key(part("left"), Up), Snap::Put("top-left"));
+        assert_eq!(snap_key(part("right"), Down), Snap::Put("bottom-right"));
+        assert_eq!(snap_key(part("top-left"), Down), Snap::Put("left"));
+        assert_eq!(snap_key(part("bottom-right"), Up), Snap::Put("right"));
+        assert_eq!(snap_key(part("bottom-left"), Down), Snap::Minimize);
+        assert_eq!(snap_key(part("top-right"), Up), Snap::Maximize);
+        // Quarters go across by row.
+        assert_eq!(snap_key(part("top-right"), Left), Snap::Put("top-left"));
+        assert_eq!(snap_key(part("bottom-left"), Left), Snap::Beside("bottom-right"));
+        // A third from Snap Layouts counts as the side it is against.
+        assert_eq!(snap_key(part("first-third"), Right), Snap::Restore);
+        assert_eq!(snap_key(part("center-third"), Left), Snap::Put("left"));
+        assert_eq!(snap_key(part("top"), Down), Snap::Restore);
     }
 
     #[test]

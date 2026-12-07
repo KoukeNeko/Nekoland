@@ -375,16 +375,17 @@ static ACTIONS: &[Action] = &[
     system("shut-down", "關機", General, &[]),
     system("screens-off", "關閉螢幕", General, &[]),
     // Shift goes the other way, as it does on each of them.
-    moving_system("switch-window", "切換視窗", Windows, &["Alt+Tab", "Super+Tab"]),
+    moving_system("switch-window", "切換視窗", Windows, &["Alt+Tab"]),
     system("switch-window-held", "切換視窗（不需按住）", Windows, &[]),
     moving_system("cycle-windows", "依序切換視窗", Windows, &["Alt+Escape"]),
     // KDE's Alt+F3, as Alt+Space is the launcher's there.
     system("window-menu", "視窗選單", Windows, &["Alt+F3"]),
     system("move-window", "移動視窗", Windows, &["Alt+F7"]),
     system("resize-window", "調整視窗大小", Windows, &["Alt+F8"]),
-    system("peek-desktop", "預覽桌面", Windows, &[]),
-    system("snap-layouts", "貼齊版面", Windows, &[]),
-    system("overview", "所有視窗", Windows, &["Ctrl+Alt+Up", "Super"]),
+    // Windows' keys for these, as for the window keys from here to the desktops'.
+    system("peek-desktop", "預覽桌面", Windows, &["Super+comma"]),
+    system("snap-layouts", "貼齊版面", Windows, &["Super+Z"]),
+    system("overview", "所有視窗", Windows, &["Ctrl+Alt+Up", "Super", "Super+Tab"]),
     system("close-window", "關閉視窗", Windows, &["Alt+F4", "Super+Q"]),
     system("quit-app", "結束應用程式", Windows, &[]),
     system("app-windows", "應用程式視窗", Windows, &[]),
@@ -394,22 +395,30 @@ static ACTIONS: &[Action] = &[
     system("hide-others", "隱藏其他", Windows, &[]),
     system("show-all", "顯示全部", Windows, &[]),
     system("show-desktop", "顯示桌面", Windows, &["Super+D"]),
+    system("minimize-others", "最小化其他視窗", Windows, &["Super+Home"]),
+    system("minimize-all", "全部最小化", Windows, &["Super+M"]),
+    system("restore-all", "還原最小化的視窗", Windows, &["Shift+Super+M"]),
     system("toggle-maximize", "縮放", Windows, &["Alt+F10"]),
     system("sticky", "在所有桌面顯示", Windows, &[]),
     system("fullscreen", "全螢幕", Windows, &["F11"]),
-    system("arrange-left", "左半邊", Arrange, &["Super+Left"]),
-    system("arrange-right", "右半邊", Arrange, &["Super+Right"]),
+    // Windows' Win+arrows, which go on from where the window is.
+    system("snap-left", "向左貼齊", Arrange, &["Super+Left"]),
+    system("snap-right", "向右貼齊", Arrange, &["Super+Right"]),
+    system("snap-up", "向上貼齊", Arrange, &["Super+Up"]),
+    system("snap-down", "向下貼齊", Arrange, &["Super+Down"]),
+    system("arrange-left", "左半邊", Arrange, &[]),
+    system("arrange-right", "右半邊", Arrange, &[]),
     system("arrange-top", "上半部", Arrange, &["Alt+Super+Up"]),
     system("arrange-bottom", "下半部", Arrange, &["Alt+Super+Down"]),
-    system("arrange-maximize", "最大化", Arrange, &["Super+Up", "Alt+Super+Return"]),
-    system("arrange-maximize-height", "最大化高度", Arrange, &["Alt+Shift+Super+Up"]),
-    system("arrange-restore", "回到先前的大小", Arrange, &["Super+Down", "Alt+Super+BackSpace"]),
-    // Windows' Super+Down: a window put somewhere goes back, any other to the Dock.
+    system("arrange-maximize", "最大化", Arrange, &["Alt+Super+Return"]),
+    system("arrange-maximize-height", "最大化高度", Arrange, &["Shift+Super+Up", "Alt+Shift+Super+Up"]),
+    system("arrange-restore", "回到先前的大小", Arrange, &["Shift+Super+Down", "Alt+Super+BackSpace"]),
+    // A window put somewhere goes back, any other to the Dock.
     system("arrange-restore-or-minimize", "還原或最小化", Arrange, &[]),
     system("arrange-display-left", "移到左邊的顯示器", Arrange, &["Shift+Super+Left"]),
     system("arrange-display-right", "移到右邊的顯示器", Arrange, &["Shift+Super+Right"]),
-    system("arrange-display-up", "移到上方的顯示器", Arrange, &["Shift+Super+Up"]),
-    system("arrange-display-down", "移到下方的顯示器", Arrange, &["Shift+Super+Down"]),
+    system("arrange-display-up", "移到上方的顯示器", Arrange, &[]),
+    system("arrange-display-down", "移到下方的顯示器", Arrange, &[]),
     system("arrange-top-left", "左上角", Arrange, &["Alt+Super+U"]),
     system("arrange-top-right", "右上角", Arrange, &["Alt+Super+I"]),
     system("arrange-bottom-left", "左下角", Arrange, &["Alt+Super+J"]),
@@ -424,7 +433,7 @@ static ACTIONS: &[Action] = &[
     system("arrange-smaller", "縮小", Arrange, &["Alt+Shift+Super+minus"]),
     system("workspace-left", "上一個桌面", Desktops, &["Ctrl+Super+Left", "Ctrl+Alt+Left", "Super+Page_Up"]),
     system("workspace-right", "下一個桌面", Desktops, &["Ctrl+Super+Right", "Ctrl+Alt+Right", "Super+Page_Down"]),
-    system("workspace-first", "第一個桌面", Desktops, &["Super+Home"]),
+    system("workspace-first", "第一個桌面", Desktops, &[]),
     system("workspace-last", "最後一個桌面", Desktops, &["Super+End"]),
     system("workspace-1", "桌面 1", Desktops, &[]),
     system("workspace-2", "桌面 2", Desktops, &[]),
@@ -727,7 +736,7 @@ mod tests {
         let found = |text: &str| find(&bindings(&none), &combo(text)).map(|(action, _)| action.id);
         assert_eq!(found("Ctrl+C"), None);
         assert_eq!(found("Super+C"), None);
-        assert_eq!(found("Super+Left"), Some("arrange-left"));
+        assert_eq!(found("Super+Left"), Some("snap-left"));
         assert_eq!(found("Shift+Super+4"), Some("shot-area"));
     }
 
