@@ -792,6 +792,20 @@ impl Window {
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow);
+        // Half of a small display, 640 wide: the bar asked for 689 and the window's buttons
+        // were cut off. The preview's button and the tags', which a file's menu has as well,
+        // go, and the search asks for little, so the folder's name is not squeezed either.
+        let half = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            700.0,
+            adw::LengthUnit::Sp,
+        ));
+        half.add_setter(&split, "collapsed", Some(&true.to_value()));
+        for hidden in [preview.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref()] {
+            half.add_setter(hidden, "visible", Some(&false.to_value()));
+        }
+        half.add_setter(&search, "max-width-chars", Some(&6.to_value()));
+        window.add_breakpoint(half);
         // A third of a small display: the bar keeps the way around and the search, and what
         // the menu bar's 顯示方式 has as well goes. Of the breakpoints that hold, the last
         // added is the one applied, so this one collapses the sidebar too.
@@ -930,7 +944,9 @@ impl Window {
             .connect_toggled(on!(self, |w, toggle| if !w.syncing.get() {
                 w.set_preview(toggle.is_active());
             }));
-        self.split.connect_show_sidebar_notify(on!(self, |w, split| {
+        // A narrow window hides the sidebar on its own, and shows it over the files only for a
+        // moment: neither is what the next window, with room for it, should start with.
+        self.split.connect_show_sidebar_notify(on!(self, |w, split| if !split.is_collapsed() {
             w.prefs.borrow_mut().sidebar = split.shows_sidebar();
             w.prefs.borrow().save();
         }));
