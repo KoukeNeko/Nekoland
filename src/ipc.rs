@@ -341,6 +341,14 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         }
         // The system readings' names the settings choose among.
         "stats-names" => return Some(state.menu_bar.stats.names()),
+        // `stats-panel NAME`: the panel of one of the system readings, `stats:sensors` and the
+        // like as the bar's order names them, opened or closed as pressing its item does.
+        panel if argument(panel, "stats-panel").is_some() => {
+            let name = argument(panel, "stats-panel")?;
+            if !state.toggle_stats_item(name) {
+                return Some(format!("no reading in the bar: {name}\n"));
+            }
+        }
         // `set KEY = VALUE`: one setting changed, kept in the file, and put in effect.
         set if set.starts_with("set ") => {
             if let Err(err) = crate::config::set(&set["set ".len()..]) {

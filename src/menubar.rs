@@ -2007,6 +2007,13 @@ impl Nekoland {
         Some(title.rect)
     }
 
+    /// Opens the panel of the system reading the bar's order calls `name`, as pressing its
+    /// item does, or closes it when open; false where the bar shows no such reading.
+    pub(crate) fn toggle_stats_item(&mut self, name: &str) -> bool {
+        let found = self.menu_bar.titles.iter().position(|title| matches!(&title.source, Source::Stats(view) if view.order_name() == name));
+        found.map(|title| self.open_menu(title, false)).is_some()
+    }
+
     /// Opens the menu of a title, or for a status item without one, activates it.
     fn open_menu(&mut self, title: usize, highlight_first: bool) {
         let Some(source) = self.menu_bar.titles.get(title).map(|title| title.source.clone()) else {

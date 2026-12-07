@@ -6,6 +6,9 @@
 //! A thread reads /proc and sysfs while any is shown, each reading as often as its settings
 //! ask, so that nothing is read on the compositor's thread. A new reading slides into the lines, the bars
 //! grow to it, and a panel fades in, out, and into another's as the pointer moves along.
+//!
+//! Under WSL, where Linux is shown none of the machine's sensors, the same thread reads what
+//! Windows' performance counters tell without an administrator's rights (`Host`).
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -287,7 +290,9 @@ pub struct Cpu {
     pub cores: Vec<f64>,
     pub load: [f64; 3],
     pub uptime: u64,
+    /// Its clock in MHz, the cores' average, and each core's where they are told apart.
     pub mhz: Option<f64>,
+    pub clocks: Vec<f64>,
     pub temperature: Option<f64>,
     /// Its package's power in watts, and how many processes and threads there are.
     pub power: Option<f64>,
@@ -314,6 +319,14 @@ pub struct Ram {
     /// What programs were promised. Linux promises more than it has unless told not to, so the
     /// limit it gives is not one.
     pub committed: f64,
+    /// What the used is made of and what is left: the programs' own, the kernel's, what is
+    /// shared, what nothing uses, what waits to be written, and what zswap holds compressed.
+    pub apps: f64,
+    pub kernel: f64,
+    pub shared: f64,
+    pub free: f64,
+    pub dirty: f64,
+    pub compressed: f64,
 }
 
 /// The root filesystem's room in bytes, the disks' reading and writing in bytes a second, and
@@ -328,23 +341,39 @@ pub struct Disk {
 }
 
 /// A disk: its model, whether it is plugged in from outside, its SMART where smartctl
-/// answered, and each filesystem mounted from it, with its mount point, size and free bytes.
+/// answered, its temperature in °C where its driver or its SMART tells it, and each filesystem
+/// mounted from it, with its mount point, size and free bytes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drive {
     pub model: String,
     pub external: bool,
     pub smart: Option<Smart>,
+    pub temperature: Option<f64>,
     pub mounts: Vec<(String, f64, f64)>,
 }
 
 /// A disk's SMART, as smartctl gives it: its model, whether it passes, and on NVMe how much of
-/// its endurance is used and how many bytes were written.
+/// its endurance is used and how many bytes were written; its temperature in °C and the hours
+/// it has been powered.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Smart {
     pub model: String,
     pub passed: bool,
     pub used: Option<f64>,
     pub written: Option<f64>,
+    pub temperature: Option<f64>,
+    pub hours: Option<f64>,
+}
+
+/// A battery: how full it is from 0 to 1, what it is doing, how much of the charge it was
+/// made for it still holds, how often it was charged, and its voltage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Battery {
+    pub level: f64,
+    pub status: &'static str,
+    pub health: Option<f64>,
+    pub cycles: Option<u32>,
+    pub volts: Option<f64>,
 }
 
 /// The power drawn in watts: the whole machine's where the platform's RAPL domain or a battery
@@ -369,6 +398,11 @@ pub struct Net {
     /// Its hardware address, and its link's speed in megabits a second.
     pub mac: String,
     pub link: Option<f64>,
+    /// Where the default route goes, and the first server names are asked of.
+    // shortcut: no IPv6 address, which a cell of the panel is too narrow for; it wants a
+    // row of its own once one is asked for.
+    pub gateway: Option<String>,
+    pub dns: Option<String>,
 }
 
 /// What one reading found; a module not asked for, or with nothing to read, is None.
@@ -381,7 +415,11 @@ pub struct Sample {
     pub network: Option<Net>,
     /// Each chip's temperature in °C, and each fan's speed in RPM.
     pub temperatures: Vec<(String, f64)>,
+    /// A chip's other temperatures that say what they are, as a core's or a second sensor's,
+    /// by the chip's name among the temperatures.
+    pub chips: Vec<(String, Vec<(String, f64)>)>,
     pub fans: Vec<Fan>,
+    pub battery: Option<Battery>,
     /// The temperatures a chip says must not be passed, by the names of the temperatures.
     pub critical: Vec<(String, f64)>,
     /// The board's voltages that are known by name, in volts.
@@ -467,7 +505,7 @@ impl Sample {
             Module::Gpu => self.gpu.as_ref().map(|gpu| gpu.usage),
             Module::Ram => self.ram.as_ref().map(|ram| ram.used / ram.total.max(1.0)),
             Module::Disk => self.disk.as_ref().map(|disk| 1.0 - disk.free / disk.total.max(1.0)),
-            Module::Sensors => self.reading(&self.sensor).and_then(|(_, reading)| reading.fraction()),
+            Module::Sensors => self.bar_reading().and_then(|(_, reading)| reading.fraction()),
             Module::Network => None,
         }
         .map(|value| value.clamp(0.0, 1.0))
@@ -508,6 +546,15 @@ impl Sample {
                 .find(|(found, _)| found == name)
                 .map(temperature)
                 .or_else(|| {
+                    // One of a chip's others, by the chip's name and its own.
+                    self.chips.iter().find_map(|(chip, others)| {
+                        let label = name.strip_prefix(chip.as_str())?.strip_prefix(' ')?;
+                        let (_, celsius) = others.iter().find(|(found, _)| found == label)?;
+                        let limit = Some(self.critical(chip).unwrap_or(100.0));
+                        Some((name.to_string(), Reading { unit: Unit::Celsius, value: *celsius, limit }))
+                    })
+                })
+                .or_else(|| {
                     let fan = self.fans.iter().find(|fan| fan.name == name)?;
                     Some((name.to_string(), Reading { unit: Unit::Rpm, value: fan.rpm, limit: None }))
                 })
@@ -518,11 +565,17 @@ impl Sample {
         }
     }
 
+    /// The reading the bar shows for the sensors: the one asked for, or, on a machine that
+    /// has not that one, the hottest it has, or its power.
+    fn bar_reading(&self) -> Option<(String, Reading)> {
+        self.reading(&self.sensor).or_else(|| self.reading("hottest")).or_else(|| self.reading("power"))
+    }
+
     /// Whether the bar has anything to show for it.
     fn has(&self, module: Module) -> bool {
         match module {
             Module::Network => self.network.is_some(),
-            Module::Sensors => self.reading(&self.sensor).is_some(),
+            Module::Sensors => self.bar_reading().is_some(),
             _ => self.fraction(module).is_some(),
         }
     }
@@ -547,6 +600,7 @@ struct Before {
     /// When each module, and the processes, were read last.
     at: HashMap<Module, Option<Instant>>,
     processes_at: Option<Instant>,
+    host: Host,
 }
 
 /// The seconds since `at`, which becomes now.
@@ -585,7 +639,23 @@ fn cpu_share(before: &[u64; 4], now: &[u64; 4]) -> (f64, f64, f64) {
     ((1.0 - part(2)).clamp(0.0, 1.0), part(0), part(1))
 }
 
-fn read_cpu(before: &mut Before, temperatures: &[(String, f64)]) -> Option<Cpu> {
+/// Each core's clock in MHz as cpufreq has it, a policy a core, in the cores' order.
+fn read_clocks(cpufreq: &Path) -> Vec<f64> {
+    let mut clocks: Vec<(u32, f64)> = std::fs::read_dir(cpufreq)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|policy| {
+            let index = policy.file_name().to_str()?.strip_prefix("policy")?.parse().ok()?;
+            Some((index, read_number(policy.path().join("scaling_cur_freq"))? / 1000.0))
+        })
+        .collect();
+    clocks.sort_by_key(|(index, _)| *index);
+    clocks.into_iter().map(|(_, mhz)| mhz).collect()
+}
+
+/// The CPU's reading, with its package's power from `rapl` and its cores' `clocks`.
+fn read_cpu(before: &mut Before, temperatures: &[(String, f64)], rapl: &[(String, f64)], clocks: Vec<f64>) -> Option<Cpu> {
     let times = parse_cpu_times(&read("/proc/stat"));
     let previous = std::mem::replace(&mut before.cpu, times.clone());
     if previous.len() != times.len() || times.is_empty() {
@@ -594,12 +664,6 @@ fn read_cpu(before: &mut Before, temperatures: &[(String, f64)]) -> Option<Cpu> 
     let shares: Vec<_> = previous.iter().zip(&times).map(|(before, now)| cpu_share(before, now)).collect();
     let (usage, user, system) = shares[0];
     let load: Vec<f64> = read("/proc/loadavg").split_whitespace().take(3).filter_map(|load| load.parse().ok()).collect();
-    let frequencies: Vec<f64> = std::fs::read_dir("/sys/devices/system/cpu/cpufreq")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|policy| read_number(policy.path().join("scaling_cur_freq")))
-        .collect();
     let threads = read("/proc/loadavg").split_whitespace().nth(3).and_then(|running| running.split_once('/')?.1.parse().ok());
     let processes = std::fs::read_dir("/proc")
         .into_iter()
@@ -607,7 +671,7 @@ fn read_cpu(before: &mut Before, temperatures: &[(String, f64)]) -> Option<Cpu> 
         .flatten()
         .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit())))
         .count();
-    let power = parse_rapl(&read(Path::new(SENSORS).join("power"))).into_iter().find(|(name, _)| name.starts_with("package")).map(|(_, watts)| watts);
+    let power = rapl.iter().find(|(name, _)| name.starts_with("package")).map(|(_, watts)| *watts);
     Some(Cpu {
         power,
         tasks: threads.map(|threads| (processes, threads)),
@@ -617,7 +681,8 @@ fn read_cpu(before: &mut Before, temperatures: &[(String, f64)]) -> Option<Cpu> 
         cores: shares[1..].iter().map(|share| share.0).collect(),
         load: [0, 1, 2].map(|index| load.get(index).copied().unwrap_or(0.0)),
         uptime: read("/proc/uptime").split('.').next().and_then(|seconds| seconds.parse().ok()).unwrap_or(0),
-        mhz: (!frequencies.is_empty()).then(|| frequencies.iter().sum::<f64>() / frequencies.len() as f64 / 1000.0),
+        mhz: (!clocks.is_empty()).then(|| clocks.iter().sum::<f64>() / clocks.len() as f64),
+        clocks,
         temperature: temperatures.iter().find(|(name, _)| name == "CPU").map(|(_, celsius)| *celsius),
     })
 }
@@ -633,19 +698,29 @@ fn meminfo_bytes(meminfo: &str, key: &str) -> f64 {
 }
 
 fn read_ram() -> Option<Ram> {
-    let meminfo = read("/proc/meminfo");
-    let bytes = |key| meminfo_bytes(&meminfo, key);
+    parse_ram(&read("/proc/meminfo"), &read("/proc/pressure/memory"))
+}
+
+/// The memory as /proc/meminfo counts it, with /proc/pressure/memory's ten seconds.
+fn parse_ram(meminfo: &str, pressure: &str) -> Option<Ram> {
+    let bytes = |key| meminfo_bytes(meminfo, key);
     let total = bytes("MemTotal");
     if total <= 0.0 {
         return None;
     }
-    let pressure = read("/proc/pressure/memory")
+    let pressure = pressure
         .lines()
         .find_map(|line| line.strip_prefix("some "))
         .and_then(|line| line.split_whitespace().find_map(|field| field.strip_prefix("avg10=")))
         .and_then(|avg| avg.parse::<f64>().ok())
         .map(|percent| percent / 100.0);
     Some(Ram {
+        apps: bytes("AnonPages"),
+        kernel: bytes("Slab") + bytes("KernelStack") + bytes("PageTables"),
+        shared: bytes("Shmem"),
+        free: bytes("MemFree"),
+        dirty: bytes("Dirty") + bytes("Writeback"),
+        compressed: bytes("Zswapped"),
         total,
         used: total - bytes("MemAvailable"),
         cached: bytes("Cached") + bytes("Buffers") + bytes("SReclaimable"),
@@ -778,7 +853,8 @@ fn read_drives(sensors: &Path) -> Vec<Drive> {
             // As the Disks app tells them: removable, or on USB.
             let usb = std::fs::canonicalize(&block).is_ok_and(|path| path.to_string_lossy().contains("/usb"));
             let external = usb || read(block.join("removable")).trim() == "1";
-            (name, Drive { model, external, smart, mounts: Vec::new() })
+            let temperature = drive_temperature(&block.join("device")).or(smart.as_ref().and_then(|smart| smart.temperature));
+            (name, Drive { model, external, smart, temperature, mounts: Vec::new() })
         })
         .collect();
     let mut seen = HashSet::new();
@@ -796,7 +872,37 @@ fn read_drives(sensors: &Path) -> Vec<Drive> {
             drive.mounts.push((target, total, free));
         }
     }
-    drives.into_iter().map(|(_, drive)| drive).collect()
+    // Under WSL the disks above are the virtual ones; the host's own drives come after them.
+    let host: Vec<(String, f64, f64)> = parse_host_mounts(&read("/proc/self/mounts"))
+        .into_iter()
+        .filter_map(|target| room(target).map(|(total, free)| (target.to_string(), total, free)))
+        .collect();
+    let host = (!host.is_empty()).then(|| Drive { model: "Windows".into(), mounts: host, ..Default::default() });
+    drives.into_iter().map(|(_, drive)| drive).chain(host).collect()
+}
+
+/// Where WSL mounts the Windows drives, which /proc/mounts lists by their letters.
+fn parse_host_mounts(mounts: &str) -> Vec<&str> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (source, target, kind) = (fields.next()?, fields.next()?, fields.next()?);
+            let letter = source.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && source[1..].starts_with(":\\");
+            (kind == "9p" && letter).then_some(target)
+        })
+        .collect()
+}
+
+/// A disk's temperature in °C from the hwmon its driver registers under its device: NVMe's
+/// own, or drivetemp's for one on SATA.
+fn drive_temperature(device: &Path) -> Option<f64> {
+    [device.to_path_buf(), device.join("hwmon")].into_iter().find_map(|parent| {
+        std::fs::read_dir(parent).ok()?.flatten().find_map(|entry| {
+            let is_hwmon = entry.file_name().to_str().is_some_and(|name| name.starts_with("hwmon"));
+            read_number(entry.path().join("temp1_input")).filter(|milli| is_hwmon && *milli > 0.0).map(|milli| milli / 1000.0)
+        })
+    })
 }
 
 /// smartctl's JSON for one disk, where it has an answer of the disk's.
@@ -811,6 +917,8 @@ fn parse_smart(json: &str) -> Option<Smart> {
         used: number("percentage_used").map(|percent| percent / 100.0),
         // NVMe counts in thousands of 512-byte units.
         written: number("data_units_written").map(|units| units * 512_000.0),
+        temperature: value.get("temperature").and_then(|temperature| temperature.get("current")?.as_f64()),
+        hours: value.get("power_on_time").and_then(|time| time.get("hours")?.as_f64()),
     })
 }
 
@@ -880,9 +988,28 @@ fn default_interface(route: &str) -> Option<String> {
     })
 }
 
+/// Where the default route out of `interface` goes, from /proc/net/route, which writes an
+/// address as the machine holds it: its bytes backwards.
+fn default_gateway(route: &str, interface: &str) -> Option<String> {
+    route.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()? != interface || fields.next()? != "00000000" {
+            return None;
+        }
+        let address = u32::from_str_radix(fields.next()?, 16).ok().filter(|address| *address != 0)?;
+        Some(std::net::Ipv4Addr::from(address.swap_bytes()).to_string())
+    })
+}
+
+/// The first server a resolv.conf names.
+fn first_nameserver(resolv: &str) -> Option<String> {
+    resolv.lines().find_map(|line| line.strip_prefix("nameserver")?.split_whitespace().next().map(str::to_string))
+}
+
 /// The interface named, or the default route's without one.
 fn read_network(before: &mut Before, elapsed: Option<f64>, named: &str) -> Option<Net> {
-    let interface = if named.is_empty() { default_interface(&read("/proc/net/route"))? } else { named.to_string() };
+    let route = read("/proc/net/route");
+    let interface = if named.is_empty() { default_interface(&route)? } else { named.to_string() };
     let statistics = PathBuf::from("/sys/class/net").join(&interface).join("statistics");
     let received = read_number(statistics.join("rx_bytes"))? as u64;
     let sent = read_number(statistics.join("tx_bytes"))? as u64;
@@ -901,6 +1028,9 @@ fn read_network(before: &mut Before, elapsed: Option<f64>, named: &str) -> Optio
     Some(Net {
         mac,
         link,
+        gateway: default_gateway(&route, &interface),
+        // systemd-resolved's own list names the servers; /etc/resolv.conf only its stub.
+        dns: first_nameserver(&read("/run/systemd/resolve/resolv.conf")).or_else(|| first_nameserver(&read("/etc/resolv.conf"))),
         interface,
         received: received_rate,
         sent: sent_rate,
@@ -980,7 +1110,7 @@ fn read_gpus(before: &mut Before, elapsed: Option<f64>) -> Vec<Gpu> {
 /// What a chip is called among the temperatures, by its hwmon name.
 fn chip_name(name: &str) -> String {
     match name {
-        "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" => "CPU".into(),
+        "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" | "cpu-thermal" | "x86_pkg_temp" => "CPU".into(),
         "nvme" => "SSD".into(),
         "amdgpu" | "nouveau" | "radeon" => "GPU".into(),
         "acpitz" => "ACPI".into(),
@@ -1008,9 +1138,66 @@ fn voltage_name(chip: &str, board: &str, index: u32) -> Option<(&'static str, f6
     }
 }
 
+/// `name`, numbered from the second of its kind among the temperatures `found`.
+fn numbered(found: &[(String, f64)], name: &str) -> String {
+    let same = found.iter().filter(|(found, _)| found.starts_with(name)).count();
+    if same == 0 { name.to_string() } else { format!("{name} {}", same + 1) }
+}
+
+/// The thermal zones' temperatures by what they are of, for a machine whose chips are not
+/// in hwmon, as many an ARM board's are not.
+fn read_thermal_zones(thermal: &Path) -> Vec<(String, f64)> {
+    let mut zones: Vec<PathBuf> = std::fs::read_dir(thermal)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("thermal_zone")))
+        .collect();
+    zones.sort_by_key(|path| (path.as_os_str().len(), path.clone()));
+    let mut temperatures = Vec::new();
+    for zone in zones {
+        if let Some(milli) = read_number(zone.join("temp")).filter(|milli| *milli > 0.0) {
+            let name = numbered(&temperatures, &chip_name(read(zone.join("type")).trim()));
+            temperatures.push((name, milli / 1000.0));
+        }
+    }
+    temperatures
+}
+
+/// The first battery in `supplies`, by its charge where it counts that and by its energy
+/// where it counts that.
+fn read_battery(supplies: &Path) -> Option<Battery> {
+    std::fs::read_dir(supplies).ok()?.flatten().find_map(|supply| {
+        let path = supply.path();
+        if read(path.join("type")).trim() != "Battery" {
+            return None;
+        }
+        let number = |file: &str| read_number(path.join(file));
+        let either = |kind: &str| number(&format!("energy_{kind}")).or_else(|| number(&format!("charge_{kind}")));
+        let level = number("capacity").map(|percent| percent / 100.0).or_else(|| Some(either("now")? / either("full")?))?;
+        let status = match read(path.join("status")).trim() {
+            "Charging" => "充電中",
+            "Discharging" => "放電中",
+            "Full" => "已充滿",
+            "Not charging" => "未充電",
+            _ => "",
+        };
+        Some(Battery {
+            level: level.clamp(0.0, 1.0),
+            status,
+            health: either("full").zip(either("full_design")).filter(|(_, design)| *design > 0.0).map(|(full, design)| full / design),
+            cycles: number("cycle_count").filter(|cycles| *cycles > 0.0).map(|cycles| cycles as u32),
+            volts: number("voltage_now").map(|micro| micro / 1e6),
+        })
+    })
+}
+
 /// Each chip's first temperature, which is its package's or composite's, each fan, the
-/// voltages known by name, and the critical temperatures, of the chips in `hwmon`.
-fn read_sensors(hwmon: &Path) -> (Vec<(String, f64)>, Vec<Fan>, Vec<(String, f64)>, Vec<(String, f64)>) {
+/// voltages known by name, the critical temperatures, and the chips' other temperatures, of
+/// the chips in `hwmon`.
+#[allow(clippy::type_complexity)]
+fn read_sensors(hwmon: &Path) -> (Vec<(String, f64)>, Vec<Fan>, Vec<(String, f64)>, Vec<(String, f64)>, Vec<(String, Vec<(String, f64)>)>) {
     let board = read("/sys/class/dmi/id/board_name").trim().to_string();
     let mut chips: Vec<PathBuf> = std::fs::read_dir(hwmon)
         .into_iter()
@@ -1022,7 +1209,7 @@ fn read_sensors(hwmon: &Path) -> (Vec<(String, f64)>, Vec<Fan>, Vec<(String, f64
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
         (name.len(), name)
     });
-    let (mut temperatures, mut fans, mut voltages, mut critical) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut temperatures, mut fans, mut voltages, mut critical, mut others) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for chip in chips {
         let chip_type = read(chip.join("name")).trim().to_string();
         let name = chip_name(&chip_type);
@@ -1040,10 +1227,23 @@ fn read_sensors(hwmon: &Path) -> (Vec<(String, f64)>, Vec<Fan>, Vec<(String, f64
         inputs.sort();
         if let Some((_, stem)) = inputs.iter().find(|(_, stem)| stem.starts_with("temp")) {
             if let Some(milli) = read_number(chip.join(format!("{stem}_input"))).filter(|milli| *milli > 0.0) {
-                let same = temperatures.iter().filter(|(found, _): &&(String, f64)| found.starts_with(&name)).count();
-                let shown = if same == 0 { name.clone() } else { format!("{name} {}", same + 1) };
+                let shown = numbered(&temperatures, &name);
                 if let Some(limit) = read_number(chip.join(format!("{stem}_crit"))).filter(|milli| *milli > 0.0) {
                     critical.push((shown.clone(), limit / 1000.0));
+                }
+                // The rest that say what they are; an input nothing is wired to has no name,
+                // or reads what no part could be at.
+                let rest: Vec<(String, f64)> = inputs
+                    .iter()
+                    .filter(|(_, other)| other.starts_with("temp") && other != stem)
+                    .filter_map(|(_, other)| {
+                        let label = read(chip.join(format!("{other}_label"))).trim().to_string();
+                        let celsius = read_number(chip.join(format!("{other}_input")))? / 1000.0;
+                        (!label.is_empty() && celsius > 0.0 && celsius < 125.0).then_some((label, celsius))
+                    })
+                    .collect();
+                if !rest.is_empty() {
+                    others.push((shown.clone(), rest));
                 }
                 temperatures.push((shown, milli / 1000.0));
             }
@@ -1074,7 +1274,187 @@ fn read_sensors(hwmon: &Path) -> (Vec<(String, f64)>, Vec<Fan>, Vec<(String, f64
             }
         }
     }
-    (temperatures, fans, voltages, critical)
+    (temperatures, fans, voltages, critical, others)
+}
+
+/// What Windows' performance counters are asked under WSL, where Linux is shown none of the
+/// machine's sensors: the power RAPL measures, the firmware's thermal zones in tenths of a
+/// kelvin, and the processor's nominal clock with how far each core runs from it. All are
+/// read without an administrator's rights; what needs a driver in the kernel, as the board's
+/// voltages, its fans and the cores' temperatures do, is not to be had this way.
+// shortcut: the counters are asked for by their English names, which a Windows in another
+// language does not know; ask by their indices in the registry once one is met.
+const HOST_COUNTERS: [&str; 4] = [
+    r"\Energy Meter(*)\Power",
+    r"\Thermal Zone Information(*)\High Precision Temperature",
+    r"\Processor Information(_Total)\Processor Frequency",
+    r"\Processor Information(*)\% Processor Performance",
+];
+/// The seconds between the host's readings, and where its typeperf is when it is not on the path.
+const HOST_EVERY: &str = "2";
+const HOST_TYPEPERF: &str = "/mnt/c/Windows/System32/typeperf.exe";
+
+/// What the host's counters said last: RAPL's domains in watts, as `parse_rapl` names them,
+/// each thermal zone in °C, and each core's clock in MHz.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct HostReading {
+    rapl: Vec<(String, f64)>,
+    zones: Vec<(String, f64)>,
+    clocks: Vec<f64>,
+}
+
+/// typeperf's first line: the counters' paths, a column each, without the machine's name.
+fn parse_host_columns(line: &str) -> Option<Vec<String>> {
+    let columns = line.strip_prefix("\"(PDH-CSV")?.split("\",\"").skip(1);
+    Some(columns.map(|path| path.trim_end_matches('"').trim_start_matches('\\').split_once('\\').map_or("", |(_, counter)| counter).to_string()).collect())
+}
+
+/// One of typeperf's lines of readings, by the `columns` its first line named.
+fn parse_host_row(columns: &[String], line: &str) -> Option<HostReading> {
+    // A Windows that writes its decimals with a comma writes them so here too.
+    let values: Vec<Option<f64>> = line.split("\",\"").skip(1).map(|value| value.trim_matches('"').trim().replace(',', ".").parse().ok()).collect();
+    if values.len() != columns.len() || columns.is_empty() {
+        return None;
+    }
+    let mut reading = HostReading::default();
+    let (mut nominal, mut cores) = (None, Vec::new());
+    for (column, value) in columns.iter().zip(values) {
+        let named = column.split_once(")\\").and_then(|(of, counter)| Some((of.split_once('(')?, counter)));
+        let Some((((set, instance), counter), value)) = named.zip(value) else {
+            continue;
+        };
+        match (set.to_ascii_lowercase().as_str(), counter) {
+            // In milliwatts. A domain the processor has not reads nothing.
+            ("energy meter", _) if value > 0.0 => {
+                let (package, domain) = instance.strip_prefix("RAPL_Package").and_then(|rest| rest.split_once('_')).unwrap_or_default();
+                let name = match domain {
+                    "PKG" => format!("package-{package}"),
+                    "PP0" => "core".into(),
+                    "PP1" => "uncore".into(),
+                    "DRAM" => "dram".into(),
+                    _ => continue,
+                };
+                reading.rapl.push((name, value / 1000.0));
+            }
+            ("thermal zone information", _) if value > 0.0 => reading.zones.push((instance.to_string(), value / 10.0 - 273.15)),
+            ("processor information", "Processor Frequency") => nominal = Some(value),
+            // A core's place, as `socket,core`; the sums of a socket's and of them all are
+            // left out.
+            ("processor information", _) => {
+                let place = instance.split_once(',').and_then(|(socket, core)| Some((socket.parse::<u32>().ok()?, core.parse::<u32>().ok()?)));
+                cores.extend(place.map(|place| (place, value)));
+            }
+            _ => {}
+        }
+    }
+    cores.sort_by_key(|(place, _)| *place);
+    reading.clocks = cores.into_iter().filter_map(|(_, percent)| Some(nominal? * percent / 100.0)).collect();
+    Some(reading)
+}
+
+/// Whether this Linux runs under WSL, where Windows' programs can be run.
+fn is_wsl() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || ["WSLInterop", "WSLInterop-late"].iter().any(|name| Path::new("/proc/sys/fs/binfmt_misc").join(name).exists())
+}
+
+/// The host's counters under WSL: one typeperf kept running while a reading of its is shown,
+/// which writes a line every `HOST_EVERY` seconds, read here without waiting for one.
+#[derive(Default)]
+struct Host {
+    wsl: Option<bool>,
+    child: Option<Child>,
+    /// Whether it was started since it was last wanted, so that one that ends is not started
+    /// over and over.
+    tried: bool,
+    /// What was read of a line not yet whole, and the columns the first line named.
+    pending: Vec<u8>,
+    columns: Vec<String>,
+    /// Each zone's first reading, and the zones that have read anything else since: a board
+    /// without a zone of its own gives one that never moves, which is no temperature.
+    first: HashMap<String, f64>,
+    moved: HashSet<String>,
+    reading: HostReading,
+}
+
+impl Host {
+    /// Starts the counters when `wanted` and stops them when not.
+    fn keep(&mut self, wanted: bool) {
+        if !wanted {
+            if let Some(mut child) = self.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            *self = Self { wsl: self.wsl, ..Default::default() };
+            return;
+        }
+        if self.tried || !*self.wsl.get_or_insert_with(is_wsl) {
+            return;
+        }
+        self.tried = true;
+        let start = |program: &str| {
+            Command::new(program)
+                .args(HOST_COUNTERS)
+                .args(["-si", HOST_EVERY])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let Ok(child) = start("typeperf.exe").or_else(|_| start(HOST_TYPEPERF)) else {
+            return;
+        };
+        if let Some(out) = &child.stdout {
+            // SAFETY: the descriptor is the child's pipe, open as long as `child` is kept.
+            unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(out), libc::F_SETFL, libc::O_NONBLOCK) };
+        }
+        self.child = Some(child);
+    }
+
+    /// Takes in what the counters wrote since the last time.
+    fn poll(&mut self) {
+        let Some(out) = self.child.as_mut().and_then(|child| child.stdout.as_mut()) else {
+            return;
+        };
+        let mut bytes = [0; 4096];
+        let mut read = Vec::new();
+        let ended = loop {
+            match std::io::Read::read(out, &mut bytes) {
+                Ok(0) => break true,
+                Ok(count) => read.extend_from_slice(&bytes[..count]),
+                Err(err) => break err.kind() != std::io::ErrorKind::WouldBlock,
+            }
+        };
+        self.take(&read);
+        if ended {
+            // It ended: Windows has none of the counters, or was told to stop it.
+            if let Some(mut child) = self.child.take() {
+                let _ = child.wait();
+            }
+            self.reading = HostReading::default();
+        }
+    }
+
+    /// Reads the whole lines among `bytes` and what was pending before them.
+    fn take(&mut self, bytes: &[u8]) {
+        self.pending.extend_from_slice(bytes);
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim();
+            if let Some(columns) = parse_host_columns(line) {
+                self.columns = columns;
+            } else if let Some(mut reading) = parse_host_row(&self.columns, line) {
+                for (zone, celsius) in &reading.zones {
+                    if *self.first.entry(zone.clone()).or_insert(*celsius) != *celsius {
+                        self.moved.insert(zone.clone());
+                    }
+                }
+                reading.zones.retain(|(zone, _)| self.moved.contains(zone));
+                self.reading = reading;
+            }
+        }
+    }
 }
 
 /// The `count` busiest, the processes of one name, as a program's many are, taken together.
@@ -1213,13 +1593,29 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     let count = |module: Module| asked.processes[module as usize].min(MAX_PROCESSES);
     sample.fresh = due;
     sample.sensor.clone_from(&asked.sensor);
+    let mut rapl = Vec::new();
     if reads(Module::Sensors) || reads(Module::Cpu) {
-        let (temperatures, fans, voltages, critical) = read_sensors(Path::new(HWMON));
+        before.host.poll();
+        let host = before.host.reading.clone();
+        let (mut temperatures, fans, voltages, critical, chips) = read_sensors(Path::new(HWMON));
+        if temperatures.is_empty() {
+            temperatures = read_thermal_zones(Path::new("/sys/class/thermal"));
+        }
+        for (_, celsius) in &host.zones {
+            let name = numbered(&temperatures, "ACPI");
+            temperatures.push((name, *celsius));
+        }
+        // What nekoland-sensors publishes, or under WSL what the host's counters say.
+        rapl = parse_rapl(&read(Path::new(SENSORS).join("power")));
+        if rapl.is_empty() {
+            rapl = host.rapl;
+        }
         if reads(Module::Cpu) {
-            sample.cpu = read_cpu(before, &temperatures);
+            let clocks = read_clocks(Path::new("/sys/devices/system/cpu/cpufreq"));
+            sample.cpu = read_cpu(before, &temperatures, &rapl, if clocks.is_empty() { host.clocks } else { clocks });
         }
         if reads(Module::Sensors) {
-            (sample.temperatures, sample.fans, sample.voltages, sample.critical) = (temperatures, fans, voltages, critical);
+            (sample.temperatures, sample.fans, sample.voltages, sample.critical, sample.chips) = (temperatures, fans, voltages, critical, chips);
         }
     }
     if reads(Module::Gpu) {
@@ -1237,9 +1633,15 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     if reads(Module::Sensors) {
         // The GPU's own reading where it is shown, else one for its power alone.
         let discrete = if wants(Module::Gpu) { None } else { read_discrete() };
+        // NVIDIA's own driver registers no hwmon chip: its temperature comes with its reading.
+        let gpu_temperature = sample.gpu.iter().chain(&sample.other_gpus).chain(&discrete).find_map(|gpu| gpu.temperature);
+        if let Some(celsius) = gpu_temperature.filter(|_| !sample.temperatures.iter().any(|(name, _)| name.starts_with("GPU"))) {
+            sample.temperatures.push(("GPU".into(), celsius));
+        }
         let gpu = sample.gpu.iter().chain(&sample.other_gpus).find(|gpu| gpu.power.is_some()).or(discrete.as_ref());
         let cpu_limit = read_number(Path::new(RAPL).join("constraint_0_power_limit_uw")).map(|micro| micro / 1e6);
-        sample.power = power_of(&parse_rapl(&read(Path::new(SENSORS).join("power"))), battery_power(), cpu_limit, gpu);
+        sample.power = power_of(&rapl, battery_power(), cpu_limit, gpu);
+        sample.battery = read_battery(Path::new("/sys/class/power_supply"));
     }
     if reads(Module::Ram) {
         sample.ram = read_ram();
@@ -1298,6 +1700,8 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
             Module::Network => (sample.network, sample.public_ip) = (None, None),
             Module::Sensors => {
                 sample.temperatures.clear();
+                sample.chips.clear();
+                sample.battery = None;
                 sample.fans.clear();
                 sample.voltages.clear();
                 sample.critical.clear();
@@ -1318,6 +1722,7 @@ fn spawn_reader() -> Option<Receiver<Sample>> {
         loop {
             let asked = ASKED.lock().map(|asked| asked.clone()).unwrap_or_default();
             next.retain(|module, _| asked.wanted & module.bit() != 0);
+            before.host.keep(asked.wanted & (Module::Cpu.bit() | Module::Sensors.bit()) != 0);
             let now = Instant::now();
             let due = Module::ALL
                 .into_iter()
@@ -1865,7 +2270,8 @@ struct Content {
     blocks: Vec<Block>,
     /// Each disk's well, under the blocks.
     cards: Vec<Card>,
-    cores: Option<Vec<f64>>,
+    /// Each core's use, and what is said of them all: how many, and the clocks they run between.
+    cores: Option<(Vec<f64>, String)>,
     processes: Option<(&'static str, Vec<ProcessRow>)>,
     /// The fans, where one can be set, by their place among the sample's: each one's name,
     /// its speed, whether it is set by hand (none where it cannot be set), and how fast it is
@@ -1919,11 +2325,17 @@ struct Card {
     state: (String, String),
     level: f64,
     rails: Vec<Rail>,
+    /// What else is known of the disk, a row of cells under its rails.
+    facts: Vec<(String, String)>,
 }
 
 impl Card {
-    /// As tall as its rails, with as much room under the last one's track as over its name.
+    /// As tall as its rails, with as much room under the last one's track as over its name;
+    /// or as its rails and its row of cells, which ends as a block's does.
     fn height(&self) -> i32 {
+        if !self.facts.is_empty() {
+            return TITLE_ROW + RAIL_ROW * self.rails.len() as i32 + FACT_ROW + 6;
+        }
         if self.rails.is_empty() {
             return TITLE_ROW + 10;
         }
@@ -1935,13 +2347,14 @@ impl Card {
 
 /// A well of rails and of the readings without a most, in cells.
 struct Block {
-    title: Option<(&'static str, &'static str)>,
+    title: Option<(String, String)>,
     rails: Vec<Rail>,
     facts: Vec<(String, String)>,
 }
 
 impl Block {
-    fn facts<N: Into<String>>(title: Option<(&'static str, &'static str)>, facts: Vec<(N, String)>) -> Self {
+    fn facts<N: Into<String>>(title: Option<(&str, &str)>, facts: Vec<(N, String)>) -> Self {
+        let title = title.map(|(left, right)| (left.to_string(), right.to_string()));
         Self { title, rails: Vec::new(), facts: facts.into_iter().map(|(name, value)| (name.into(), value)).collect() }
     }
 
@@ -2180,18 +2593,20 @@ impl Stats {
 
     /// The module's name in the bar: the sensors' that of the reading they show.
     fn bar_label(&self, module: Module) -> &'static str {
-        match self.sample.as_ref().filter(|_| module == Module::Sensors).and_then(|sample| sample.reading(&sample.sensor)) {
+        match self.sample.as_ref().filter(|_| module == Module::Sensors).and_then(Sample::bar_reading) {
             Some((_, reading)) => reading.label(),
             None => module.label(),
         }
     }
 
-    /// The sensors' readings `stats_sensors_shown` names that there are.
+    /// The sensors' readings `stats_sensors_shown` names that there are, or, where there is
+    /// none of them, the one the bar falls back on.
     fn sensor_readings(&self, config: &Config) -> Vec<Reading> {
         let Some(sample) = &self.sample else {
             return Vec::new();
         };
-        config.stats_sensors_shown.iter().filter_map(|name| Some(sample.reading(name)?.1)).collect()
+        let named: Vec<Reading> = config.stats_sensors_shown.iter().filter_map(|name| Some(sample.reading(name)?.1)).collect();
+        if named.is_empty() { sample.bar_reading().map(|(_, reading)| reading).into_iter().collect() } else { named }
     }
 
     /// The two speeds, the network's under its threshold as none, and in the order asked.
@@ -2564,13 +2979,15 @@ impl Stats {
         let sample = match self.sample.as_ref().filter(|sample| !sample.temperatures.is_empty() || !sample.fans.is_empty()) {
             Some(sample) => sample,
             None => {
-                let (temperatures, fans, voltages, _) = read_sensors(Path::new(HWMON));
-                read = Sample { temperatures, fans, voltages, ..self.sample.clone().unwrap_or_default() };
+                let (temperatures, fans, voltages, _, chips) = read_sensors(Path::new(HWMON));
+                read = Sample { temperatures, fans, voltages, chips, ..self.sample.clone().unwrap_or_default() };
                 &read
             }
         };
+        let others: Vec<String> =
+            sample.chips.iter().flat_map(|(chip, others)| others.iter().map(move |(label, _)| format!("{chip} {label}"))).collect();
         let gpus = sample.gpu.iter().chain(&sample.other_gpus).map(|gpu| ("gpu", gpu.name.as_str()));
-        let temperatures = sample.temperatures.iter().map(|(name, _)| ("temperature", name.as_str()));
+        let temperatures = sample.temperatures.iter().map(|(name, _)| name.as_str()).chain(others.iter().map(String::as_str)).map(|name| ("temperature", name));
         let fans = sample.fans.iter().map(|fan| ("fan", fan.name.as_str()));
         let voltages = sample.voltages.iter().map(|(name, _)| ("voltage", name.as_str()));
         let power = sample.power.iter().map(|_| ("power", "power"));
@@ -2606,8 +3023,9 @@ impl Stats {
             let (shown, levels) = eased(&|power| Some(power.parts.iter().find(|part| &part.0 == name)?.1 / limit));
             Some(Rail::new(name, watts(*value, limit)).filled(shown, levels))
         }));
-        let facts = power.parts.iter().filter(|(.., limit)| limit.is_none()).map(|(name, value, _)| (name.clone(), watts_text(*value))).collect();
-        Block { title: Some(("功耗", "")), rails, facts }
+        let facts: Vec<(String, String)> =
+            power.parts.iter().filter(|(.., limit)| limit.is_none()).map(|(name, value, _)| (name.clone(), watts_text(*value))).collect();
+        Block { rails, ..Block::facts(Some(("功耗", "")), facts) }
     }
 
     /// What the module's panel says.
@@ -2677,6 +3095,12 @@ impl Stats {
                     facts.extend([("程序", processes.to_string()), ("執行緒", threads.to_string())]);
                 }
                 facts.push(("運作時間", uptime_text(cpu.uptime)));
+                let slowest = cpu.clocks.iter().copied().fold(f64::INFINITY, f64::min) / 1000.0;
+                let fastest = cpu.clocks.iter().copied().fold(0.0, f64::max) / 1000.0;
+                let cores_said = match cpu.clocks.len() {
+                    0 => cpu.cores.len().to_string(),
+                    _ => format!("{} · {slowest:.1}–{fastest:.1} GHz", cpu.cores.len()),
+                };
                 Content {
                     value: percent(self.fraction(module, progress)),
                     value_level: level(),
@@ -2687,7 +3111,7 @@ impl Stats {
                     rails,
                     blocks: vec![Block::facts(None, facts)],
                     cards: Vec::new(),
-                    cores: config.stats_cpu_cores.then(|| self.cores(progress)),
+                    cores: config.stats_cpu_cores.then(|| (self.cores(progress), cores_said)),
                     processes: processes("CPU", &sample.top_cpu, |amount| format!("{amount:.1}%"), 100.0),
                     fans: Vec::new(),
                 }
@@ -2761,9 +3185,16 @@ impl Stats {
                     let (shown, levels) = eased(&|sample| sample.ram.as_ref().map(|ram| ram.swap.0 / ram.swap.1.max(1.0)));
                     rails.push(Rail::new("置換空間", of(size_text(ram.swap.0), format!(" / {}", size_text(ram.swap.1)))).filled(shown, levels));
                 }
+                let sized = |name: &'static str, bytes: f64| (bytes > 0.0).then(|| (name, size_text(bytes)));
                 let facts = [
+                    sized("應用程式", ram.apps),
+                    sized("核心", ram.kernel),
+                    sized("共享", ram.shared),
+                    sized("未使用", ram.free),
+                    sized("待寫入", ram.dirty),
+                    sized("已壓縮", ram.compressed),
                     ram.pressure.map(|pressure| ("記憶體壓力", percent(pressure))),
-                    (ram.committed > 0.0).then(|| ("已認可", size_text(ram.committed))),
+                    sized("已認可", ram.committed),
                 ];
                 Content {
                     value: percent(self.fraction(module, progress)),
@@ -2812,7 +3243,14 @@ impl Stats {
                         let worst = rails.iter().map(|rail| rail.level.1).fold(level, f64::max);
                         let attention = u8::from(worst >= WARN) + u8::from(worst >= ALERT);
                         let icon = if drive.external { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" };
-                        (attention, Card { icon, name: drive.model.clone(), state, level, rails })
+                        let smart = drive.smart.as_ref().filter(|_| config.stats_disk_smart);
+                        let facts = [
+                            drive.temperature.map(|celsius| ("溫度", temperature(celsius))),
+                            smart.and_then(|smart| smart.hours).map(|hours| ("通電時間", format!("{hours:.0} 小時"))),
+                            smart.and_then(|smart| smart.written).map(|bytes| ("已寫入", size_text(bytes))),
+                        ];
+                        let facts = facts.into_iter().flatten().map(|(name, value)| (name.to_string(), value)).collect();
+                        (attention, Card { icon, name: drive.model.clone(), state, level, rails, facts })
                     })
                     .collect();
                 cards.sort_by_key(|(attention, _)| std::cmp::Reverse(*attention));
@@ -2847,6 +3285,8 @@ impl Stats {
                     Some(("已下載", size_text(net.received_total))),
                     Some(("已上傳", size_text(net.sent_total))),
                     (!net.mac.is_empty()).then(|| ("實體位址", net.mac.clone())),
+                    net.gateway.clone().map(|gateway| ("閘道", gateway)),
+                    net.dns.clone().map(|dns| ("DNS", dns)),
                 ];
                 Content {
                     value,
@@ -2875,7 +3315,7 @@ impl Stats {
                 }
             }
             Module::Sensors => {
-                let (name, shown) = sample.reading(&sample.sensor)?;
+                let (name, shown) = sample.bar_reading()?;
                 let critical = |name: &str| sample.critical(name);
                 // The two hottest that have a point they must not pass are measured to it.
                 let mut measured: Vec<&(String, f64)> = sample.temperatures.iter().filter(|(name, _)| critical(name).is_some()).collect();
@@ -2901,7 +3341,22 @@ impl Stats {
                 let speed = |fan: &Fan| format!("{:.0} RPM", fan.rpm);
                 // With a fan that can be set, they are all kept together in the fans' list.
                 let mut fans = Vec::new();
-                let mut blocks: Vec<Block> = [Block::facts(None, others)].into_iter().chain(power).collect();
+                // Each chip's other temperatures in a well of the chip's.
+                let chips = sample.chips.iter().map(|(chip, others)| {
+                    Block::facts(Some((chip.as_str(), "溫度")), others.iter().map(|(label, celsius)| (label.clone(), temperature(*celsius))).collect())
+                });
+                let battery = sample.battery.as_ref().map(|battery| {
+                    let (level, _) = eased(&|sample| Some(sample.battery.as_ref()?.level));
+                    let facts = [
+                        battery.health.map(|health| ("健康度", percent(health))),
+                        battery.cycles.map(|cycles| ("循環次數", cycles.to_string())),
+                        battery.volts.map(|volts| ("電壓", format!("{volts:.2} V"))),
+                    ];
+                    // Full is no warning: the rail is not coloured by how full it is.
+                    let rail = Rail::new("電量", of(percent(battery.level), String::new())).filled(level, (0.0, 0.0));
+                    Block { rails: vec![rail], ..Block::facts(Some(("電池", battery.status)), facts.into_iter().flatten().collect()) }
+                });
+                let mut blocks: Vec<Block> = [Block::facts(None, others)].into_iter().chain(chips).chain(power).chain(battery).collect();
                 blocks.push(Block::facts(Some(("電壓", "")), voltages));
                 if settable {
                     for (index, fan) in sample.fans.iter().enumerate() {
@@ -3052,6 +3507,16 @@ impl Panel {
             show_text(&cr, left, &small, text_left(well), center, colors.ink_3);
             show_right(&cr, right, &small, (text_right(well), center), colors.ink_3);
         };
+        // The readings without a most, a name over its value, `columns` to a row from `left`.
+        let cells = |facts: &[(String, String)], columns: usize, left: f64, top: f64| {
+            let cell = cell_width / columns as f64;
+            for (index, (name, value)) in facts.iter().enumerate() {
+                let at = left + cell * (index % columns) as f64;
+                let top = top + f64::from(FACT_ROW) * (index / columns) as f64;
+                show_line(&cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
+                show_line(&cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
+            }
+        };
 
         draw_well(&cr, &colors, hero, 8.0);
         title(hero, module.title(), &content.meta);
@@ -3087,7 +3552,7 @@ impl Panel {
         for (block, well) in &blocks {
             paint_well(&cr, scrolled, well.loc.y, || {
                 draw_well(&cr, &colors, *well, 8.0);
-                if let Some((left, right)) = block.title {
+                if let Some((left, right)) = &block.title {
                     title(*well, left, right);
                 }
                 let mut block_y = f64::from(well.loc.y + if block.title.is_some() { TITLE_ROW } else { 6 });
@@ -3095,14 +3560,7 @@ impl Panel {
                     draw_rail(&cr, &colors, rail, (text_left(*well), block_y, cell_width), slide);
                     block_y += f64::from(rail.height());
                 }
-                let columns = block.columns(cell_width, &label);
-                let cell = cell_width / columns as f64;
-                for (index, (name, value)) in block.facts.iter().enumerate() {
-                    let at = text_left(*well) + cell * (index % columns) as f64;
-                    let top = block_y + f64::from(FACT_ROW) * (index / columns) as f64;
-                    show_line(&cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
-                    show_line(&cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
-                }
+                cells(&block.facts, block.columns(cell_width, &label), text_left(*well), block_y);
             });
         }
         for (card, well) in &cards {
@@ -3130,12 +3588,13 @@ impl Panel {
                     draw_rail(&cr, &colors, rail, (text_left(*well), rail_y, cell_width), slide);
                     rail_y += f64::from(rail.height());
                 }
+                cells(&card.facts, 3, text_left(*well), rail_y);
             });
         }
-        if let (Some(well), Some(values)) = (cores, &content.cores) {
+        if let (Some(well), Some((values, said))) = (cores, &content.cores) {
             paint_well(&cr, scrolled, well.loc.y, || {
                 draw_well(&cr, &colors, well, 8.0);
-                title(well, "核心", &values.len().to_string());
+                title(well, "核心", said);
                 let area = rect(well.loc.x + PADDING, well.loc.y + TITLE_ROW, inner - PADDING * 2, CORES_HEIGHT);
                 draw_columns(&cr, to_f64(area), values, 2.0, colors.ink, true);
             });
@@ -3306,7 +3765,7 @@ impl Panel {
                     sample.network.as_ref().map(|net| format!("↓ {} ↑ {}", rate(net.received), rate(net.sent))).unwrap_or_default()
                 }
                 (Module::Sensors, Some(sample)) => {
-                    sample.reading(&sample.sensor).map(|(_, reading)| reading.text(reading.value, fahrenheit, true)).unwrap_or_default()
+                    sample.bar_reading().map(|(_, reading)| reading.text(reading.value, fahrenheit, true)).unwrap_or_default()
                 }
                 _ => percent(stats.fraction(module, progress)),
             };
@@ -3740,8 +4199,176 @@ mod tests {
             "nvme_smart_health_information_log":{"percentage_used":5,"data_units_written":1000}}"#;
         let smart = parse_smart(nvme).unwrap();
         assert_eq!((smart.model.as_str(), smart.passed, smart.used, smart.written), ("CT1000T500SSD8", true, Some(0.05), Some(512_000_000.0)));
+        assert_eq!((smart.temperature, smart.hours), (None, None));
+        let sata = parse_smart(r#"{"smart_status":{"passed":true},"temperature":{"current":34},"power_on_time":{"hours":1204}}"#).unwrap();
+        assert_eq!((sata.temperature, sata.hours, sata.used), (Some(34.0), Some(1204.0), None));
         // A USB bridge smartctl could not ask has no status.
         assert_eq!(parse_smart(r#"{"smartctl":{"exit_status":1}}"#), None);
+    }
+
+    /// A folder of files as sysfs has them, each `(path, contents)`, under a name of the test's.
+    fn sysfs(test: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nekoland-{test}-{}", std::process::id()));
+        for (file, value) in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{value}\n")).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn cores_clocks_are_read_in_the_cores_order() {
+        let cpufreq = sysfs("cpufreq", &[
+            ("policy0/scaling_cur_freq", "4700000"),
+            ("policy10/scaling_cur_freq", "3600000"),
+            ("policy2/scaling_cur_freq", "800000"),
+            ("boost", "1"),
+        ]);
+        let clocks = read_clocks(&cpufreq);
+        std::fs::remove_dir_all(&cpufreq).unwrap();
+        assert_eq!(clocks, vec![4700.0, 800.0, 3600.0]);
+        assert!(read_clocks(Path::new("/nonexistent")).is_empty());
+    }
+
+    #[test]
+    fn memory_is_read_with_what_it_is_made_of() {
+        let meminfo = "MemTotal:       16000000 kB\nMemFree:         2000000 kB\nMemAvailable:    9000000 kB\nBuffers:          100000 kB\n\
+            Cached:          5000000 kB\nSwapTotal:       4000000 kB\nSwapFree:        3000000 kB\nDirty:              1000 kB\nWriteback:            24 kB\n\
+            AnonPages:       6000000 kB\nShmem:            400000 kB\nSlab:             700000 kB\nSReclaimable:     300000 kB\n\
+            KernelStack:       20000 kB\nPageTables:        80000 kB\nCommitted_AS:   12000000 kB\n";
+        let ram = parse_ram(meminfo, "some avg10=1.50 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00\n").unwrap();
+        let kb = 1024.0;
+        assert_eq!((ram.total, ram.used, ram.cached), (16_000_000.0 * kb, 7_000_000.0 * kb, 5_400_000.0 * kb));
+        assert_eq!((ram.apps, ram.kernel, ram.shared, ram.free), (6_000_000.0 * kb, 800_000.0 * kb, 400_000.0 * kb, 2_000_000.0 * kb));
+        assert_eq!((ram.dirty, ram.compressed, ram.swap), (1024.0 * kb, 0.0, (1_000_000.0 * kb, 4_000_000.0 * kb)));
+        assert_eq!(ram.pressure, Some(0.015));
+        assert_eq!(parse_ram("", ""), None);
+    }
+
+    #[test]
+    fn a_disk_tells_its_temperature_and_wsl_its_hosts_drives() {
+        let nvme = sysfs("nvme", &[("hwmon1/temp1_input", "38850"), ("model", "CT1000T500SSD8")]);
+        let sata = sysfs("sata", &[("hwmon/hwmon4/temp1_input", "31000")]);
+        let silent = sysfs("silent", &[("model", "Virtual Disk")]);
+        let read: Vec<Option<f64>> = [&nvme, &sata, &silent].map(|device| drive_temperature(device)).into();
+        for device in [nvme, sata, silent] {
+            std::fs::remove_dir_all(device).unwrap();
+        }
+        assert_eq!(read, vec![Some(38.85), Some(31.0), None]);
+        let mounts = "/dev/sdc / ext4 rw 0 0\ndrivers /usr/lib/wsl/drivers 9p ro,aname=drivers 0 0\n\
+            C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\ 0 0\nD:\\134 /mnt/d 9p rw,aname=drvfs 0 0\n";
+        assert_eq!(parse_host_mounts(mounts), vec!["/mnt/c", "/mnt/d"]);
+    }
+
+    #[test]
+    fn the_route_names_its_gateway_and_resolv_conf_its_server() {
+        let route = "Iface\tDestination\tGateway\nwg0\t0000080A\t00000000\nenp5s0\t00000000\t0101A8C0\nenp5s0\t0001A8C0\t00000000\n";
+        assert_eq!(default_gateway(route, "enp5s0").as_deref(), Some("192.168.1.1"));
+        assert_eq!(default_gateway(route, "wg0"), None);
+        assert_eq!(first_nameserver("# made by hand\nsearch lan\nnameserver 10.255.255.254\nnameserver 1.1.1.1\n").as_deref(), Some("10.255.255.254"));
+        assert_eq!(first_nameserver("search lan\n"), None);
+    }
+
+    #[test]
+    fn a_chips_other_temperatures_are_read_by_their_names() {
+        let hwmon = sysfs("coretemp", &[
+            ("hwmon2/name", "coretemp"),
+            ("hwmon2/temp1_input", "61000"),
+            ("hwmon2/temp1_label", "Package id 0"),
+            ("hwmon2/temp1_crit", "100000"),
+            ("hwmon2/temp2_input", "58000"),
+            ("hwmon2/temp2_label", "Core 0"),
+            ("hwmon2/temp3_input", "57000"),
+            // Nothing wired to it: no name, or a reading no part could be at.
+            ("hwmon2/temp4_input", "127500"),
+            ("hwmon2/temp4_label", "AUXTIN"),
+        ]);
+        let (temperatures, _, _, critical, chips) = read_sensors(&hwmon);
+        std::fs::remove_dir_all(&hwmon).unwrap();
+        assert_eq!(temperatures, vec![("CPU".to_string(), 61.0)]);
+        assert_eq!(chips, vec![("CPU".to_string(), vec![("Core 0".to_string(), 58.0)])]);
+        let sample = Sample { temperatures, critical, chips, sensor: "CPU Core 0".into(), ..Default::default() };
+        assert_eq!(sample.reading("CPU Core 0").map(|(name, reading)| (name, reading.value, reading.limit)), Some(("CPU Core 0".into(), 58.0, Some(100.0))));
+        assert!(sample.reading("CPU Core 1").is_none());
+        assert_eq!(sample.bar_reading().map(|(name, _)| name).as_deref(), Some("CPU Core 0"));
+        // A machine without the reading asked for shows the hottest it has, or its power.
+        let other = Sample { sensor: "CPU Core 0".into(), temperatures: vec![("GPU".into(), 52.0)], ..Default::default() };
+        assert_eq!(other.bar_reading().map(|(name, _)| name).as_deref(), Some("GPU"));
+        let cold = Sample { power: Some(Power { total: 90.0, ..Default::default() }), ..Default::default() };
+        assert_eq!(cold.bar_reading().map(|(_, reading)| reading.unit), Some(Unit::Watts));
+        assert!(Sample::default().bar_reading().is_none());
+    }
+
+    #[test]
+    fn thermal_zones_are_read_where_hwmon_has_no_chip() {
+        let thermal = sysfs("thermal", &[
+            ("thermal_zone0/type", "cpu-thermal"),
+            ("thermal_zone0/temp", "47250"),
+            ("thermal_zone1/type", "cpu-thermal"),
+            ("thermal_zone1/temp", "45000"),
+            ("thermal_zone2/type", "acpitz"),
+            ("thermal_zone2/temp", "0"),
+            ("cooling_device0/type", "Processor"),
+        ]);
+        let zones = read_thermal_zones(&thermal);
+        std::fs::remove_dir_all(&thermal).unwrap();
+        assert_eq!(zones, vec![("CPU".to_string(), 47.25), ("CPU 2".to_string(), 45.0)]);
+    }
+
+    #[test]
+    fn a_battery_is_read_by_its_energy_or_its_charge() {
+        let supplies = sysfs("battery", &[
+            ("AC/type", "Mains"),
+            ("BAT0/type", "Battery"),
+            ("BAT0/status", "Discharging"),
+            ("BAT0/capacity", "72"),
+            ("BAT0/charge_full", "4550000"),
+            ("BAT0/charge_full_design", "5000000"),
+            ("BAT0/cycle_count", "214"),
+            ("BAT0/voltage_now", "11520000"),
+        ]);
+        let battery = read_battery(&supplies);
+        std::fs::remove_dir_all(&supplies).unwrap();
+        let battery = battery.unwrap();
+        assert_eq!((battery.level, battery.status, battery.cycles, battery.volts), (0.72, "放電中", Some(214), Some(11.52)));
+        assert_eq!(battery.health, Some(0.91));
+        assert_eq!(read_battery(Path::new("/nonexistent")), None);
+    }
+
+    #[test]
+    fn the_hosts_counters_are_read_as_typeperf_writes_them() {
+        let header = r#""(PDH-CSV 4.0)","\\DESKTOP-S8J3VVO\Energy Meter(RAPL_Package0_DRAM)\Power","\\DESKTOP-S8J3VVO\Energy Meter(RAPL_Package0_PKG)\Power","\\DESKTOP-S8J3VVO\Energy Meter(RAPL_Package0_PP0)\Power","\\DESKTOP-S8J3VVO\Energy Meter(RAPL_Package0_PP1)\Power","\\DESKTOP-S8J3VVO\Energy Meter(_Total)\Power","\\DESKTOP-S8J3VVO\Thermal Zone Information(\_TZ.TZ00)\High Precision Temperature","\\DESKTOP-S8J3VVO\Processor Information(_Total)\Processor Frequency","\\DESKTOP-S8J3VVO\Processor Information(0,0)\% Processor Performance","\\DESKTOP-S8J3VVO\Processor Information(0,10)\% Processor Performance","\\DESKTOP-S8J3VVO\Processor Information(0,2)\% Processor Performance","\\DESKTOP-S8J3VVO\Processor Information(0,_Total)\% Processor Performance","\\DESKTOP-S8J3VVO\Processor Information(_Total)\% Processor Performance""#;
+        let row = |zone: &str| {
+            format!(r#""12/08/2026 01:27:39.879","0.000000","142711.963524","126077.814987","95.764926","0.000000","{zone}","3600.000000","129.283691","99.912326","125.000000","123.012655","123.015271""#)
+        };
+        let columns = parse_host_columns(header).unwrap();
+        assert_eq!(columns.len(), 12);
+        assert_eq!(columns[1], r"Energy Meter(RAPL_Package0_PKG)\Power");
+        assert!(parse_host_columns(&row("3010.000000")).is_none());
+        let reading = parse_host_row(&columns, &row("3010.000000")).unwrap();
+        // The domain the processor has not, which reads nothing, is left out.
+        let rapl: Vec<(&str, i64)> = reading.rapl.iter().map(|(name, watts)| (name.as_str(), (watts * 1000.0).round() as i64)).collect();
+        assert_eq!(rapl, vec![("package-0", 142_712), ("core", 126_078), ("uncore", 96)]);
+        assert_eq!(reading.zones.len(), 1);
+        assert!((reading.zones[0].1 - 27.85).abs() < 1e-9);
+        // The cores in their own order, not the one their names sort in.
+        let clocks: Vec<i64> = reading.clocks.iter().map(|mhz| mhz.round() as i64).collect();
+        assert_eq!(clocks, vec![4654, 4500, 3597]);
+        assert!(parse_host_row(&columns, "Exiting, please wait...").is_none());
+
+        // Taken in as it arrives, a line in pieces; a zone that never moves is the board's
+        // stand-in for one, and is no temperature until it reads something else.
+        let mut host = Host::default();
+        let text = format!("\r\n{header}\r\n{}\r\n{}\r\n", row("3010.000000"), row("3010.000000"));
+        let (first, rest) = text.as_bytes().split_at(text.len() - 40);
+        host.take(first);
+        host.take(rest);
+        assert_eq!(host.reading.rapl.len(), 3);
+        assert!(host.reading.zones.is_empty());
+        host.take(format!("{}\r\n", row("3020.000000")).as_bytes());
+        assert_eq!(host.reading.zones.len(), 1);
+        assert!((host.reading.zones[0].1 - 28.85).abs() < 1e-9);
     }
 
     #[test]
