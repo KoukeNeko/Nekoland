@@ -632,13 +632,30 @@ fn text_layout(cr: &Context, text: &str, font: &pango::FontDescription) -> pango
 }
 
 pub(crate) fn text_size(text: &str, font: &pango::FontDescription) -> (i32, i32) {
+    // The bar asks for the same words' sizes each time the display is looked at, ten times a
+    // second at rest, and setting them took a fifth of that look: each is measured once.
+    thread_local! {
+        static MEASURED: std::cell::RefCell<HashMap<pango::FontDescription, HashMap<String, (i32, i32)>>> = Default::default();
+    }
+    const KEPT: usize = 2048;
+    if let Some(size) = MEASURED.with_borrow(|measured| measured.get(font)?.get(text).copied()) {
+        return size;
+    }
     let Ok(surface) = ImageSurface::create(Format::ARgb32, 1, 1) else {
         return (0, 0);
     };
     let Ok(cr) = Context::new(&surface) else {
         return (0, 0);
     };
-    text_layout(&cr, text, font).pixel_size()
+    let size = text_layout(&cr, text, font).pixel_size();
+    MEASURED.with_borrow_mut(|measured| {
+        // Words that keep changing, as a clock's, are not kept for ever.
+        if measured.values().map(HashMap::len).sum::<usize>() >= KEPT {
+            measured.clear();
+        }
+        measured.entry(font.clone()).or_default().insert(text.to_string(), size);
+    });
+    size
 }
 
 pub(crate) fn show_text(cr: &Context, text: &str, font: &pango::FontDescription, x: f64, center_y: f64, color: Rgb) {

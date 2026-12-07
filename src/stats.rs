@@ -1711,6 +1711,21 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     }
 }
 
+/// How long until a module read every `seconds` is read next, `since` the reading began: on
+/// the seconds every module shares, so that their readings come together and the bar is drawn
+/// once for them all. Each on a second of its own, as when one was turned on later than the
+/// rest, had the bar drawn up to six times a second with nothing else on the screen moving.
+/// A wait of under half its time is left out, for no rate to be counted over a moment.
+fn until_shared_tick(since: Duration, seconds: u64) -> Duration {
+    let every = Duration::from_secs(seconds.max(1));
+    let left = every - Duration::from_nanos((since.as_nanos() % every.as_nanos()) as u64);
+    if left < every / 2 {
+        left + every
+    } else {
+        left
+    }
+}
+
 /// Reads each module `ASKED` wants every its seconds, until nobody takes the readings.
 fn spawn_reader() -> Option<Receiver<Sample>> {
     let (send, found) = mpsc::channel();
@@ -1719,6 +1734,7 @@ fn spawn_reader() -> Option<Receiver<Sample>> {
         let mut sample = Sample::default();
         // When each module is read next.
         let mut next: HashMap<Module, Instant> = HashMap::new();
+        let started = Instant::now();
         loop {
             let asked = ASKED.lock().map(|asked| asked.clone()).unwrap_or_default();
             next.retain(|module, _| asked.wanted & module.bit() != 0);
@@ -1732,7 +1748,7 @@ fn spawn_reader() -> Option<Receiver<Sample>> {
                 for module in Module::ALL.into_iter().filter(|module| due & module.bit() != 0) {
                     // What was just asked for has nothing to count from; it is read again soon.
                     let wait = match next.contains_key(&module) {
-                        true => Duration::from_secs(asked.intervals[module as usize].clamp(1, 10).into()),
+                        true => until_shared_tick(now.duration_since(started), asked.intervals[module as usize].clamp(1, 10).into()),
                         false => Duration::from_millis(500),
                     };
                     next.insert(module, now + wait);
@@ -4334,6 +4350,18 @@ mod tests {
         assert_eq!((battery.level, battery.status, battery.cycles, battery.volts), (0.72, "放電中", Some(214), Some(11.52)));
         assert_eq!(battery.health, Some(0.91));
         assert_eq!(read_battery(Path::new("/nonexistent")), None);
+    }
+
+    #[test]
+    fn modules_are_read_on_the_seconds_they_share() {
+        let milliseconds = |since: u64, every: u64| until_shared_tick(Duration::from_millis(since), every).as_millis();
+        // Woken a moment after a second, the next is the one after it: for every module the same.
+        assert_eq!(milliseconds(3_001, 1), 999);
+        assert_eq!(milliseconds(3_090, 1), 910);
+        assert_eq!(milliseconds(4_001, 2), 1_999);
+        // One first read between two seconds joins the rest, not after a wait cut short.
+        assert_eq!(milliseconds(3_400, 1), 600);
+        assert_eq!(milliseconds(3_700, 1), 1_300);
     }
 
     #[test]

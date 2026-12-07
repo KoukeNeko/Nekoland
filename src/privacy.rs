@@ -64,6 +64,11 @@ pub fn watch_devices(events: Sender<Event>) {
 /// its running sources if that matters.
 fn devices_in_use() -> InUse {
     let mut in_use = InUse::default();
+    // Every open file of every process is a long walk to take every two seconds: not taken
+    // where it could find nothing, with no camera there and no sound card recording.
+    if !within("/dev".into(), "video").any(|_| true) && !recording(Path::new("/proc/asound")) {
+        return in_use;
+    }
     let Ok(processes) = std::fs::read_dir("/proc") else {
         return in_use;
     };
@@ -80,6 +85,24 @@ fn devices_in_use() -> InUse {
         }
     }
     in_use
+}
+
+/// What is in `folder` under a name that starts with `start`.
+fn within(folder: std::path::PathBuf, start: &'static str) -> impl Iterator<Item = std::path::PathBuf> {
+    let named = move |path: &std::path::PathBuf| {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(start))
+    };
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(named)
+}
+
+/// Whether a sound card records now, as ALSA tells under `asound`: a device that records
+/// (`pcm0c`) has a substream that is not closed.
+fn recording(asound: &Path) -> bool {
+    within(asound.into(), "card")
+        .flat_map(|card| within(card, "pcm"))
+        .filter(|device| device.to_str().is_some_and(|name| name.ends_with('c')))
+        .flat_map(|device| within(device, "sub"))
+        .any(|substream| std::fs::read_to_string(substream.join("status")).is_ok_and(|status| status.trim() != "closed"))
 }
 
 /// Counts an open file if it is a camera, or an ALSA device that records: its name ends
@@ -167,5 +190,21 @@ mod tests {
         assert_eq!(marked("/dev/snd/pcmC0D0p"), (false, false));
         assert_eq!(marked("/dev/snd/controlC0"), (false, false));
         assert_eq!(marked("socket:[1234]"), (false, false));
+    }
+
+    #[test]
+    fn a_card_records_while_a_capture_substream_is_open() {
+        let asound = std::env::temp_dir().join(format!("nekoland-asound-{}", std::process::id()));
+        let status = |device: &str, text: &str| {
+            let substream = asound.join("card0").join(device).join("sub0");
+            std::fs::create_dir_all(&substream).unwrap();
+            std::fs::write(substream.join("status"), text).unwrap();
+        };
+        status("pcm0p", "state: RUNNING\n");
+        status("pcm0c", "closed\n");
+        assert!(!recording(&asound));
+        status("pcm0c", "state: RUNNING\n");
+        assert!(recording(&asound));
+        std::fs::remove_dir_all(&asound).unwrap();
     }
 }
