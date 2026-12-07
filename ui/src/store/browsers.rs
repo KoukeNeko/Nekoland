@@ -18,6 +18,9 @@ enum Source {
     Ubuntu(&'static str, &'static str),
     /// A vendor repository's file name, its package, and the desktop entry it installs.
     Vendor(&'static str, &'static str, &'static str),
+    /// A package its maker publishes as a file, built for x86-64: the package, the file's
+    /// address, the desktop entry it installs, and its icon's address.
+    Release(&'static str, &'static str, &'static str, &'static str),
 }
 
 struct Browser {
@@ -30,7 +33,7 @@ struct Browser {
     sources: &'static [Source],
 }
 
-const BROWSERS: [Browser; 8] = [
+const BROWSERS: [Browser; 9] = [
     Browser {
         key: "org.mozilla.firefox",
         name: "Firefox",
@@ -101,6 +104,19 @@ const BROWSERS: [Browser; 8] = [
             Source::Ubuntu("epiphany-browser", "org.gnome.Epiphany.desktop"),
         ],
     },
+    Browser {
+        key: "app.searchbrowser.Search",
+        name: "Search",
+        developer: "Office Commun（KoukeNeko 的非官方 Linux 版）",
+        summary: "一個網址列、側邊分頁，內建阻擋廣告",
+        icon_name: "app.searchbrowser.Search",
+        sources: &[Source::Release(
+            "search-browser",
+            "https://github.com/KoukeNeko/Search/releases/download/linux-continuous/search-browser_amd64.deb",
+            "app.searchbrowser.Search.desktop",
+            "https://raw.githubusercontent.com/KoukeNeko/Search/main/Linux/data/app.searchbrowser.Search.svg",
+        )],
+    },
 ];
 
 impl Source {
@@ -108,13 +124,17 @@ impl Source {
         match self {
             Source::Flathub(_) => Kind::Flatpak,
             Source::Snap(_) => Kind::Snap,
-            Source::Ubuntu(..) | Source::Vendor(..) => Kind::Apt,
+            Source::Ubuntu(..) | Source::Vendor(..) | Source::Release(..) => Kind::Apt,
         }
     }
 
     fn id(&self) -> &'static str {
         match self {
-            Source::Flathub(id) | Source::Snap(id) | Source::Ubuntu(id, _) | Source::Vendor(_, id, _) => id,
+            Source::Flathub(id)
+            | Source::Snap(id)
+            | Source::Ubuntu(id, _)
+            | Source::Vendor(_, id, _)
+            | Source::Release(id, ..) => id,
         }
     }
 
@@ -132,6 +152,7 @@ impl Source {
             Source::Snap(_) => Path::new(sources::SNAPD_SOCKET).exists(),
             Source::Ubuntu(..) => true,
             Source::Vendor(..) => self.vendor().is_some(),
+            Source::Release(..) => std::env::consts::ARCH == "x86_64",
         }
     }
 
@@ -167,6 +188,16 @@ impl Source {
                 let vendor = self.vendor()?;
                 sources::vendor_offer(vendor, package, !sources::vendor_added(vendor, repos))
             }
+            Source::Release(package, url, ..) => Offer {
+                kind: Some(Kind::Apt),
+                id: package.to_string(),
+                origin: "GitHub".into(),
+                via: "apt · 發行檔".into(),
+                publisher: developer.to_string(),
+                admin: true,
+                deb: Some(url),
+                ..Default::default()
+            },
         };
         Some(offer)
     }
@@ -175,7 +206,9 @@ impl Source {
     fn entry(&self) -> Option<gio::AppInfo> {
         match self {
             Source::Flathub(id) => desktop_entry(&format!("{id}.desktop")),
-            Source::Ubuntu(_, desktop) | Source::Vendor(_, _, desktop) => desktop_entry(desktop),
+            Source::Ubuntu(_, desktop) | Source::Vendor(_, _, desktop) | Source::Release(_, _, desktop, _) => {
+                desktop_entry(desktop)
+            }
             // A snap's entries are named after the snap and each of its apps.
             Source::Snap(name) => {
                 let prefix = format!("{name}_");
@@ -230,7 +263,8 @@ pub fn available() -> Vec<App> {
         .collect()
 }
 
-/// Flathub's icon for a browser it has, which it serves to anyone without Flatpak.
+/// Flathub's icon for a browser it has, which it serves to anyone without Flatpak, or the
+/// one its maker publishes.
 fn flathub_icon_url(browser: &Browser) -> String {
     browser
         .sources
@@ -240,6 +274,7 @@ fn flathub_icon_url(browser: &Browser) -> String {
                 "https://dl.flathub.org/repo/appstream/{}/icons/128x128/{id}.png",
                 std::env::consts::ARCH
             )),
+            Source::Release(.., icon) => Some(icon.to_string()),
             _ => None,
         })
         .unwrap_or_default()

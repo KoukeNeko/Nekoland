@@ -58,6 +58,10 @@ pub struct Offer {
     pub cask: bool,
     /// The repository that must be added before installing from it.
     pub repo: Option<&'static Vendor>,
+    /// Where the package's file is fetched from, for one no repository has.
+    // shortcut: such a package is not updated with the rest; Market installs the newest
+    // again when asked. Give its maker a repository once one of these needs updates.
+    pub deb: Option<&'static str>,
 }
 
 impl Offer {
@@ -1295,8 +1299,15 @@ pub fn install_plan(offer: &Offer) -> Plan {
             if let Some(vendor) = offer.repo {
                 plan.admin.extend(add_repository(vendor));
             }
+            // Fetched into apt's own folder, which only root writes: in /tmp another user
+            // could have a link waiting under the name.
+            let file = format!("/var/cache/apt/archives/{}.deb", offer.id);
+            if let Some(url) = offer.deb {
+                plan.admin.push(words(&["curl", "-fsSL", "-o", &file, url]));
+            }
+            let package = if offer.deb.is_some() { &file } else { &offer.id };
             plan.admin.push(
-                [&APT_GET[..], &["install", &offer.id]]
+                [&APT_GET[..], &["install", package]]
                     .concat()
                     .iter()
                     .map(|w| w.to_string())
@@ -1922,6 +1933,16 @@ mod tests {
             .admin
             .iter()
             .any(|c| c.join(" ").contains("packagecloud.io/ookla/speedtest-cli/gpgkey")));
+        let released = Offer {
+            kind: Some(Kind::Apt),
+            id: "search-browser".into(),
+            deb: Some("https://example.org/search.deb"),
+            ..Default::default()
+        };
+        let plan = install_plan(&released);
+        let file = "/var/cache/apt/archives/search-browser.deb";
+        assert_eq!(plan.admin[0], ["curl", "-fsSL", "-o", file, "https://example.org/search.deb"]);
+        assert_eq!(plan.admin[1].last().unwrap(), file);
     }
 
     #[test]
