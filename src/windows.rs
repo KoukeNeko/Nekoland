@@ -118,7 +118,7 @@ pub fn size_limits(window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) 
 
 /// Whether a window has one size only, as a program's welcome or about window may: it is
 /// left at that size, as macOS and GNOME leave it, not maximized, tiled or filled.
-fn has_fixed_size(window: &Window) -> bool {
+pub(crate) fn has_fixed_size(window: &Window) -> bool {
     let (min, max) = size_limits(window);
     max.w > 0 && max.h > 0 && min == max
 }
@@ -584,6 +584,13 @@ impl Nekoland {
                 area.loc.y + (area.size.h - size.h).max(0) / 2
             };
             self.space.map_element(window.clone(), (x, y), false);
+            // One larger than the room there is would have its bottom under the Dock: it is
+            // asked to fit, as Windows fits a new window to the work area.
+            let fitted = Size::from((size.w.min(area.size.w), size.h.min(area.size.h)));
+            if let Some(toplevel) = window.toplevel().filter(|_| fitted != size && !has_fixed_size(window)) {
+                toplevel.with_pending_state(|pending| pending.size = Some(fitted));
+                toplevel.send_pending_configure();
+            }
         }
         self.focus_window(window);
         self.motion_open(window);

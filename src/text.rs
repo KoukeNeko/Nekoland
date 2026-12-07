@@ -144,6 +144,17 @@ pub struct Picture {
     pub size: Size<i32, Logical>,
 }
 
+/// What a surface's pixels and size come to, to tell a picture drawn again from the one before.
+pub fn pixels_hash(surface: &mut ImageSurface) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let size = (surface.width(), surface.height());
+    surface.flush();
+    let data = surface.data().ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (size, &*data).hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 pub fn picture(mut surface: ImageSurface) -> Option<Picture> {
     let pixels = Size::from((surface.width(), surface.height()));
     let scale = (surface.device_scale().0.round() as i32).max(1);

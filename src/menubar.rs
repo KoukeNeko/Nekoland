@@ -431,6 +431,7 @@ pub struct MenuBar {
     pub(crate) stats: crate::stats::Stats,
     /// What the bar shows, without its tint, which stays put as this slides with the desktops.
     picture: Option<Picture>,
+    picture_hash: Option<u64>,
     /// The bar's tint over its glass, for the width, darkness and opacity it was made for.
     tint: Option<((i32, bool, u64), Picture)>,
     /// The bar as the other displays show it, by their width.
@@ -484,6 +485,7 @@ impl Default for MenuBar {
             clock_bar: Default::default(),
             stats: Default::default(),
             picture: None,
+            picture_hash: None,
             tint: None,
             other_pictures: Vec::new(),
             display: None,
@@ -796,7 +798,7 @@ impl MenuBar {
         let title_font = font("Medium", 10.0);
         let app_font = font("Bold", 10.0);
 
-        let Ok(surface) = text::canvas(width.max(1), MENU_BAR_HEIGHT) else {
+        let Ok(mut surface) = text::canvas(width.max(1), MENU_BAR_HEIGHT) else {
             return;
         };
         let Ok(cr) = Context::new(&surface) else {
@@ -979,10 +981,15 @@ impl MenuBar {
         let (fixed, mut moving): (Vec<Icon>, Vec<Icon>) =
             icons.into_iter().partition(|icon| self.order_name(&icon.0).is_none());
         moving.sort_by_key(|icon| {
-            let rank = self
-                .order_name(&icon.0)
-                .and_then(|name| order.iter().position(|placed| *placed == name));
-            (rank.is_none(), std::cmp::Reverse(rank))
+            let name = self.order_name(&icon.0);
+            let rank = name.as_ref().and_then(|name| order.iter().position(|placed| placed == name));
+            // An input method not yet placed starts at the right, by the control centre, where
+            // Windows and the Mac have theirs.
+            let input_method = name.is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name.starts_with("item:fcitx") || name.starts_with("item:ibus")
+            });
+            (if rank.is_some() { 1 } else if input_method { 0 } else { 2 }, std::cmp::Reverse(rank))
         });
         let fixed_count = fixed.len();
         // The left and right ends of the icons that move.
@@ -1070,6 +1077,13 @@ impl MenuBar {
             self.slides.clear();
         }
         drop(cr);
+        // A reading that slides in asks for the bar many times a second, and most of those
+        // come out as the picture before: that one stays, and the display has nothing new.
+        let hash = text::pixels_hash(&mut surface);
+        if hash.is_some() && hash == self.picture_hash && self.picture.is_some() {
+            return;
+        }
+        self.picture_hash = hash;
         self.picture = text::picture(surface);
     }
 

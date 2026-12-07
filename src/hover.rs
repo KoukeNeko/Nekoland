@@ -170,6 +170,11 @@ impl Hover {
         self.gtk_windows.insert(surface.clone(), path);
     }
 
+    /// Whether a surface is a GTK application's window, which draws a header bar itself.
+    pub fn is_gtk_window(&self, surface: &WlSurface) -> bool {
+        self.gtk_windows.contains_key(surface)
+    }
+
     /// The note being typed, if one is.
     pub fn note_mut(&mut self) -> Option<&mut Note> {
         self.shown
@@ -328,7 +333,10 @@ impl Nekoland {
     }
 
     fn hover_blocked(&self) -> bool {
-        !self.config.hover_info || self.menu_bar.menu().is_some() || self.overview.is_some()
+        // A held pointer is a press, a drag or an application's open menu: the panel would
+        // lie over what is being done.
+        let held = self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed());
+        !self.config.hover_info || held || self.menu_bar.menu().is_some() || self.overview.is_some()
     }
 
     /// Whether the panel goes when the pointer is on no file: always unless auto-hide is

@@ -1,10 +1,11 @@
 //! The layouts Super+Z offers at the top right of the window in front, as Windows' do: a
 //! part of one chosen puts the window there.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::renderer::element::Id,
+    desktop::Window,
     input::keyboard::Keysym,
     utils::{Logical, Point, Rectangle},
 };
@@ -55,7 +56,18 @@ const INSET: i32 = 8;
 /// Below the window's top, past its title bar and the buttons in it.
 const BELOW_TITLE: i32 = 52;
 
+/// How long the pointer rests on a window's maximize button before the layouts come.
+const REST: Duration = Duration::from_millis(400);
+
+/// The window whose maximize button the pointer is on, the button, and since when; no time
+/// once the layouts were shown for it or it was pressed, until the pointer has left it.
+pub type MaximizeRest = (Window, Rectangle<i32, Logical>, Option<Instant>);
+
 pub struct SnapLayouts {
+    /// The window they are for.
+    window: Window,
+    /// The maximize button they came from, when it was the pointer resting on one.
+    button: Option<Rectangle<i32, Logical>>,
     /// The layout and the part of it chosen.
     selected: (usize, usize),
     id: Id,
@@ -102,9 +114,14 @@ impl Nekoland {
         if self.snap_layouts.take().is_some() {
             return;
         }
-        let Some(window) = self.focused_window().filter(is_managed) else {
-            return;
-        };
+        if let Some(window) = self.focused_window().filter(is_managed) {
+            self.open_snap_layouts(window, None);
+        }
+    }
+
+    /// Shows the layouts for a window: by the maximize button the pointer rests on, as
+    /// Windows shows them, or at the window's top right.
+    fn open_snap_layouts(&mut self, window: Window, button: Option<Rectangle<i32, Logical>>) {
         let (Some(at), Some(output)) = (self.space.element_location(&window), self.output_of(&window)) else {
             return;
         };
@@ -113,13 +130,21 @@ impl Nekoland {
         };
         let (w, h) = panel_size();
         let size = window.geometry().size;
-        let x = (at.x + size.w - w - INSET).clamp(area.loc.x + INSET, area.loc.x + area.size.w - w - INSET);
-        // Above the window where there is room, so it covers none of it; else under its title bar.
-        let above = at.y - h - INSET;
-        let top = area.loc.y + crate::menubar::MENU_BAR_HEIGHT + INSET;
-        let y = if above >= top { above } else { at.y + BELOW_TITLE };
+        let (x, y) = match button {
+            // Under the button and centred on it, touching it, so the pointer gets there.
+            Some(button) => (button.loc.x + (button.size.w - w) / 2, button.loc.y + button.size.h),
+            None => {
+                // Above the window where there is room, so it covers none of it; else under its title bar.
+                let above = at.y - h - INSET;
+                let top = area.loc.y + crate::menubar::MENU_BAR_HEIGHT + INSET;
+                (at.x + size.w - w - INSET, if above >= top { above } else { at.y + BELOW_TITLE })
+            }
+        };
+        let x = x.clamp(area.loc.x + INSET, area.loc.x + area.size.w - w - INSET);
         let y = y.clamp(area.loc.y + INSET, area.loc.y + area.size.h - h - INSET);
         self.snap_layouts = Some(SnapLayouts {
+            window,
+            button,
             selected: (0, 0),
             id: Id::new(),
             picture: None,
@@ -130,7 +155,11 @@ impl Nekoland {
     }
 
     fn apply_snap_layout(&mut self, (layout, part): (usize, usize)) {
-        self.snap_layouts = None;
+        let Some(snap) = self.snap_layouts.take() else {
+            return;
+        };
+        // The layouts of a button are for its window, which need not be the one in front.
+        self.focus_window(&snap.window);
         let Some(parts) = LAYOUTS.get(layout) else {
             return;
         };
@@ -183,27 +212,59 @@ impl Nekoland {
     }
 
     pub fn snap_layouts_motion(&mut self, pos: Point<f64, Logical>) {
+        if self.snap_layouts.is_none() {
+            // The button the pointer is on; one it stays on keeps its time.
+            let held = self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed());
+            let on = self.maximize_button_at(pos).filter(|_| !held);
+            let same = matches!((&self.maximize_rest, &on), (Some((was, ..)), Some((now, _))) if was == now);
+            if !same {
+                self.maximize_rest = on.map(|(window, button)| (window, button, Some(Instant::now())));
+            }
+            return;
+        }
         if let Some(part) = self.snap_part_at(pos) {
             if let Some(snap) = self.snap_layouts.as_mut() {
                 snap.selected = part;
             }
+            return;
+        }
+        // Layouts that came from a button go once the pointer has left both, as Windows' do.
+        let left = self.snap_layouts.as_ref().is_some_and(|snap| {
+            snap.button.is_some_and(|button| !snap.rect.merge(button).to_f64().contains(pos))
+        });
+        if left {
+            self.snap_layouts = None;
+            self.maximize_rest = None;
         }
     }
 
     /// A press on a part puts the window there; anywhere else closes the layouts. Returns
-    /// whether they were shown.
+    /// whether they took the press.
     pub fn snap_layouts_press(&mut self, pos: Point<f64, Logical>) -> bool {
-        if self.snap_layouts.is_none() {
-            return false;
+        // A button pressed does what it does, and shows no layouts until pointed at again.
+        if let Some(rest) = self.maximize_rest.as_mut() {
+            rest.2 = None;
         }
+        let Some(snap) = self.snap_layouts.as_ref() else {
+            return false;
+        };
+        let on_button = snap.button.is_some_and(|button| button.to_f64().contains(pos));
         match self.snap_part_at(pos) {
             Some(part) => self.apply_snap_layout(part),
             None => self.snap_layouts = None,
         }
-        true
+        // The button they came from still takes its press: the window maximizes.
+        !on_button
     }
 
     pub fn refresh_snap_layouts(&mut self) {
+        if let Some((window, button, since)) = self.maximize_rest.as_mut() {
+            if since.is_some_and(|since| since.elapsed() >= REST) {
+                *since = None;
+                let (window, button) = (window.clone(), *button);
+                self.open_snap_layouts(window, Some(button));
+            }
+        }
         let dark = self.menu_bar.dark;
         let Some(snap) = self.snap_layouts.as_mut() else {
             return;

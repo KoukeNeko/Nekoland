@@ -130,6 +130,7 @@ pub struct Nekoland {
     pub switcher: Option<crate::switcher::Switcher>,
     pub widgets: Option<crate::widgets::Widgets>,
     pub snap_layouts: Option<crate::snap_layouts::SnapLayouts>,
+    pub maximize_rest: Option<crate::snap_layouts::MaximizeRest>,
     pub snap_assist: Option<crate::snap_assist::SnapAssist>,
     pub splits: crate::split::Splits,
     /// Which way up iio-sensor-proxy last said the computer is held.
@@ -159,6 +160,10 @@ pub struct Nekoland {
     pub hover: crate::hover::Hover,
     pub notices: Notices,
     pub fps: crate::fps::FpsMeter,
+    /// Since it started: the times a display was looked at, the frames that had something
+    /// new and were drawn, and how long those took; for `nekoland msg frames`.
+    pub frames: (u64, u64, std::time::Duration),
+    frame_started: std::time::Instant,
     pub identify: crate::identify::Identify,
     pub workspaces: Workspaces,
     /// Names and icons of applications, for the overview.
@@ -303,6 +308,7 @@ impl Nekoland {
             switcher: None,
             widgets: None,
             snap_layouts: None,
+            maximize_rest: None,
             snap_assist: None,
             splits: Default::default(),
             orientation: None,
@@ -320,6 +326,8 @@ impl Nekoland {
             hover: Default::default(),
             notices: Notices::default(),
             fps: Default::default(),
+            frames: Default::default(),
+            frame_started: std::time::Instant::now(),
             identify: Default::default(),
             workspaces: Workspaces::new(),
             apps: Apps::default(),
@@ -476,9 +484,17 @@ impl Nekoland {
         pointer.frame(self);
     }
 
+    /// A frame that had something new was drawn, in the time since it was prepared.
+    pub fn count_drawn(&mut self) {
+        self.frames.1 += 1;
+        self.frames.2 += self.frame_started.elapsed();
+    }
+
     /// What every backend does before it draws an output: moves what animates on, and
     /// brings what the compositor draws itself up to date.
     pub fn prepare_frame(&mut self) {
+        self.frames.0 += 1;
+        self.frame_started = std::time::Instant::now();
         self.tick_overview();
         self.tick_motion();
         self.refresh_corners();

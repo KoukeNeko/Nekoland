@@ -46,6 +46,7 @@ impl Nekoland {
     /// Counts a frame handed to the display.
     pub fn count_frame(&mut self) {
         self.fps.frames += 1;
+        self.count_drawn();
     }
 
     /// Takes up the count once a period has passed, and draws it again if it changed.

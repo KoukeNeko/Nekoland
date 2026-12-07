@@ -330,6 +330,50 @@ impl Nekoland {
         None
     }
 
+    /// The window whose maximize button `point` is on, and where the button is: on a bar of
+    /// Nekoland's, or on the header bar a GTK application draws itself, whose buttons are
+    /// where the bar's would be. shortcut: a header bar that hides or moves its buttons is
+    /// not told apart; ask the toolkit once there is a protocol for it.
+    pub(crate) fn maximize_button_at(&self, point: Point<f64, Logical>) -> Option<(Window, Rectangle<i32, Logical>)> {
+        let at_start = xsettings::buttons_at_start();
+        let shape = button_shape(xsettings::is_nekoland_look(), self.config.window_buttons);
+        let (window, title) = match self.frame_hit(point) {
+            Some((window, Hit::Maximize)) => {
+                let title = self.title_rect(&window)?;
+                (window, title)
+            }
+            Some(_) => return None,
+            None => {
+                let window = self.space.element_under(point)?.0.clone();
+                let surface = window.toplevel()?.wl_surface().clone();
+                let on_top = self.surface_under(point).is_some_and(|(under, _)| under == surface);
+                if !on_top
+                    || !self.hover.is_gtk_window(&surface)
+                    || self.is_fullscreen(&window)
+                    || crate::windows::has_fixed_size(&window)
+                {
+                    return None;
+                }
+                let title = Rectangle::new(
+                    self.space.element_location(&window)?,
+                    (window.geometry().size.w, TITLE_HEIGHT).into(),
+                );
+                let content = Rectangle::new((title.loc.x, title.loc.y + TITLE_HEIGHT).into(), title.size);
+                if !title.to_f64().contains(point) || hit_at(title, content, point, (shape, at_start)) != Hit::Maximize {
+                    return None;
+                }
+                (window, title)
+            }
+        };
+        let slot = button_order(at_start).iter().position(|hit| *hit == Hit::Maximize)? as i32;
+        let x = if at_start {
+            title.loc.x + shape.inset + slot * shape.width
+        } else {
+            title.loc.x + title.size.w - shape.inset - (slot + 1) * shape.width
+        };
+        Some((window, Rectangle::new((x, title.loc.y).into(), (shape.width, title.size.h).into())))
+    }
+
     /// Acts on a press on a bar or grip. Returns whether there was one.
     pub fn frame_press(&mut self, point: Point<f64, Logical>, button: u32, serial: Serial) -> bool {
         let Some((window, hit)) = self.frame_hit(point) else {
