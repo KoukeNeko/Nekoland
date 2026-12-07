@@ -1198,7 +1198,7 @@ fn problem_rows(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<adw::Action
     let button = |label: &str| gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
 
     if !diagnosis.installed {
-        let install = row("燈光服務", "尚未安裝 OpenRGB。Nekoland 需透過 OpenRGB 控制各廠牌的燈光裝置");
+        let install = row("燈光服務", "尚未安裝 OpenRGB，安裝後即可控制各廠牌的燈光裝置");
         let go = button("安裝");
         go.add_css_class("suggested-action");
         go.connect_clicked(glib::clone!(
