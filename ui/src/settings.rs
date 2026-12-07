@@ -52,6 +52,8 @@ mod storage;
 mod devices;
 #[path = "settings/stats.rs"]
 mod stats;
+#[path = "settings/lighting.rs"]
+mod lighting;
 // Market's: what is installed and how it is removed.
 #[allow(dead_code)]
 #[path = "store/sources.rs"]
@@ -582,6 +584,7 @@ fn build(app: &adw::Application) {
                 "聲音" => sound_page().upcast(),
                 "鍵盤" => keyboard_page(config).upcast(),
                 "滑鼠與觸控板" => mouse_page(config).upcast(),
+                "燈光" => lighting::lighting_page().upcast(),
                 "使用者" => users::users_page().upcast(),
                 "一般" => general_page(config, &autostart).upcast(),
                 "印表機" => printers::printers_page().upcast(),
@@ -619,6 +622,7 @@ fn build(app: &adw::Application) {
             ("聲音", "audio-speakers-symbolic"),
             ("鍵盤", "input-keyboard-symbolic"),
             ("滑鼠與觸控板", "input-mouse-symbolic"),
+            ("燈光", "display-brightness-symbolic"),
             ("印表機", "printer-symbolic"),
             ("電源", "battery-level-100-symbolic"),
             ("裝置管理員", "computer-symbolic"),

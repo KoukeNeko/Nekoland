@@ -47,7 +47,7 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     libvte-2.91-gtk4-0 libpoppler-glib8t64 qpdf sane-utils slurp fonts-jetbrains-mono
     tesseract-ocr tesseract-ocr-chi-tra tesseract-ocr-eng zbar-tools libnotify-bin
     udisks2 parted e2fsprogs btrfs-progs xfsprogs exfatprogs ntfs-3g dosfstools smartmontools zstd
-    gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3"
+    gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 openrgb"
 # Intel's video decoding, for the GPUs Intel makes, which are on amd64 only; Mesa's covers the rest.
 [ "$(dpkg --print-architecture)" != amd64 ] || run_packages="$run_packages intel-media-va-driver"
 
@@ -260,6 +260,24 @@ fi
 if sudo modprobe -q nct6775 2>/dev/null; then
     say "Loading nct6775 for the fans at boot"
     echo nct6775 | sudo tee /etc/modules-load.d/nekoland-fan.conf >/dev/null
+fi
+
+# The lights of boards, memory, fans and strips, which Settings' 燈光 sets through OpenRGB's
+# server: the boards' and memory's are on I²C, which Linux leaves unloaded until asked, and the
+# server is kept to this computer, where OpenRGB's own unit listens on every network. It loads
+# what Settings last set as it starts. Settings writes the same drop-in when it starts the server.
+if command -v openrgb >/dev/null; then
+    say "Starting the lighting service"
+    echo i2c-dev | sudo tee /etc/modules-load.d/nekoland-i2c.conf >/dev/null
+    sudo modprobe -q i2c-dev || true
+    lighting=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/openrgb.service.d
+    mkdir -p "$lighting"
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/openrgb --server --server-host 127.0.0.1 --profile Nekoland\n' \
+        > "$lighting/nekoland.conf"
+    if booted_with_systemd && systemctl --user daemon-reload 2>/dev/null; then
+        systemctl --user enable openrgb.service
+        systemctl --user restart openrgb.service
+    fi
 fi
 
 # Other apps' icons on Nekoland's tile, for this user; Settings runs it again on request.
