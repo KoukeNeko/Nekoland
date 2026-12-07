@@ -255,6 +255,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("no control socket: {err}");
     }
     lock::watch_idle(&event_loop.handle());
+    // glibc keeps what was freed inside its heap: after the graphics driver has compiled the
+    // shaders that is 4 MB, and more once windows have come and gone.
+    #[cfg(target_env = "gnu")]
+    {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+        let trim = event_loop.handle().insert_source(Timer::from_duration(EVERY), |_, _, _| {
+            // SAFETY: hands free pages back to the kernel; no allocation is touched.
+            unsafe { libc::malloc_trim(0) };
+            TimeoutAction::ToDuration(EVERY)
+        });
+        if let Err(err) = trim {
+            tracing::warn!("the heap is not trimmed: {err}");
+        }
+    }
     text::watch_applications();
     // So that what is started from here finds `nekoland msg`.
     if let Some(directory) = std::env::current_exe()
