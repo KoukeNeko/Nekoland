@@ -47,6 +47,8 @@ pub const SESSION_UNIT: &str = "nekoland-remote-session.service";
 /// The size of the remote screen, unless the configuration names another for `OUTPUT_NAME`.
 const DEFAULT_SIZE: (i32, i32) = (1920, 1080);
 const DEFAULT_RATE: u32 = 60;
+/// How long after Sunshine's last frame request the session counts as not watched.
+const UNWATCHED_AFTER: Duration = Duration::from_secs(1);
 
 /// Whether an input device is one Sunshine made for its client: they are all named for the
 /// library that makes them, "Sunshine (libvirtualhid) Mouse" and the like.
@@ -187,6 +189,10 @@ pub fn init_headless(
     let mut glass = Glass::new(&mut renderer.borrow_mut())
         .inspect_err(|err| warn!("no glass: {err}"))
         .ok();
+    // When Sunshine last asked for a frame: with nobody watching, the session is looked at as
+    // seldom as an idle display, and its programs are told of frames as seldom.
+    let asked = Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+    let watched = asked.clone();
     let mut draw = move |state: &mut Nekoland| {
         // The client's own size and rate while one streams, as its prep command set them.
         let wanted = state.stream_mode.map_or(mode, |((width, height), rate)| Mode {
@@ -207,6 +213,7 @@ pub fn init_headless(
         // Nothing is shown here: the screen is drawn only into the frames Sunshine asks for.
         let frames = state.take_screencopy(&output);
         if !frames.is_empty() {
+            asked.set(std::time::Instant::now());
             let pointer = state.seat.get_pointer().map(|pointer| pointer.current_location()).unwrap_or_default();
             let pointer = pointer.to_physical(scale).to_i32_round();
             let mut elements: Vec<OutputElement> = cursor_elements(state, &mut renderer, &mut cursors, pointer, scale)
@@ -228,7 +235,7 @@ pub fn init_headless(
         crate::screencopy::finish(&mut renderer, readings);
         drop(renderer);
         // Nothing is shown here, so whatever is mapped counts as shown.
-        state.finish_frame(&output);
+        state.finish_frame(&output, None);
         let _ = state.display_handle.flush_clients();
     };
 
@@ -241,6 +248,9 @@ pub fn init_headless(
         .insert_source(Timer::from_duration(frame(mode.refresh)), move |_, _, data| {
             draw(data);
             let refresh = data.space.outputs().next().and_then(Output::current_mode).map_or(mode.refresh, |mode| mode.refresh);
+            if watched.get().elapsed() > UNWATCHED_AFTER {
+                return TimeoutAction::ToDuration(crate::udev::QUIET_REDRAW);
+            }
             TimeoutAction::ToDuration(frame(refresh))
         })
         .map_err(|err| err.error)?;

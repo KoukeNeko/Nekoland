@@ -28,7 +28,7 @@ use smithay::{
         renderer::{
             element::{
                 memory::MemoryRenderBufferRenderElement, surface::render_elements_from_surface_tree,
-                utils::RescaleRenderElement, Kind,
+                utils::RescaleRenderElement, Kind, RenderElementStates,
             },
             gles::GlesRenderer,
             utils::with_renderer_surface_state,
@@ -77,8 +77,8 @@ const IDLE_REDRAW: Duration = Duration::from_millis(16);
 /// `QUIET_REDRAW`: input, clients' frames, IPC and D-Bus draw at once, so what waits for the
 /// next look is what the compositor finds by itself, as the clock does.
 // Well under a second, for the outputs to be quiet between the ticks of a clock showing seconds.
-const QUIET_AFTER: Duration = Duration::from_millis(100);
-const QUIET_REDRAW: Duration = Duration::from_millis(100);
+pub(crate) const QUIET_AFTER: Duration = Duration::from_millis(100);
+pub(crate) const QUIET_REDRAW: Duration = Duration::from_millis(100);
 
 type OutputManager =
     DrmOutputManager<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
@@ -582,13 +582,13 @@ fn render(
     crate::screencopy::finish(renderer, std::mem::take(readings));
 
     // A dark output is still looked at every `IDLE_REDRAW`, to come back on at once.
-    let queued = if state.screens_off || state.space.output_geometry(output).is_none() {
+    let (queued, shown) = if state.screens_off || state.space.output_geometry(output).is_none() {
         if dark.insert(crtc) {
             if let Err(err) = surface.with_compositor(|compositor| compositor.clear()) {
                 warn!("could not turn {} off: {err}", output.name());
             }
         }
-        false
+        (false, None)
     } else {
         if dark.remove(&crtc) {
             surface.reset_buffers();
@@ -596,15 +596,18 @@ fn render(
         let frames = state.take_screencopy(output);
         let started = Instant::now();
         let with_glass = glass.contains_key(&crtc);
-        let queued = draw(state, renderer, surface, output, cursors, glass.get_mut(&crtc), frames, readings).unwrap_or_else(|err| {
-            warn!("render: {err}");
-            false
-        });
+        let (queued, shown) = match draw(state, renderer, surface, output, cursors, glass.get_mut(&crtc), frames, readings) {
+            Ok((queued, shown)) => (queued, Some(shown)),
+            Err(err) => {
+                warn!("render: {err}");
+                (false, None)
+            }
+        };
         if queued && with_glass {
             judge_glass_speed(glass, slow_glass_frames, glass_too_slow, started.elapsed());
         }
         readings.extend(state.capture_windows(renderer));
-        queued
+        (queued, shown)
     };
     let output = output.clone();
     // Captures read back are copied at the next draw, which comes soon for them.
@@ -651,7 +654,7 @@ fn render(
         }
     }
 
-    state.finish_frame(&output);
+    state.finish_frame(&output, shown.as_ref());
     let _ = data.display_handle.flush_clients();
 }
 
@@ -1264,7 +1267,7 @@ fn draw(
     glass: Option<&mut Glass>,
     screencopy: Vec<crate::screencopy::Frame>,
     readings: &mut Vec<crate::screencopy::Reading>,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<(bool, RenderElementStates), Box<dyn std::error::Error>> {
     let output_origin = state
         .space
         .output_geometry(output)
@@ -1288,19 +1291,20 @@ fn draw(
     scene.extend(scene_elements(state, renderer, output, glass)?);
     elements.extend(zoomed(scene, pointer, state.config.zoom));
 
-    let frame = surface
+    let mut frame = surface
         .render_frame(renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
         .map_err(|err| err.to_string())?;
     wait_until_drawn(&frame);
     let is_empty = frame.is_empty;
+    let shown = std::mem::take(&mut frame.states);
     if !screencopy.is_empty() {
         readings.extend(crate::screencopy::copy(renderer, output, &elements, cursor, screencopy));
     }
     if is_empty {
-        return Ok(false);
+        return Ok((false, shown));
     }
     surface.queue_frame(()).map_err(|err| err.to_string())?;
-    Ok(true)
+    Ok((true, shown))
 }
 
 /// Where the display cannot be told to wait for the renderer, waits for it here. Without

@@ -1776,7 +1776,10 @@ impl Blit for GlesRenderer {
             GlesTargetInternal::Renderbuffer { ref fbo, .. } => unsafe {
                 self.gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, *fbo)
             },
-            _ => {} // Note: The only target missing is `Surface` and handled above
+            // Nekoland: a surface is the context's default framebuffer, which has to be bound
+            // too: whatever was drawn into last is otherwise still bound, and a texture copied
+            // to a surface right after it was drawn would be copied onto itself.
+            GlesTargetInternal::Surface { .. } => unsafe { self.gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, 0) },
         }
         match &dst_target.0 {
             GlesTargetInternal::Image { ref buf, .. } => unsafe {
@@ -1788,7 +1791,7 @@ impl Blit for GlesRenderer {
             GlesTargetInternal::Renderbuffer { ref fbo, .. } => unsafe {
                 self.gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, *fbo)
             },
-            _ => {} // Note: The only target missing is `Surface` and handled above
+            GlesTargetInternal::Surface { .. } => unsafe { self.gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, 0) },
         }
 
         let status = unsafe { self.gl.CheckFramebufferStatus(ffi::FRAMEBUFFER) };

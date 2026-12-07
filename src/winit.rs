@@ -1,13 +1,18 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay::{
     backend::{
+        allocator::Fourcc,
         egl::EGLDevice,
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
+        renderer::{
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
+            Bind, Blit, ImportDma, Offscreen, Texture, TextureFilter,
+        },
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     input::pointer::{CursorIcon, CursorImageStatus},
@@ -23,13 +28,14 @@ use smithay::{
             window::Window,
         },
     },
-    utils::Transform,
+    utils::{Buffer, Rectangle, Size, Transform},
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
 use crate::{
     glass::Glass,
-    render::{dnd_icon_elements, scene_elements, zoomed, CLEAR_COLOR},
+    render::{dnd_icon_elements, scene_elements, zoomed, OutputElement, CLEAR_COLOR},
+    udev::{QUIET_AFTER, QUIET_REDRAW},
     Nekoland,
 };
 
@@ -97,6 +103,9 @@ pub fn init_winit(
         .ok();
     let mut shown_cursor = Some(CursorIcon::Default);
     let mut knows_age = true;
+    // The last frame, for where the window cannot tell its buffers' age, while it can be kept.
+    let mut kept = None;
+    let mut keeps = true;
 
     // Clients that draw with the GPU hand their buffers over as dmabufs; without a device to
     // name, Xwayland has no DRI3 and its programs (Wine's Vulkan among them) cannot show.
@@ -133,14 +142,17 @@ pub fn init_winit(
             .flatten()
     }));
 
-    // The host gives a frame at once whenever one is asked for; frames come at this pace instead.
+    // The host gives a frame at once whenever one is asked for; frames come at this pace instead,
+    // and once nothing new has been drawn for a while, as seldom as the DRM backend looks.
+    let last_drawn = Rc::new(Cell::new(Instant::now()));
     let ticking = backend.clone();
     let pace = frame.clone();
+    let quiet = last_drawn.clone();
     event_loop
         .handle()
         .insert_source(Timer::from_duration(frame.get()), move |_, _, _| {
             ticking.borrow().window().request_redraw();
-            TimeoutAction::ToDuration(pace.get())
+            TimeoutAction::ToDuration(if quiet.get().elapsed() < QUIET_AFTER { pace.get() } else { QUIET_REDRAW })
         })
         .map_err(|err| err.error)?;
     // Input and clients' new frames draw at once, rather than at the next tick.
@@ -170,6 +182,7 @@ pub fn init_winit(
 
         match event {
             WinitEvent::Resized { size, scale_factor } => {
+                kept = None;
                 let refresh = refresh_rate(backend.window());
                 frame.set(frame_time(refresh));
                 let scale = Scale::Fractional(state.config.scale.unwrap_or(scale_factor));
@@ -214,23 +227,35 @@ pub fn init_winit(
                     .to_physical(output.current_scale().fractional_scale())
                     .to_i32_round();
                 let elements = zoomed(scene, around, state.config.zoom);
-                let changed = changes
-                    .damage_output(1, &elements)
-                    .ok()
-                    .and_then(|(damage, _)| damage.cloned());
+                let (changed, shown) = match changes.damage_output(1, &elements) {
+                    Ok((damage, shown)) => (damage.cloned(), Some(shown)),
+                    Err(_) => (None, None),
+                };
                 let submitted = changed.is_some();
                 if let Some(changed) = changed {
                     // The buffer's age is known once it is bound. Mesa's software EGL, as
-                    // in an xrdp session, cannot tell it: each frame is then drawn whole.
+                    // in an xrdp session, cannot tell it.
                     let age = if knows_age {
                         drop(backend.bind().unwrap());
                         let age = backend.buffer_age();
                         knows_age = age.is_some();
-                        age.unwrap_or(0)
+                        age
                     } else {
-                        0
+                        None
                     };
-                    {
+                    let scale = output.current_scale().fractional_scale();
+                    let whole = match age {
+                        Some(age) => Some(age),
+                        None if keeps => draw_kept(&mut backend, scale, &mut kept, &elements)
+                            .inspect_err(|err| tracing::warn!("each frame is drawn whole: {err}"))
+                            .err()
+                            .map(|_| {
+                                keeps = false;
+                                0
+                            }),
+                        None => Some(0),
+                    };
+                    if let Some(age) = whole {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         damage_tracker
                             .render_output(renderer, &mut framebuffer, age, &elements, CLEAR_COLOR)
@@ -246,8 +271,9 @@ pub fn init_winit(
                 let readings = state.capture_windows(backend.renderer());
                 crate::screencopy::finish(backend.renderer(), readings);
 
-                state.finish_frame(&output);
+                state.finish_frame(&output, shown.as_ref());
                 if submitted {
+                    last_drawn.set(Instant::now());
                     state.count_frame();
                 }
                 let _ = display.flush_clients();
@@ -259,6 +285,41 @@ pub fn init_winit(
         };
     })?;
 
+    Ok(())
+}
+
+/// Draws a frame where the window's buffers cannot tell how old they are, as with Mesa's
+/// software EGL: only what changed, into the texture `kept` that holds the last frame, which
+/// is then copied across. Drawn straight into the window, the whole scene would be drawn
+/// again each frame, glass and all, which a CPU drawing for the GPU spends most of its time on.
+/// Fails where the renderer cannot copy from one to the other, before OpenGL ES 3.
+fn draw_kept(
+    backend: &mut WinitGraphicsBackend<GlesRenderer>,
+    scale: f64,
+    kept: &mut Option<(GlesTexture, OutputDamageTracker)>,
+    elements: &[OutputElement],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let size = backend.window_size();
+    let buffer = Size::<i32, Buffer>::from((size.w, size.h));
+    let fresh = kept.as_ref().is_none_or(|(texture, _)| texture.size() != buffer);
+    if fresh {
+        let texture = Offscreen::<GlesTexture>::create_buffer(backend.renderer(), Fourcc::Abgr8888, buffer)?;
+        // Turned as the window's own buffer is, to be copied across row for row.
+        *kept = Some((texture, OutputDamageTracker::new(size, scale, Transform::Flipped180)));
+    }
+    let (texture, tracker) = kept.as_mut().ok_or("no texture to keep the frame in")?;
+    let drawn = {
+        let renderer = backend.renderer();
+        let mut target = renderer.bind(texture)?;
+        tracker
+            .render_output(renderer, &mut target, usize::from(!fresh), elements, CLEAR_COLOR)
+            .map_err(|err| format!("{err:?}"))?;
+        target
+    };
+    let whole = Rectangle::from_size(size);
+    let (renderer, mut window) = backend.bind()?;
+    // The window is swapped in the same GL context, which keeps the order; nothing to wait for.
+    let _ = renderer.blit(&drawn, &mut window, whole, whole, TextureFilter::Nearest)?;
     Ok(())
 }
 

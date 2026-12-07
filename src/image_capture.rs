@@ -134,6 +134,12 @@ impl Nekoland {
                 Scale::from(scale),
                 1.0,
             );
+            // Shown to whoever captures it, whatever covers it on the display: told so, to go
+            // on drawing at the pace it is captured.
+            if let Some(output) = self.space.outputs().next() {
+                let told = self.start_time.elapsed();
+                window.send_frame(output, told, Some(std::time::Duration::ZERO), |_, _| Some(output.clone()));
+            }
             let streaming = data.captured.fetch_add(1, Ordering::Relaxed) > 0;
             if streaming {
                 self.note_screen_frame();

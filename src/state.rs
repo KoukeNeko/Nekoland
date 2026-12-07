@@ -1,8 +1,15 @@
 use std::{collections::HashSet, ffi::OsString, sync::Arc, time::Duration};
 
 use smithay::{
-    backend::allocator::dmabuf::Dmabuf,
-    desktop::{layer_map_for_output, utils::send_frames_surface_tree, LayerSurface, PopupManager, Space, Window, WindowSurfaceType},
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::element::{default_primary_scanout_output_compare, RenderElementStates},
+    },
+    desktop::{
+        layer_map_for_output,
+        utils::{send_frames_surface_tree, update_surface_primary_scanout_output},
+        LayerSurface, PopupManager, Space, Window, WindowSurfaceType,
+    },
     input::{keyboard::Keycode, pointer::{CursorImageStatus, MotionEvent}, Seat, SeatState},
     output::Output,
     reexports::{
@@ -15,7 +22,7 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{CompositorClientState, CompositorState, SurfaceData},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         output::OutputManagerState,
@@ -113,6 +120,8 @@ pub struct Nekoland {
     pub minimized: Vec<(Window, Point<i32, Logical>)>,
     /// The windows Show Desktop minimized, which it brings back when given again.
     pub desktop_shown: Vec<Window>,
+    /// The windows Win+Home minimized, which it brings back when given again.
+    pub others_minimized: Vec<Window>,
     pub keyboard_frame: Option<crate::windows::KeyboardFrame>,
     /// The window whose bar from Nekoland was last pressed, and when, to tell a double click.
     pub title_pressed: Option<(Window, std::time::Instant)>,
@@ -287,6 +296,7 @@ impl Nekoland {
             space,
             minimized: Vec::new(),
             desktop_shown: Vec::new(),
+            others_minimized: Vec::new(),
             keyboard_frame: None,
             title_pressed: None,
             peeking: false,
@@ -483,16 +493,22 @@ impl Nekoland {
     }
 
     /// What every backend does once an output has been drawn: tell its surfaces that a
-    /// frame was shown, and drop what has gone away.
-    pub fn finish_frame(&mut self, output: &Output) {
+    /// frame was shown, and drop what has gone away. `shown` is what the frame showed of each
+    /// element, where one was drawn: a surface nothing of which shows, as one behind a
+    /// maximized or fullscreen window, is told as seldom as a minimized one, so its program
+    /// stops drawing what nobody sees.
+    pub fn finish_frame(&mut self, output: &Output, shown: Option<&RenderElementStates>) {
         let time = self.start_time.elapsed();
         let throttle = Some(Duration::ZERO);
+        let hidden = Some(HIDDEN_FRAME_INTERVAL);
+        // The live wallpaper under the lock shows through its blur alone, which is drawn apart.
+        let layers_shown = shown.filter(|_| self.lock.is_none());
         self.space
             .elements()
-            .for_each(|window| window.send_frame(output, time, throttle, |_, _| Some(output.clone())));
-        layer_map_for_output(output)
-            .layers()
-            .for_each(|layer| layer.send_frame(output, time, throttle, |_, _| Some(output.clone())));
+            .for_each(|window| window.send_frame(output, time, hidden, |surface, data| shown_on(surface, data, output, shown)));
+        layer_map_for_output(output).layers().for_each(|layer| {
+            layer.send_frame(output, time, hidden, |surface, data| shown_on(surface, data, output, layers_shown))
+        });
         // Minimized windows and those on other desktops are drawn nowhere, but still get a
         // frame now and then: Chromium's GPU process otherwise blocks waiting for one, and
         // the program stops answering.
@@ -520,6 +536,17 @@ impl Nekoland {
         if self.space.outputs().next().is_none_or(|first| first == output) {
             self.refresh_foreign_toplevels();
         }
+    }
+}
+
+/// The output a surface is shown on, going by what the frame just drawn on `output` showed
+/// of it; `output` itself where no frame says.
+fn shown_on(surface: &WlSurface, data: &SurfaceData, output: &Output, shown: Option<&RenderElementStates>) -> Option<Output> {
+    match shown {
+        Some(states) => {
+            update_surface_primary_scanout_output(surface, output, data, states, default_primary_scanout_output_compare)
+        }
+        None => Some(output.clone()),
     }
 }
 
