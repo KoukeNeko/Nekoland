@@ -1707,6 +1707,9 @@ impl Tasks {
         let page = self.page();
         let target = self.target();
         let service = page == Page::Services && self.services.get().is_some_and(|services| services.has_selection());
+        if page == Page::Services {
+            self.end.set_label(self.services.get().map_or("停止", |services| services.verb().1));
+        }
         for (name, enabled) in [
             ("end", target.is_some() || service),
             ("force-quit", target.is_some()),
@@ -1808,11 +1811,13 @@ impl Tasks {
         }
     }
 
-    /// 結束, and on 服務, where the button reads 停止, stopping the selected service.
+    /// 結束, and on 服務, where the button reads 停止 or 啟動, stopping or starting the
+    /// selected service.
     fn end_selected(self: &Rc<Self>) {
         if self.page() == Page::Services {
             if let Some(services) = self.services.get() {
-                services.run("stop", "停止");
+                let (verb, named) = services.verb();
+                services.run(verb, named);
             }
             return;
         }

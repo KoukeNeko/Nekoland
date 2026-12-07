@@ -36,6 +36,10 @@ pub struct Service {
 }
 
 impl Service {
+    fn is_stopped(&self) -> bool {
+        matches!(self.active.as_str(), "inactive" | "failed")
+    }
+
     fn state(&self) -> &str {
         match (self.active.as_str(), self.sub.as_str()) {
             ("active", "running") => "執行中",
@@ -170,6 +174,8 @@ fn read() -> Result<Vec<Service>, String> {
 pub struct Services {
     pub root: gtk::Stack,
     table: Rc<Table<Service, (bool, String)>>,
+    /// Told when another service is selected, and when the selected one may do otherwise.
+    selected: Rc<dyn Fn()>,
     count: gtk::Label,
     problem: adw::StatusPage,
     /// Set while systemd is being asked, and when it last answered.
@@ -227,7 +233,11 @@ impl Services {
             },
         );
         table.sort_by(0, false);
-        table.connect_selected(selected);
+        let selected: Rc<dyn Fn()> = Rc::new(selected);
+        table.connect_selected({
+            let selected = selected.clone();
+            move || selected()
+        });
         let count = gtk::Label::builder().xalign(0.0).hexpand(true).build();
         let listed = gtk::Box::new(gtk::Orientation::Vertical, 0);
         listed.append(&table.root);
@@ -239,6 +249,7 @@ impl Services {
         Rc::new(Self {
             root,
             table,
+            selected,
             count,
             problem,
             asking: Cell::new(false),
@@ -258,6 +269,16 @@ impl Services {
 
     pub fn has_selection(&self) -> bool {
         self.table.selected(|_| ()).is_some()
+    }
+
+    /// What the header's button has systemd do with the selected service, and its name for
+    /// the person: one that does nothing is started, any other stopped.
+    pub fn verb(&self) -> (&'static str, &'static str) {
+        if self.table.selected(Service::is_stopped).unwrap_or(false) {
+            ("start", "啟動")
+        } else {
+            ("stop", "停止")
+        }
     }
 
     /// Asks systemd again when what is shown is old enough, one question at a time.
@@ -293,6 +314,8 @@ impl Services {
                             .set_label(&format!("{} 個服務，{running} 個執行中", list.len()));
                         services.table.update(list);
                         services.root.set_visible_child_name("listed");
+                        // The selected one may have stopped or started since.
+                        (services.selected)();
                     }
                     Err(err) => {
                         services.problem.set_title("無法列出服務");
