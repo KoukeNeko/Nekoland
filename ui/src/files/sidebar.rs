@@ -121,6 +121,14 @@ impl Sidebar {
         sidebar
             .list
             .connect_row_activated(on!(&sidebar, |s, _l, row| s.activate(row.index() as usize)));
+        // The row chosen is where the tab is and no other: the focus going down the list, by
+        // the keys or as the window crosses a width of its layout, chose each row it came to.
+        sidebar.list.connect_row_selected(on!(&sidebar, |s, _l, _row| {
+            let here = s.here.borrow().clone();
+            if let Some(here) = here {
+                s.sync(&here);
+            }
+        }));
         let monitor = &sidebar.volumes;
         monitor.connect_mount_added(on!(&sidebar, |s, _m, _x| s.fill()));
         monitor.connect_mount_removed(on!(&sidebar, |s, _m, _x| s.fill()));

@@ -770,6 +770,16 @@ impl Window {
             .height_request(294)
             .content(&toasts)
             .build();
+        // Two thirds of a small display: the sidebar stays, and the bar was a button longer
+        // than what is left, the window's buttons cut off. The preview's goes, which the menu
+        // bar's 顯示方式 has as well.
+        let snug = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            880.0,
+            adw::LengthUnit::Sp,
+        ));
+        snug.add_setter(&preview, "visible", Some(&false.to_value()));
+        window.add_breakpoint(snug);
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             800.0,
