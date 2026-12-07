@@ -772,3 +772,18 @@ impl RenderElement<GlesRenderer> for Pane {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_blur_serves_bars_and_menus_of_the_same_strength() {
+        set_look(Tier::Bar, 0.5, 0.5);
+        set_look(Tier::Menu, 0.8, 0.5);
+        assert!(shared(), "tints apart, blurs alike: the same picture under both");
+        set_look(Tier::Menu, 0.8, 0.45);
+        assert!(!shared());
+        set_look(Tier::Menu, 0.8, 0.5);
+    }
+}
