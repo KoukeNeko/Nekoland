@@ -137,9 +137,6 @@ pub enum Command {
     Desktop(crate::desktop::DesktopCommand),
     /// What the applications' grid offers.
     Apps(crate::appgrid::AppsCommand),
-    VolumeUp,
-    VolumeDown,
-    Mute,
     /// Starts a program, by the command line it is started with.
     Spawn(String),
     ShowDesktop,
@@ -320,6 +317,7 @@ pub(crate) enum Popup {
     Notifications(NotificationCenter),
     Clock(ClockPanel),
     Stats(crate::stats::Panel),
+    Sound(crate::sound::Panel),
 }
 
 /// The open popup as one kind, or none if another is open.
@@ -347,6 +345,7 @@ impl MenuBar {
     popup_as!(notification_center, notification_center_mut, Notifications, NotificationCenter);
     popup_as!(clock_panel, clock_panel_mut, Clock, ClockPanel);
     popup_as!(stats_panel, stats_panel_mut, Stats, crate::stats::Panel);
+    popup_as!(sound_panel, sound_panel_mut, Sound, crate::sound::Panel);
 
     /// Opens `popup` in the place of the one open. One opened from nothing fades in; going
     /// from one to the next, as the pointer goes along the bar, it is there at once.
@@ -384,6 +383,7 @@ pub(crate) struct Drawn {
     menus: u64,
     open: Option<usize>,
     control: bool,
+    sound_panel: bool,
     notification_center: bool,
     clock_panel: bool,
     /// How many readings of the system came, how far the last has come in, and whose panel is open.
@@ -412,6 +412,8 @@ pub struct MenuBar {
     /// Whether 截圖 is recording the screen.
     pub(crate) recording: bool,
     pub(crate) sound: Option<Volume>,
+    /// The sound as the server last told it, which the default output's volume above is of.
+    pub(crate) mixer: Option<crate::sound::Mixer>,
     pub(crate) in_use: crate::privacy::InUse,
     pub(crate) network: Option<Network>,
     vpn: Option<Vec<crate::vpn::Tunnel>>,
@@ -471,6 +473,7 @@ impl Default for MenuBar {
             items_revision: 0,
             recording: false,
             sound: None,
+            mixer: None,
             in_use: Default::default(),
             network: None,
             vpn: None,
@@ -1042,6 +1045,7 @@ impl MenuBar {
             let base = slot;
             let lit = open == Some(first + index)
                 || (source == Source::Control && self.control().is_some())
+                || (source == Source::Sound && self.sound_panel().is_some())
                 || matches!(source, Source::Stats(view) if self.stats_panel().is_some_and(|open| view.owns(open.view)));
             if lit {
                 highlight(&cr, rect);
@@ -1471,6 +1475,7 @@ impl Nekoland {
     /// Whether the control center, the Notification Center or a reading's panel is open.
     pub(crate) fn menu_bar_panel_open(&self) -> bool {
         self.menu_bar.control().is_some()
+            || self.menu_bar.sound_panel().is_some()
             || self.menu_bar.notification_center().is_some()
             || self.stats_panel_view().is_some()
     }
@@ -1647,6 +1652,7 @@ impl Nekoland {
             menus: self.menu_bar.menus_revision,
             open: self.menu_bar.menu().and_then(|open| open.title),
             control: self.menu_bar.control().is_some(),
+            sound_panel: self.menu_bar.sound_panel().is_some(),
             notification_center: self.menu_bar.notification_center().is_some(),
             clock_panel: self.menu_bar.clock_panel().is_some(),
             stats: (
@@ -1722,6 +1728,7 @@ impl Nekoland {
             }
         }
         self.refresh_control_center();
+        self.refresh_sound_panel();
         self.refresh_notification_center();
         self.menu_bar.agenda.refresh();
         self.refresh_clock_panel();
@@ -1766,6 +1773,7 @@ impl Nekoland {
             return overlays;
         }
         overlays.extend(self.control_center_overlay());
+        overlays.extend(self.sound_panel_overlay());
         overlays.extend(self.stats_overlay());
         overlays.extend(self.notification_center_overlay());
         overlays.extend(self.clock_panel_overlay());
@@ -1817,6 +1825,11 @@ impl Nekoland {
 
     /// Takes in what the D-Bus thread and the sound watcher learned.
     pub fn menu_bar_event(&mut self, event: Event) {
+        // A slider of the sound being dragged is ahead of what was read of it, which would
+        // pull it back: the sound is read again once it is let go.
+        if matches!(event, Event::Sound(_)) && self.sound_dragging() {
+            return;
+        }
         let bar = &mut self.menu_bar;
         match event {
             Event::Actions { app_id, actions } => {
@@ -1895,9 +1908,14 @@ impl Nekoland {
             Event::LauncherGone(sender) => self.dock_launcher_gone(&sender),
             Event::Orientation(orientation) => self.orientation_changed(orientation),
             Event::Sleeping(sleeping) => self.prepare_for_sleep(sleeping),
-            Event::Sound(volume) => {
-                bar.sound = volume;
-                bar.items_revision += 1;
+            Event::Sound(mixer) => {
+                let volume = mixer.as_ref().and_then(|mixer| mixer.output()).map(|device| device.volume);
+                bar.mixer = mixer;
+                // The bar shows the default output's volume only.
+                if bar.sound != volume {
+                    bar.sound = volume;
+                    bar.items_revision += 1;
+                }
             }
             Event::Network(network) => {
                 bar.network = network;
@@ -2014,6 +2032,13 @@ impl Nekoland {
         found.map(|title| self.open_menu(title, false)).is_some()
     }
 
+    /// Where the sound's panel opens under: the bar's sound item, or with that left out of
+    /// the bar, the control center's icon.
+    pub(crate) fn sound_anchor(&self) -> Option<Rectangle<i32, Logical>> {
+        let find = |source| self.menu_bar.titles.iter().find(|title| title.source == source).map(|title| title.rect);
+        find(Source::Sound).or_else(|| find(Source::Control))
+    }
+
     /// Opens the menu of a title, or for a status item without one, activates it.
     fn open_menu(&mut self, title: usize, highlight_first: bool) {
         let Some(source) = self.menu_bar.titles.get(title).map(|title| title.source.clone()) else {
@@ -2026,6 +2051,10 @@ impl Nekoland {
             }
             Source::Control => {
                 self.toggle_control_center(self.menu_bar.titles[title].rect);
+                return;
+            }
+            Source::Sound => {
+                self.toggle_sound_panel();
                 return;
             }
             Source::Clock => {
@@ -2461,16 +2490,6 @@ impl Nekoland {
                 .find(|item| item.key == *key)
                 .map(|item| item.menu.iter().map(Entry::from_menu).collect())
                 .unwrap_or_default(),
-            Source::Sound => match self.menu_bar.sound {
-                Some(volume) => vec![
-                    Entry::note(format!("音量 {}%", volume.percent)),
-                    Entry::separator(),
-                    Entry::item("調高音量", Command::VolumeUp),
-                    Entry::item("調低音量", Command::VolumeDown),
-                    Entry::item("靜音", Command::Mute).checked(volume.muted),
-                ],
-                None => Vec::new(),
-            },
             Source::Network => match &self.menu_bar.network {
                 Some(network) => {
                     let kind = if network.wireless { "Wi-Fi" } else { "乙太網路" };
@@ -2514,9 +2533,12 @@ impl Nekoland {
                 Entry::separator(),
                 Entry::item("停止分享", Command::Spawn("nekoland-screenshare stop".into())),
             ],
-            Source::Control | Source::Notifications | Source::Clock | Source::Recording | Source::Stats(_) => {
-                Vec::new()
-            }
+            Source::Control
+            | Source::Sound
+            | Source::Notifications
+            | Source::Clock
+            | Source::Recording
+            | Source::Stats(_) => Vec::new(),
         }
     }
 
@@ -2528,6 +2550,7 @@ impl Nekoland {
         match &self.menu_bar.popup {
             Some(Popup::Menu(open)) => open.title == Some(title),
             Some(Popup::Control(_)) => *source == Source::Control,
+            Some(Popup::Sound(_)) => *source == Source::Sound,
             Some(Popup::Notifications(_)) => source.opens_notifications(),
             Some(Popup::Clock(_)) => *source == Source::Clock,
             Some(Popup::Stats(panel)) => matches!(source, Source::Stats(view) if view.owns(panel.view)),
@@ -2541,6 +2564,7 @@ impl Nekoland {
         match &self.menu_bar.popup {
             Some(Popup::Menu(open)) => open.title.is_some(),
             Some(Popup::Control(control)) => !control.dragging(),
+            Some(Popup::Sound(panel)) => !panel.dragging(),
             Some(Popup::Stats(_)) => !self.menu_bar.stats.dragging(),
             Some(_) => true,
             None => false,
@@ -2601,6 +2625,7 @@ impl Nekoland {
         }
         let taken = match &self.menu_bar.popup {
             Some(Popup::Control(_)) => self.control_press(local),
+            Some(Popup::Sound(_)) => self.sound_press(local),
             Some(Popup::Stats(_)) => self.stats_press(local),
             Some(Popup::Notifications(_)) => self.notification_center_press(local),
             Some(Popup::Clock(_)) => self.clock_panel_press(local) || self.clock_panel_pinned(),
@@ -2642,6 +2667,7 @@ impl Nekoland {
         }
         match &self.menu_bar.popup {
             Some(Popup::Control(_)) => return self.control_motion(local),
+            Some(Popup::Sound(_)) => return self.sound_motion(local),
             Some(Popup::Stats(_)) => return self.stats_motion(local),
             Some(Popup::Notifications(_)) => return self.notification_center_motion(local),
             Some(Popup::Clock(_)) => return self.clock_panel_motion(local),
@@ -2700,6 +2726,7 @@ impl Nekoland {
         };
         match &self.menu_bar.popup {
             Some(Popup::Control(_)) => return self.control_release(local),
+            Some(Popup::Sound(_)) => return self.sound_release(local),
             Some(Popup::Stats(_)) => return self.stats_release(local),
             Some(Popup::Notifications(_)) => return self.notification_center_release(local),
             Some(Popup::Clock(_)) => return self.clock_panel_release(local),
@@ -3046,9 +3073,6 @@ impl Nekoland {
             Command::Dock(command) => self.run_dock_command(command),
             Command::Desktop(command) => self.run_desktop_command(command),
             Command::Apps(command) => self.run_apps_command(command),
-            Command::VolumeUp => config::spawn(&self.config.volume_up),
-            Command::VolumeDown => config::spawn(&self.config.volume_down),
-            Command::Mute => config::spawn(&self.config.volume_mute),
             Command::Spawn(command) => config::spawn(&command),
             Command::ShowDesktop => self.toggle_show_desktop(),
         }

@@ -464,6 +464,18 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         "apps" => state.show_apps(""),
         // As a click on the menu bar's clock: opens the Notification Center, or closes it.
         "notification-center" => state.toggle_notification_center(),
+        // As a click on the menu bar's sound item: opens the sound's panel, or closes it.
+        "sound" => state.toggle_sound_panel(),
+        // `bar-click X Y`: a click at that point of the display on the bar or the panel it
+        // has open, for what tests them without a pointer.
+        click if click.starts_with("bar-click ") => {
+            let mut at = click["bar-click ".len()..].split_whitespace().map(str::parse::<f64>);
+            let (Some(Ok(x)), Some(Ok(y))) = (at.next(), at.next()) else {
+                return Some(format!("not a point: {click}\n"));
+            };
+            state.menu_bar_press((x, y).into(), false);
+            state.menu_bar_release((x, y).into());
+        }
         "lock" => state.lock_screen(),
         open if open.starts_with("lock-open ") => state.open_from_lock(&open["lock-open ".len()..]),
         "sleep" => state.sleep(),

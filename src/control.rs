@@ -22,37 +22,38 @@ use crate::{
         colors, font, network_icon, show_text, sound_icon, Colors, Overlay, Popup, MENU_BAR_HEIGHT, MENU_RADIUS,
     },
     privacy::{self, InUse},
-    system::{self, AudioDevice, Network, Player, Volume, Wifi},
+    sound::{self, Device, Target},
+    system::{self, Network, Player, Volume, Wifi},
     text::{self, Picture},
     Nekoland,
 };
 
-const WIDTH: i32 = 320;
-const PADDING: i32 = 12;
-const GAP: i32 = 8;
+pub(crate) const WIDTH: i32 = 320;
+pub(crate) const PADDING: i32 = 12;
+pub(crate) const GAP: i32 = 8;
 const TILE_HEIGHT: i32 = 52;
-const GROUP_HEIGHT: i32 = 64;
+pub(crate) const GROUP_HEIGHT: i32 = 64;
 /// A group's second slider, under its first.
 const SLIDER_ROW: i32 = 32;
 const IN_USE_ROW: i32 = 22;
 /// The output's row in its group, and the group's padding around it.
 const OUTPUT_ROW: i32 = 36;
-const INSET: i32 = 4;
+pub(crate) const INSET: i32 = 4;
 /// A row of the lists that open, the networks and the outputs, and the rule above the last.
-const LIST_ROW: i32 = 30;
-const LIST_RULE: i32 = 9;
+pub(crate) const LIST_ROW: i32 = 30;
+pub(crate) const LIST_RULE: i32 = 9;
 const PLAYER_HEIGHT: i32 = 64;
 const ART: i32 = 40;
 const BUTTON: i32 = 28;
 const ICON: i32 = 16;
 /// A slider's knob, its radius.
-const KNOB: i32 = 7;
+pub(crate) const KNOB: i32 = 7;
 pub(crate) const OPEN_TIME: f64 = 0.16;
-const EXPAND_TIME: f64 = 0.2;
+pub(crate) const EXPAND_TIME: f64 = 0.2;
 /// How much a tile shrinks while pressed.
 const PRESSED_SCALE: f64 = 0.97;
 /// How often a dragged slider tells the system, which takes a process each time.
-const SET_EVERY: Duration = Duration::from_millis(50);
+pub(crate) const SET_EVERY: Duration = Duration::from_millis(50);
 /// How often what the panel shows is read again while it is open.
 const READ_EVERY: Duration = Duration::from_secs(2);
 
@@ -69,6 +70,8 @@ enum Part {
     WifiPower,
     WifiSettings,
     Brightness,
+    /// The sound's title, which opens its panel.
+    Sound,
     Mute,
     Volume,
     MicrophoneMute,
@@ -107,10 +110,7 @@ enum List {
 /// What is read off the compositor's thread, when the panel opens and every `READ_EVERY`.
 struct Found {
     brightness: Option<u32>,
-    /// The sound outputs and inputs.
-    devices: (Vec<AudioDevice>, Vec<AudioDevice>),
     wifi: Option<Wifi>,
-    microphone: Option<Volume>,
     player: Option<Player>,
 }
 
@@ -126,8 +126,8 @@ struct Shown {
     volume: Option<Volume>,
     microphone: Option<Volume>,
     brightness: Option<u32>,
-    sinks: Vec<AudioDevice>,
-    sources: Vec<AudioDevice>,
+    sinks: Vec<Device>,
+    sources: Vec<Device>,
     player: Option<Player>,
     /// How far each list is open, in thousandths.
     wifi_open: u32,
@@ -147,8 +147,8 @@ pub struct ControlCenter {
     has_volume: bool,
     bluetooth: bool,
     brightness: Option<u32>,
-    sinks: Vec<AudioDevice>,
-    sources: Vec<AudioDevice>,
+    sinks: Vec<Device>,
+    sources: Vec<Device>,
     wifi: Option<Wifi>,
     microphone: Option<Volume>,
     player: Option<Player>,
@@ -169,16 +169,16 @@ pub struct ControlCenter {
     id: Id,
 }
 
-/// The wells the panel's parts sit in, each with its title, and the parts, all from the
+/// The wells a panel's parts sit in, each with its title, and the parts, all from the
 /// panel's corner.
-struct Layout {
-    height: i32,
-    groups: Vec<(Rectangle<i32, Logical>, Option<&'static str>)>,
-    parts: Vec<(Part, Rectangle<i32, Logical>)>,
+pub(crate) struct Layout<Part> {
+    pub(crate) height: i32,
+    pub(crate) groups: Vec<(Rectangle<i32, Logical>, Option<&'static str>)>,
+    pub(crate) parts: Vec<(Part, Rectangle<i32, Logical>)>,
 }
 
-impl Layout {
-    fn find(&self, part: Part) -> Option<Rectangle<i32, Logical>> {
+impl<Part: Copy + PartialEq> Layout<Part> {
+    pub(crate) fn find(&self, part: Part) -> Option<Rectangle<i32, Logical>> {
         self.parts
             .iter()
             .find(|(found, _)| *found == part)
@@ -211,9 +211,7 @@ fn recording(in_use: InUse) -> Vec<(&'static str, (f64, f64, f64))> {
 fn read_found() -> Found {
     Found {
         brightness: system::read_brightness(),
-        devices: system::read_audio_devices(),
         wifi: system::read_wifi(),
-        microphone: system::read_volume(system::DEFAULT_SOURCE),
         player: system::read_player(),
     }
 }
@@ -287,7 +285,7 @@ impl ControlCenter {
         self.hovered = None;
     }
 
-    fn layout(&self) -> Layout {
+    fn layout(&self) -> Layout<Part> {
         let inner = WIDTH - PADDING * 2;
         let mut groups = Vec::new();
         let mut parts = Vec::new();
@@ -347,16 +345,10 @@ impl ControlCenter {
             });
         }
 
-        // A slider: its icon at the left, its value, then its track; the part is the track,
-        // where the knob can go, which stays within the line. A group's padding, then the
-        // design language's 8 either side of the widest value.
-        let start = 12 + ICON + 8 + value_width() + 8 + KNOB;
         let slider = |parts: &mut Vec<_>, icon: Option<Part>, track: Part, row: i32| {
-            if let Some(icon) = icon {
-                parts.push((icon, rect(PADDING + 8, row, 24, 24)));
-            }
-            // The line stops a group's padding from the well's edge.
-            parts.push((track, rect(PADDING + start, row, inner - start - 12 - KNOB, 24)));
+            let (icon_area, track_area) = slider_row(row);
+            parts.extend(icon.map(|icon| (icon, icon_area)));
+            parts.push((track, track_area));
         };
         if self.brightness.is_some() {
             groups.push((rect(PADDING, y, inner, GROUP_HEIGHT), Some("顯示器")));
@@ -371,6 +363,7 @@ impl ControlCenter {
         if shown > 0 {
             let height = GROUP_HEIGHT + SLIDER_ROW * (shown - 1);
             groups.push((rect(PADDING, y, inner, height), Some("聲音")));
+            parts.push((Part::Sound, rect(PADDING, y, inner, 28)));
             let mut at = y + 30;
             for (_, icon, track) in sliders.iter().filter(|(shown, ..)| *shown) {
                 slider(&mut parts, Some(*icon), *track, at);
@@ -624,13 +617,9 @@ impl ControlCenter {
                     } else {
                         f64::from(level.min(100)) / 100.0
                     };
-                    draw_slider(&cr, &colors, shown.dark, (x, center, w), level);
-                    let value = value_layout(&cr, &format!("{:.0}%", level * 100.0));
-                    let (width, height) = value.pixel_size();
-                    cr.set_source_rgb(colors.ink_3.0, colors.ink_3.1, colors.ink_3.2);
-                    cr.move_to(x - f64::from(KNOB + 8 + width), center - f64::from(height) / 2.0);
-                    pangocairo::functions::show_layout(&cr, &value);
+                    draw_valued_slider(&cr, &colors, shown.dark, *area, level);
                 }
+                Part::Sound => draw_chevron(&cr, x + w - 16.0, y + 18.0, 0.0, colors.ink_3),
                 Part::Output | Part::Input => {
                     let (devices, open) = match part {
                         Part::Output => (&shown.sinks, shown.output_open),
@@ -891,7 +880,7 @@ fn draw_speaker(cr: &Context, x: f64, center: f64, color: (f64, f64, f64)) {
 }
 
 /// A slider's value, its digits all as wide.
-fn value_layout(cr: &Context, value: &str) -> pango::Layout {
+pub(crate) fn value_layout(cr: &Context, value: &str) -> pango::Layout {
     let layout = text::new_layout(cr);
     layout.set_font_description(Some(&font("", 10.0)));
     layout.set_text(value);
@@ -910,6 +899,28 @@ fn value_width() -> i32 {
         return 0;
     };
     value_layout(&cr, "100%").pixel_size().0
+}
+
+/// Where a slider's icon and its track go in a row at `y` of a well as wide as the panel:
+/// the icon at the left, the value, then the track. The track is where the knob can go, which
+/// stays within the line: a group's padding, then the design language's 8 either side of the
+/// widest value, and the line stops a group's padding from the well's edge.
+pub(crate) fn slider_row(y: i32) -> (Rectangle<i32, Logical>, Rectangle<i32, Logical>) {
+    let start = 12 + ICON + 8 + value_width() + 8 + KNOB;
+    let inner = WIDTH - PADDING * 2;
+    (rect(PADDING + 8, y, 24, 24), rect(PADDING + start, y, inner - start - 12 - KNOB, 24))
+}
+
+/// A slider in its row at `area`, where its knob's centre travels, with its value before it.
+pub(crate) fn draw_valued_slider(cr: &Context, colors: &Colors, dark: bool, area: Rectangle<i32, Logical>, level: f64) {
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    draw_slider(cr, colors, dark, (x, center, w), level);
+    let value = value_layout(cr, &format!("{:.0}%", level * 100.0));
+    let (width, height) = value.pixel_size();
+    cr.set_source_rgb(colors.ink_3.0, colors.ink_3.1, colors.ink_3.2);
+    cr.move_to(x - f64::from(KNOB + 8 + width), center - f64::from(height) / 2.0);
+    pangocairo::functions::show_layout(cr, &value);
 }
 
 /// A track, filled in ink as far as `level`, with its knob there. `x` and `width` are where
@@ -987,18 +998,17 @@ impl Nekoland {
         let in_use = self.menu_bar.in_use;
         let quiet = self.notices.quiet;
         let (night, night_available) = (self.night_shift, self.night_shift_available);
+        // The sound is the bar's, which hears of it as it changes.
+        let mixer = self.menu_bar.mixer.clone().unwrap_or_default();
         let Some(control) = self.menu_bar.control_mut() else {
             return;
         };
+        control.microphone = mixer.input().map(|device| device.volume);
+        (control.sinks, control.sources) = (mixer.sinks, mixer.sources);
         if let Some(found) = control.found.as_ref().and_then(|found| found.try_iter().last()) {
-            let dragging = control.dragging.map(|(part, _)| part);
-            if dragging != Some(Part::Brightness) {
+            if control.dragging.map(|(part, _)| part) != Some(Part::Brightness) {
                 control.brightness = found.brightness;
             }
-            if dragging != Some(Part::Microphone) {
-                control.microphone = found.microphone;
-            }
-            (control.sinks, control.sources) = found.devices;
             control.wifi = found.wifi;
             control.player = found.player;
             if control.wifi.is_none() && control.open == Some(List::Wifi) {
@@ -1112,6 +1122,8 @@ impl Nekoland {
             if let Some(control) = self.menu_bar.control_mut() {
                 control.dragging = None;
             }
+            // What was read of the sound while its slider was dragged was left out.
+            sound::look_again();
             return;
         }
         let under = self.control_local(local).and_then(|at| control.part_at(at));
@@ -1127,7 +1139,6 @@ impl Nekoland {
     /// Moves the dragged slider to the pointer, and tells the system every so often, and
     /// when it is let go, `last`.
     fn control_drag(&mut self, at: Point<i32, Logical>, last: bool) {
-        let volume = self.menu_bar.sound;
         let Some(control) = self.menu_bar.control_mut() else {
             return;
         };
@@ -1150,40 +1161,8 @@ impl Nekoland {
                     config::spawn(&format!("brightnessctl --class=backlight set {percent}%"));
                 }
             }
-            Part::Microphone => {
-                let muted = control.microphone.is_some_and(|volume| volume.muted);
-                control.microphone = Some(Volume {
-                    percent,
-                    muted: false,
-                });
-                if tell {
-                    system::run(
-                        "wpctl",
-                        &["set-volume", system::DEFAULT_SOURCE, &format!("{percent}%")],
-                    );
-                    if muted {
-                        system::run("wpctl", &["set-mute", system::DEFAULT_SOURCE, "0"]);
-                    }
-                }
-            }
-            _ => {
-                if tell {
-                    // As on the Mac, sliding the volume up unmutes it.
-                    let unmute = if volume.is_some_and(|volume| volume.muted) {
-                        " && wpctl set-mute @DEFAULT_AUDIO_SINK@ 0"
-                    } else {
-                        ""
-                    };
-                    config::spawn(&format!(
-                        "wpctl set-volume @DEFAULT_AUDIO_SINK@ {percent}%{unmute}"
-                    ));
-                }
-                self.menu_bar.sound = Some(Volume {
-                    percent,
-                    muted: false,
-                });
-                self.menu_bar.items_revision += 1;
-            }
+            Part::Microphone => self.set_sound_volume(Target::Input, percent, tell),
+            _ => self.set_sound_volume(Target::Output, percent, tell),
         }
     }
 
@@ -1238,33 +1217,15 @@ impl Nekoland {
                 self.menu_bar.popup = None;
                 config::spawn(SCREENSHOT);
             }
-            Part::Mute => {
-                config::spawn(&self.config.volume_mute);
-                if let Some(volume) = self.menu_bar.sound.as_mut() {
-                    volume.muted = !volume.muted;
-                    self.menu_bar.items_revision += 1;
-                }
-            }
-            Part::MicrophoneMute => {
-                system::run("wpctl", &["set-mute", system::DEFAULT_SOURCE, "toggle"]);
-                if let Some(volume) = control.microphone.as_mut() {
-                    volume.muted = !volume.muted;
-                }
-            }
+            Part::Sound => self.toggle_sound_panel(),
+            Part::Mute => self.toggle_sound_mute(Target::Output),
+            Part::MicrophoneMute => self.toggle_sound_mute(Target::Input),
             Part::Output => control.toggle(List::Output),
             Part::Input => control.toggle(List::Input),
             Part::Sink(index) | Part::Source(index) => {
-                let (devices, list) = match part {
-                    Part::Sink(_) => (&mut control.sinks, List::Output),
-                    _ => (&mut control.sources, List::Input),
-                };
-                if let Some(id) = devices.get(index).map(|device| device.id) {
-                    system::run("wpctl", &["set-default", &id.to_string()]);
-                    for (other, device) in devices.iter_mut().enumerate() {
-                        device.default = other == index;
-                    }
-                }
-                control.toggle(list);
+                let input = matches!(part, Part::Source(_));
+                control.toggle(if input { List::Input } else { List::Output });
+                self.choose_sound_device(input, index);
             }
             Part::Previous | Part::PlayPause | Part::Next => {
                 let Some(player) = control.player.as_mut() else {
