@@ -785,8 +785,32 @@ fn serve(
     }
     // Status items by key, with the bus name and path to reach them.
     let mut items: HashMap<String, (String, String)> = HashMap::new();
+    // Items that registered but did not answer, by bus name and path: how many times they were
+    // asked and when to ask again. Fcitx5 registers as it starts and may answer only after
+    // METHOD_TIMEOUT; it says nothing again until its icon changes, which may be never.
+    let mut unread: HashMap<(String, String), (u32, Instant)> = HashMap::new();
 
-    for request in requests {
+    loop {
+        let soonest = unread.values().map(|(_, due)| *due).min();
+        let request = match soonest {
+            Some(due) => match requests.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    let ready: Vec<(String, String)> =
+                        unread.iter().filter(|(_, (_, due))| *due <= now).map(|(item, _)| item.clone()).collect();
+                    for (bus, path) in ready {
+                        read_or_retry(&connection, &mut items, &mut unread, &registered, &events, bus, path);
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match requests.recv() {
+                Ok(request) => request,
+                Err(_) => break,
+            },
+        };
         match request {
             Request::Actions(app_id) => {
                 let path = application_path(&app_id);
@@ -869,13 +893,7 @@ fn serve(
                     keys.push((bus.clone(), path.clone()));
                 }
                 for (bus, path) in keys {
-                    match read_item(&connection, &bus, &path) {
-                        Some(item) => {
-                            items.insert(item.key.clone(), (bus, path));
-                            let _ = events.send(Event::Item(item));
-                        }
-                        None => tracing::debug!("status item {bus}{path} could not be read"),
-                    }
+                    read_or_retry(&connection, &mut items, &mut unread, &registered, &events, bus, path);
                 }
             }
             Request::NotificationClosed { id, reason } => {
@@ -897,6 +915,8 @@ fn serve(
                 );
             }
             Request::Gone(name) => {
+                unread.retain(|(bus, _), _| *bus != name);
+                registered.lock().unwrap().retain(|known| !known.starts_with(&format!("{name}/")));
                 let gone: Vec<String> = items
                     .iter()
                     .filter(|(_, (bus, _))| *bus == name)
@@ -910,6 +930,40 @@ fn serve(
             }
         }
     }
+}
+
+/// How many times a status item that registered is asked for what it shows before it is
+/// given up on, and how long the first wait is; each wait is twice the one before.
+const ITEM_READS: u32 = 8;
+const FIRST_REREAD: Duration = Duration::from_millis(500);
+
+/// Reads a status item and tells the menu bar of it; one that registered but did not answer
+/// is asked again later.
+fn read_or_retry(
+    connection: &Connection,
+    items: &mut HashMap<String, (String, String)>,
+    unread: &mut HashMap<(String, String), (u32, Instant)>,
+    registered: &Mutex<Vec<String>>,
+    events: &Sender<Event>,
+    bus: String,
+    path: String,
+) {
+    let place = (bus, path);
+    let Some(item) = read_item(connection, &place.0, &place.1) else {
+        let key = format!("{}{}", place.0, place.1);
+        let asked = unread.get(&place).map_or(0, |(asked, _)| *asked) + 1;
+        if asked < ITEM_READS && !items.contains_key(&key) && registered.lock().unwrap().contains(&key) {
+            tracing::debug!("status item {key} did not answer; asking again");
+            unread.insert(place, (asked, Instant::now() + FIRST_REREAD * (1 << asked.min(6))));
+        } else {
+            tracing::debug!("status item {key} could not be read");
+            unread.remove(&place);
+        }
+        return;
+    };
+    unread.remove(&place);
+    items.insert(item.key.clone(), place);
+    let _ = events.send(Event::Item(item));
 }
 
 /// Where a GtkApplication exports its actions: its ID as a path.

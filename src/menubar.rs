@@ -67,6 +67,8 @@ const CLOCK_PADDING: i32 = 8;
 const CLOCK_FILL_ALPHA: f64 = 0.12;
 const CLOCK_OUTLINE_ALPHA: f64 = 0.5;
 const STATUS_ICON: i32 = 18;
+/// What a status item shows when its own icon cannot be found or read.
+const FALLBACK_STATUS_ICON: &str = "application-x-executable-symbolic";
 const LOGO: f64 = 16.0;
 /// A menu's rows, separators and text are as GTK's popover menus are, so that every menu
 /// is one size.
@@ -769,10 +771,14 @@ impl MenuBar {
                 let (width, height, argb) = pixmap?;
                 text::pixmap_icon(*width, *height, argb)
             });
-        if text::icon_waits() == waits {
+        // One not found is looked for again as the bar is next drawn, rather than left out
+        // until the program changes it, which an input method may never do.
+        let found = text::icon_waits() == waits;
+        if icon.is_some() && found {
             self.icons.insert(cache_key, icon.clone());
         }
-        icon
+        // Still a place to click for its menu, not a gap, while its own cannot be shown.
+        icon.or_else(|| found.then(|| text::named_icon(FALLBACK_STATUS_ICON, "", STATUS_ICON, tint)).flatten())
     }
 
     /// Lays the bar out and draws it, its text for a `dark` background, on glass when it has

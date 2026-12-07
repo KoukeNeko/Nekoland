@@ -463,12 +463,15 @@ pub fn picture_waited() {
 fn decoded_icon(key: DecodeKey, svg: Option<String>) -> Option<Pixels> {
     let mut decoded = DECODED.lock().unwrap();
     match decoded.get(&key) {
-        Some(Some(pixels)) => return pixels.clone(),
+        Some(Some(Some(pixels))) => return Some(pixels.clone()),
+        // A loader that failed, as glycin's sandboxed one may on a busy machine, is tried
+        // again a while later: kept failed, a status icon was gone for the whole session.
+        Some(Some(None)) if !failed_long_ago(&key) => return None,
         Some(None) => {
             ICON_WAITS.set(ICON_WAITS.get() + 1);
             return None;
         }
-        None => {}
+        Some(Some(None)) | None => {}
     }
     let jobs = icon_jobs()?;
     let bytes: usize = decoded.values().flatten().flatten().map(|(bytes, ..)| bytes.len()).sum();
@@ -482,6 +485,20 @@ fn decoded_icon(key: DecodeKey, svg: Option<String>) -> Option<Pixels> {
         ICON_WAITS.set(ICON_WAITS.get() + 1);
     }
     None
+}
+
+/// When each icon that could not be decoded failed, and how long before it is tried again.
+static FAILED: Mutex<BTreeMap<DecodeKey, std::time::Instant>> = Mutex::new(BTreeMap::new());
+const DECODE_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the icon failed long enough ago to be decoded again; it is then forgotten as failed.
+fn failed_long_ago(key: &DecodeKey) -> bool {
+    let mut failed = FAILED.lock().unwrap();
+    let again = failed.get(key).is_none_or(|at| at.elapsed() >= DECODE_RETRY);
+    if again {
+        failed.remove(key);
+    }
+    again
 }
 
 type IconJob = (DecodeKey, Option<String>);
@@ -516,6 +533,9 @@ fn icon_jobs() -> Option<&'static std::sync::mpsc::Sender<IconJob>> {
                         .inspect_err(|err| tracing::warn!("{}: {err}", path.display()))
                         .ok()
                         .map(|pixbuf| crate::stacks::pixbuf_pixels(&pixbuf));
+                    if read.is_none() {
+                        FAILED.lock().unwrap().insert(key.clone(), std::time::Instant::now());
+                    }
                     DECODED.lock().unwrap().insert(key, Some(read));
                     redraw_soon();
                 })
