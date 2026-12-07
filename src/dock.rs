@@ -3307,7 +3307,17 @@ impl Nekoland {
         match tile {
             Tile::Apps => self.show_apps(""),
             Tile::App { app_id, running, .. } => {
-                if running {
+                // Already in front with the keyboard: a click puts its windows away, as on
+                // Windows' taskbar.
+                let in_front = self
+                    .focused_window()
+                    .is_some_and(|window| window_names(&window).1.eq_ignore_ascii_case(&app_id));
+                if in_front {
+                    let same = |window: &&Window| window_names(window).1.eq_ignore_ascii_case(&app_id);
+                    for window in self.space.elements().filter(same).cloned().collect::<Vec<_>>() {
+                        self.minimize(&window);
+                    }
+                } else if running {
                     self.bring_app(&app_id);
                 } else {
                     self.launch_app(&app_id);
