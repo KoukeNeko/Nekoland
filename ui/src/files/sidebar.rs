@@ -62,6 +62,8 @@ enum Target {
     Volume(gio::Volume),
     /// A Hamasen server not mounted yet: clicking mounts it.
     Hamasen(Server),
+    /// Sets a new server up.
+    Add,
 }
 
 pub struct Sidebar {
@@ -222,9 +224,9 @@ impl Sidebar {
                     }
                 }
                 Some("伺服器") => {
-                    if !section.is_empty() {
-                        headers.push((targets.len() as i32, "伺服器"));
-                    }
+                    // Always there, with its last row: the way to the first server, which the
+                    // menu bar's 前往 alone showed.
+                    headers.push((targets.len() as i32, "伺服器"));
                     for place in section {
                         let (Location::Folder(file), Some(id)) = (place.location, place.hamasen) else {
                             continue;
@@ -260,6 +262,8 @@ impl Sidebar {
                         }
                         targets.push(Target::Go(to));
                     }
+                    self.add_plain_row(&gio::ThemedIcon::new("list-add-symbolic").upcast(), "新增伺服器⋯");
+                    targets.push(Target::Add);
                 }
                 Some(title) => {
                     if !section.is_empty() {
@@ -524,9 +528,26 @@ impl Sidebar {
         line
     }
 
-    /// The menu of the row just added for a server: changing it or taking it off the list.
+    /// The menu of the row just added for a server: changing it or taking it off the list;
+    /// and a button in the row that changes it, which the menu alone kept out of sight.
     fn add_server_menu(&self, server: &Server) {
         let Some(row) = self.list.last_child() else { return };
+        let line = row.downcast_ref::<gtk::ListBoxRow>().and_then(|row| row.child()).and_downcast::<gtk::Box>();
+        if let Some(line) = line {
+            let edit = gtk::Button::builder()
+                .icon_name("document-edit-symbolic")
+                .tooltip_text("編輯伺服器")
+                .css_classes(["flat", "circular", "nf-eject"])
+                .valign(gtk::Align::Center)
+                .build();
+            let (win, edited) = (self.win.clone(), server.clone());
+            edit.connect_clicked(move |_| {
+                if let Some(win) = win.upgrade() {
+                    hamasen::edit(&win, Some(&edited));
+                }
+            });
+            line.append(&edit);
+        }
         let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let (win, server, row_weak) = (self.win.clone(), server.clone(), row.downgrade());
         click.connect_pressed(move |_, _, x, y| {
@@ -578,6 +599,7 @@ impl Sidebar {
                     pane.focus_content();
                 }
             }
+            Target::Add => hamasen::edit(&win, None),
             Target::Hamasen(server) => {
                 if hamasen::connecting(&server.id) {
                     return;
