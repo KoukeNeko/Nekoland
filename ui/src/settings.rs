@@ -6,6 +6,7 @@
 mod alert;
 mod apt;
 mod program;
+mod rest;
 mod backup;
 mod bluetooth;
 mod display;
@@ -402,6 +403,11 @@ fn main() -> glib::ExitCode {
         }
         app.activate();
         0
+    });
+    // What starting read in and nothing runs again goes back to the system, as does what gathers.
+    glib::timeout_add_seconds_local(30, || {
+        rest::hand_back();
+        glib::ControlFlow::Continue
     });
     let code = app.run();
     for monitor in SOUND_MONITOR.take().into_iter().chain(wifi::NETWORK_MONITORS.take()) {

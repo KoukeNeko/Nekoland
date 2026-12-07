@@ -21,6 +21,7 @@ mod details;
 #[path = "tasks/gpu.rs"]
 mod gpu;
 mod ipc;
+mod rest;
 #[path = "tasks/perf.rs"]
 mod perf;
 #[path = "tasks/proc.rs"]
@@ -1109,10 +1110,7 @@ impl Tasks {
             services.clear();
         }
         // What that freed goes back to the system, which the allocator would keep otherwise.
-        #[cfg(target_env = "gnu")]
-        unsafe {
-            libc::malloc_trim(0);
-        }
+        rest::hand_back();
         let place = self.stack.visible_child().and_downcast::<adw::Bin>();
         let put = |child: &gtk::Widget| {
             if let Some(place) = &place {
@@ -1972,6 +1970,11 @@ fn main() -> glib::ExitCode {
         None => {
             Tasks::open(app);
         }
+    });
+    // What starting read in and nothing runs again goes back to the system, as does what gathers.
+    glib::timeout_add_seconds_local(30, || {
+        rest::hand_back();
+        glib::ControlFlow::Continue
     });
     app.run()
 }

@@ -29,6 +29,7 @@ macro_rules! on {
 
 mod alert;
 mod program;
+mod rest;
 mod secrets;
 mod browse;
 mod focus;
@@ -311,6 +312,11 @@ fn main() -> glib::ExitCode {
                 show_item(app, file);
             }
         }
+    });
+    // What starting read in and nothing runs again goes back to the system, as does what gathers.
+    glib::timeout_add_seconds_local(30, || {
+        rest::hand_back();
+        glib::ControlFlow::Continue
     });
     app.run()
 }

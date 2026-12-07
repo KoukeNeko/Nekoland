@@ -1,5 +1,7 @@
 #![allow(irrefutable_let_patterns)]
 
+#[path = "../ui/src/rest.rs"]
+mod rest;
 mod appgrid;
 mod arrange;
 mod agenda;
@@ -257,18 +259,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     lock::watch_idle(&event_loop.handle());
     // glibc keeps what was freed inside its heap: after the graphics driver has compiled the
-    // shaders that is 4 MB, and more once windows have come and gone.
-    #[cfg(target_env = "gnu")]
+    // shaders that is 4 MB, and more once windows have come and gone. And the driver's
+    // compiler, which ran for those shaders alone, stays mapped: over 100 MB of it.
     {
         use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
         const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
         let trim = event_loop.handle().insert_source(Timer::from_duration(EVERY), |_, _, _| {
-            // SAFETY: hands free pages back to the kernel; no allocation is touched.
-            unsafe { libc::malloc_trim(0) };
+            rest::hand_back();
             TimeoutAction::ToDuration(EVERY)
         });
         if let Err(err) = trim {
-            tracing::warn!("the heap is not trimmed: {err}");
+            tracing::warn!("nothing is handed back at rest: {err}");
         }
     }
     text::watch_applications();
