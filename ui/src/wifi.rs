@@ -678,11 +678,22 @@ fn refill(page: &adw::PreferencesPage, shown: &Rc<WifiPage>) -> Rc<dyn Fn()> {
     })
 }
 
+/// Starts a program that tells of changes for as long as it runs, its output to read. It ends
+/// with Settings however Settings ends: one killed, or left without its display, stops nothing
+/// itself, and its monitors stayed behind.
+pub(crate) fn start_monitor(argv: &[&std::ffi::OsStr]) -> Result<gio::Subprocess, glib::Error> {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE);
+    launcher.set_child_setup(|| unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+    });
+    launcher.spawn(argv)
+}
+
 /// Fills `page` again with `fill` as `nmcli monitor` says NetworkManager changed, once it
 /// has been quiet for half a second.
 pub(crate) fn follow_network(page: &adw::PreferencesPage, fill: impl Fn(&adw::PreferencesPage) + 'static) {
     let argv = ["nmcli", "monitor"].map(std::ffi::OsStr::new);
-    let child = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
+    let child = match start_monitor(&argv) {
         Ok(child) => child,
         Err(err) => {
             eprintln!("nmcli monitor: {err}");

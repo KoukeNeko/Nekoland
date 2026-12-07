@@ -16,7 +16,7 @@ pub(crate) fn sound_page() -> adw::PreferencesPage {
 /// restarted PipeWire ends the monitor, which starts again while the page is there.
 pub(crate) fn follow_devices(page: &adw::PreferencesPage, shown: Rc<SoundPage>) {
     let argv = ["pw-dump", "--monitor", "--no-colors"].map(std::ffi::OsStr::new);
-    let child = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
+    let child = match crate::wifi::start_monitor(&argv) {
         Ok(child) => child,
         Err(err) => {
             eprintln!("pw-dump --monitor: {err}");
