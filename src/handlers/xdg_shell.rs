@@ -406,13 +406,18 @@ impl Nekoland {
         else {
             return;
         };
-        let Some(output_geo) = self.space.output_geometry(&output) else {
+        // A menu stays off the menu bar and the Dock, which are drawn over it; a window that
+        // fills the display has neither over it.
+        let Some(mut target) = (if self.is_fullscreen(window) {
+            self.space.output_geometry(&output)
+        } else {
+            self.usable_area_on(&output)
+        }) else {
             return;
         };
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = output_geo;
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
 
