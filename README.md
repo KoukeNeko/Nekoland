@@ -916,6 +916,7 @@ scale each of its sizes is drawn at when the settings name none, `sun` today's
 sunset and sunrise where the time zone is, `stream-mode WIDTHxHEIGHT@HZ` the size a
 Sunshine client streams at, until `stream-mode` alone ends it, `stats-names` the GPUs' and
 the sensors' names that the system readings' settings take, a kind and a tab before each,
+`stats-panel stats:sensors` opens the panel of a reading in the bar, as pressing it does,
 and `'set KEY = VALUE'` changes one setting in the file, keeping the rest of it, and puts
 it in effect, or says why not; `'unset KEY'` puts one back at its default.
 
