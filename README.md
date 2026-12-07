@@ -44,10 +44,25 @@ it at once could cut the connection. Run it again to update. Without a checkout 
 `~/.local/src/nekoland`, or `$NEKOLAND_SRC`; with a Rust older than Cargo.toml's
 `rust-version`, as on Ubuntu 24.04, it installs a newer one with rustup.
 
-It also runs in [unkernel](https://github.com/pithings/unkernel), Linux built to WebAssembly,
-on its Debian with a GPU (`npx unkernel --distro debian --display=1280x720 --gpu`, or in a
-browser `createKernel({ gpu: true, … })`), built for Debian 13 on arm64, with what it runs
-with installed there:
+## Try It on The Browser
+
+Nekoland runs in [unkernel](https://github.com/pithings/unkernel), Linux built to WebAssembly,
+with nothing to install on the computer: open
+**[unkernel.dev/?distro=debian](https://unkernel.dev/?distro=debian)**, its Debian, which has a
+GPU drawn with the browser's WebGL2, and in its Terminal window:
+
+```
+sudo apt-get update && sudo apt-get install -y curl ca-certificates
+curl -fsSL https://raw.githubusercontent.com/KoukeNeko/Nekoland/main/install.sh | sh
+nekoland
+```
+
+`install.sh` downloads the build CI made for Debian 13 on arm64, which is what that guest is,
+and Nekoland takes the page's display. Everything stays in the browser's own storage.
+
+From a terminal it is `npx unkernel --distro debian --display=1280x720 --gpu`, and from a page
+of your own `createKernel({ gpu: true, … })`. Without `install.sh`, this is what it runs with
+there:
 
 ```
 sudo apt-get install -y --no-install-recommends libseat1 libinput10 libgbm1 libegl-mesa0 \
