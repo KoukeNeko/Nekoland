@@ -1456,22 +1456,26 @@ impl<'a> Pen<'a> {
         let folder = self.layout("10.5", &facts.folder, inner);
         self.y += self.text(&folder, self.pad, self.y, self.colors.ink_3, Some(&path)) + 6.0;
         let mut height: f64 = 0.0;
-        if !facts.volume.is_empty() {
-            let volume = self.layout("10.5", &facts.volume, inner);
-            volume.set_width(-1);
-            height = self.text(&volume, self.pad, self.y, self.colors.ink_3, Some(&facts.volume));
-        }
+        // What is left of the line once the room free has its own: a long name ends in an ellipsis.
+        let mut left = inner;
         if let Some(available) = &facts.available {
             let layout = self.layout("10.5", available, inner);
             layout.set_width(-1);
             let width = f64::from(layout.pixel_size().0);
-            height = height.max(self.text(
+            left = (inner - width - 12.0).max(0.0);
+            height = self.text(
                 &layout,
                 self.pad + inner - width,
                 self.y,
                 self.colors.ink_3,
                 Some(available),
-            ));
+            );
+        }
+        if !facts.volume.is_empty() {
+            let volume = self.layout("10.5", &facts.volume, left);
+            volume.set_ellipsize(pango::EllipsizeMode::End);
+            volume.set_height(-1);
+            height = height.max(self.text(&volume, self.pad, self.y, self.colors.ink_3, Some(&facts.volume)));
         }
         self.y += height;
         if let Some(used) = facts.used {

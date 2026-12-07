@@ -452,6 +452,38 @@ evdev_event!(EvdevPosition {
 });
 evdev_event!(EvdevScroll { notches: (f64, f64) });
 
+/// A pointer's events with no device behind them, for `nekoland msg pointer`: the pointer moved
+/// to `at` on a display of `size`, then each of `buttons` pressed or let go.
+pub fn pointed(at: (i32, i32), size: (i32, i32), buttons: &[(u32, ButtonState)]) -> Vec<InputEvent<EvdevInput>> {
+    let device = EvdevDevice {
+        path: PathBuf::from("nekoland msg"),
+        name: "nekoland msg".into(),
+        keyboard: false,
+        pointer: true,
+    };
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros() as u64);
+    let range = |maximum| AbsRange { minimum: 0, maximum };
+    let moved = EvdevPosition {
+        device: device.clone(),
+        time,
+        ranges: (range(size.0), range(size.1)),
+        position: at,
+    };
+    let pressed = buttons.iter().map(|&(code, state)| InputEvent::PointerButton {
+        event: EvdevButton {
+            device: device.clone(),
+            time,
+            code,
+            state,
+        },
+    });
+    std::iter::once(InputEvent::PointerMotionAbsolute { event: moved })
+        .chain(pressed)
+        .collect()
+}
+
 impl KeyboardKeyEvent<EvdevInput> for EvdevKey {
     fn key_code(&self) -> Keycode {
         Keycode::new(self.code + XKB_KEYCODE_OFFSET)

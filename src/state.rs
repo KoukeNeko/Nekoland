@@ -433,6 +433,7 @@ impl Nekoland {
             || self.notice_covers(pos)
             || self.hover_covers(pos)
             || self.snap_assist_covers(pos)
+            || self.snap_layouts_covers(pos)
             || self.divider_covers(pos)
         {
             return None;

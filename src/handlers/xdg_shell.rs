@@ -422,7 +422,15 @@ impl Nekoland {
         target.loc -= window_geo.loc;
 
         popup.with_pending_state(|state| {
-            state.geometry = state.positioner.get_unconstrained_geometry(target);
+            let mut geometry = state.positioner.get_unconstrained_geometry(target);
+            // A menu with room neither under nor over what it came from, which its program
+            // would have cut short, is moved to show whole instead, as macOS moves its own.
+            let wanted = state.positioner.rect_size.h;
+            if geometry.size.h < wanted && wanted <= target.size.h {
+                geometry.size.h = wanted;
+                geometry.loc.y = geometry.loc.y.clamp(target.loc.y, target.loc.y + target.size.h - wanted);
+            }
+            state.geometry = geometry;
         });
     }
 }

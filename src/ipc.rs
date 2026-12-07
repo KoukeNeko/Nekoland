@@ -476,6 +476,39 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             state.menu_bar_press((x, y).into(), false);
             state.menu_bar_release((x, y).into());
         }
+        // `pointer X Y [left|right|down|up]`: the pointer moved to that point of the display,
+        // as a mouse would move it; then a click, or the left button held or let go. For what
+        // tests hovering, menus and dragging without a pointer.
+        point if point.starts_with("pointer ") => {
+            use smithay::backend::input::ButtonState::{Pressed, Released};
+            const LEFT: u32 = 0x110;
+            const RIGHT: u32 = 0x111;
+            let mut words = point["pointer ".len()..].split_whitespace();
+            let mut number = || words.next().and_then(|word| word.parse::<i32>().ok());
+            let (Some(x), Some(y)) = (number(), number()) else {
+                return Some(format!("not a point: {point}\n"));
+            };
+            let buttons: &[_] = match words.next() {
+                None => &[],
+                Some("left") => &[(LEFT, Pressed), (LEFT, Released)],
+                Some("right") => &[(RIGHT, Pressed), (RIGHT, Released)],
+                Some("down") => &[(LEFT, Pressed)],
+                Some("up") => &[(LEFT, Released)],
+                Some(other) => return Some(format!("not a button: {other}\n")),
+            };
+            let Some(size) = state
+                .space
+                .outputs()
+                .next()
+                .and_then(|output| state.space.output_geometry(output))
+                .map(|geometry| geometry.size)
+            else {
+                return Some("no display\n".to_string());
+            };
+            for event in crate::evdev::pointed((x, y), (size.w, size.h), buttons) {
+                state.process_input_event(event);
+            }
+        }
         "lock" => state.lock_screen(),
         open if open.starts_with("lock-open ") => state.open_from_lock(&open["lock-open ".len()..]),
         "sleep" => state.sleep(),

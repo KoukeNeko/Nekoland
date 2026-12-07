@@ -211,6 +211,13 @@ impl Nekoland {
             .map(|(part, _)| part)
     }
 
+    /// Whether the layouts are at `pos`: what lies under them is not pointed at through them.
+    pub fn snap_layouts_covers(&self, pos: Point<f64, Logical>) -> bool {
+        self.snap_layouts
+            .as_ref()
+            .is_some_and(|snap| snap.rect.to_f64().contains(pos))
+    }
+
     pub fn snap_layouts_motion(&mut self, pos: Point<f64, Logical>) {
         if self.snap_layouts.is_none() {
             // The button the pointer is on; one it stays on keeps its time.
