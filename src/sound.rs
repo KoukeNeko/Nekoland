@@ -203,6 +203,15 @@ fn parse(list: &str, info: &str) -> Option<Mixer> {
     })
 }
 
+/// The volume after the wheel turned `amount` over its slider: up is louder, two in a hundred
+/// for a notch as in Windows, and one for the least a touchpad turns.
+fn wheeled(percent: u32, amount: f64) -> u32 {
+    const NOTCH: f64 = 15.0;
+    let change = -amount * 2.0 / NOTCH;
+    let change = if change.abs() < 1.0 { change.signum() } else { change.round() };
+    (f64::from(percent.min(100)) + change).clamp(0.0, 100.0) as u32
+}
+
 /// Whether a line of `pactl subscribe` tells of something the mixer shows: an output, an
 /// input, a stream that plays, or the defaults, which are the server's. Not the clients:
 /// each time the sound is read here is one that comes and goes.
@@ -815,11 +824,19 @@ impl Nekoland {
         }
     }
 
-    /// The wheel over the panel scrolls what it holds. Returns whether it was over it.
+    /// The wheel over a slider turns it, as on the Mac and in Windows, and elsewhere over the
+    /// panel scrolls what it holds. Returns whether it was over it.
     pub fn sound_scroll(&mut self, pos: Point<f64, Logical>, amount: f64) -> bool {
         let inside = self.local(pos).and_then(|local| self.sound_panel_at(local)).is_some_and(|(_, inside)| inside);
         if !inside || !self.menu_bar_shown() {
             return false;
+        }
+        if let Some(Part::Volume(target)) = self.local(pos).and_then(|local| self.sound_part_at(local)) {
+            let volume = self.menu_bar.mixer.as_ref().and_then(|mixer| mixer.volume(target)).map(|volume| volume.percent);
+            if let Some(percent) = volume.filter(|_| amount != 0.0) {
+                self.set_sound_volume(target, wheeled(percent, amount), true);
+            }
+            return true;
         }
         // It is kept within what there is to scroll when the panel is drawn next.
         if let Some(panel) = self.menu_bar.sound_panel_mut() {
@@ -889,6 +906,17 @@ mod tests {
           {"index":13,"sink":1,"mute":false,"volume":{},"properties":{"application.name":"Broken"}}],
         "clients":[],"cards":[]}"#;
     const INFO: &str = r#"{"server_name":"pulseaudio","default_sink_name":"RDPSink","default_source_name":"RDPSource"}"#;
+
+    #[test]
+    fn the_wheel_turns_a_volume_up_when_turned_up() {
+        assert_eq!(wheeled(50, -15.0), 52);
+        assert_eq!(wheeled(50, 30.0), 46);
+        // The least a touchpad turns still moves it, and it stays within what a slider shows.
+        assert_eq!(wheeled(50, 0.5), 49);
+        assert_eq!(wheeled(99, -45.0), 100);
+        assert_eq!(wheeled(1, 45.0), 0);
+        assert_eq!(wheeled(130, 15.0), 98);
+    }
 
     #[test]
     fn the_mixer_is_read_from_pactl() {

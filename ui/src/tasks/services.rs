@@ -122,6 +122,31 @@ fn systemctl(user: bool, arguments: &[&str]) -> Result<String, String> {
     }
 }
 
+/// What starts, stops or restarts a unit, for `reason`. One of the system's is root's to
+/// change, and systemctl with no terminal may not ask who is there: sudo asks, in Nekoland's
+/// own window, as the other programs have it ask.
+fn acting(user: bool, verb: &str, unit: &str, reason: &str) -> Command {
+    if user {
+        let mut command = Command::new("systemctl");
+        command.args(["--user", verb, unit]);
+        return command;
+    }
+    let mut command = Command::new("sudo");
+    command.args(["-A", "--", "systemctl", verb, unit]);
+    command.env("SUDO_ASKPASS", crate::program::path("nekoland-askpass"));
+    command.env("NEKOLAND_ASKPASS_REASON", reason);
+    command
+}
+
+fn act(user: bool, verb: &str, unit: &str, reason: &str) -> Result<(), String> {
+    let output = acting(user, verb, unit, reason).output().map_err(|err| err.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
 /// Every service, the user's first. A session with no systemd of the user's lists the
 /// system's alone.
 fn read() -> Result<Vec<Service>, String> {
@@ -289,8 +314,8 @@ impl Services {
             #[weak(rename_to = services)]
             self,
             async move {
-                let unit = name.clone();
-                let done = gio::spawn_blocking(move || systemctl(user, &[verb, &unit])).await;
+                let (unit, reason) = (name.clone(), format!("{named}「{name}」"));
+                let done = gio::spawn_blocking(move || act(user, verb, &unit, &reason)).await;
                 if let Err(err) = done.unwrap_or_else(|_| Err("systemctl 沒有回應".to_string())) {
                     alert::notice(&services.root, &format!("無法{named}「{name}」"), Some(&err));
                 }
@@ -318,6 +343,19 @@ mod tests {
         let states: Vec<&str> = services.iter().map(Service::state).collect();
         assert_eq!(states, ["執行中", "失敗", "已停止"]);
         assert_eq!(services[0].scope(), "使用者");
+    }
+
+    #[test]
+    fn a_service_of_the_system_is_changed_as_root() {
+        let words = |command: &Command| -> Vec<String> {
+            let words = std::iter::once(command.get_program()).chain(command.get_args());
+            words.map(|word| word.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(words(&acting(true, "stop", "a.service", "")), ["systemctl", "--user", "stop", "a.service"]);
+        let system = acting(false, "stop", "a.service", "停止");
+        assert_eq!(words(&system), ["sudo", "-A", "--", "systemctl", "stop", "a.service"]);
+        let reason = std::ffi::OsStr::new("停止");
+        assert!(system.get_envs().any(|(name, value)| name == "NEKOLAND_ASKPASS_REASON" && value == Some(reason)));
     }
 
     #[test]

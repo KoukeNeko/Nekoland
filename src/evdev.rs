@@ -453,8 +453,9 @@ evdev_event!(EvdevPosition {
 evdev_event!(EvdevScroll { notches: (f64, f64) });
 
 /// A pointer's events with no device behind them, for `nekoland msg pointer`: the pointer moved
-/// to `at` on a display of `size`, then each of `buttons` pressed or let go.
-pub fn pointed(at: (i32, i32), size: (i32, i32), buttons: &[(u32, ButtonState)]) -> Vec<InputEvent<EvdevInput>> {
+/// to `at` on a display of `size`, then each of `buttons` pressed or let go, then the wheel
+/// turned `wheel` notches, down when more than none.
+pub fn pointed(at: (i32, i32), size: (i32, i32), buttons: &[(u32, ButtonState)], wheel: f64) -> Vec<InputEvent<EvdevInput>> {
     let device = EvdevDevice {
         path: PathBuf::from("nekoland msg"),
         name: "nekoland msg".into(),
@@ -479,8 +480,16 @@ pub fn pointed(at: (i32, i32), size: (i32, i32), buttons: &[(u32, ButtonState)])
             state,
         },
     });
+    let turned = (wheel != 0.0).then(|| InputEvent::PointerAxis {
+        event: EvdevScroll {
+            device: device.clone(),
+            time,
+            notches: (0.0, wheel),
+        },
+    });
     std::iter::once(InputEvent::PointerMotionAbsolute { event: moved })
         .chain(pressed)
+        .chain(turned)
         .collect()
 }
 

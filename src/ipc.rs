@@ -476,9 +476,10 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             state.menu_bar_press((x, y).into(), false);
             state.menu_bar_release((x, y).into());
         }
-        // `pointer X Y [left|right|down|up]`: the pointer moved to that point of the display,
-        // as a mouse would move it; then a click, or the left button held or let go. For what
-        // tests hovering, menus and dragging without a pointer.
+        // `pointer X Y [left|right|down|up|wheel N]`: the pointer moved to that point of the
+        // display, as a mouse would move it; then a click, the left button held or let go, or
+        // the wheel turned N notches (down when more than none). For what tests hovering,
+        // menus, dragging and scrolling without a pointer.
         point if point.starts_with("pointer ") => {
             use smithay::backend::input::ButtonState::{Pressed, Released};
             const LEFT: u32 = 0x110;
@@ -488,12 +489,20 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             let (Some(x), Some(y)) = (number(), number()) else {
                 return Some(format!("not a point: {point}\n"));
             };
+            let mut wheel = 0.0;
             let buttons: &[_] = match words.next() {
                 None => &[],
                 Some("left") => &[(LEFT, Pressed), (LEFT, Released)],
                 Some("right") => &[(RIGHT, Pressed), (RIGHT, Released)],
                 Some("down") => &[(LEFT, Pressed)],
                 Some("up") => &[(LEFT, Released)],
+                Some("wheel") => match words.next().and_then(|word| word.parse().ok()) {
+                    Some(notches) => {
+                        wheel = notches;
+                        &[]
+                    }
+                    None => return Some(format!("not a number of notches: {point}\n")),
+                },
                 Some(other) => return Some(format!("not a button: {other}\n")),
             };
             let Some(size) = state
@@ -505,7 +514,7 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             else {
                 return Some("no display\n".to_string());
             };
-            for event in crate::evdev::pointed((x, y), (size.w, size.h), buttons) {
+            for event in crate::evdev::pointed((x, y), (size.w, size.h), buttons, wheel) {
                 state.process_input_event(event);
             }
         }

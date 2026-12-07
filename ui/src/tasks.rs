@@ -21,6 +21,7 @@ mod details;
 #[path = "tasks/gpu.rs"]
 mod gpu;
 mod ipc;
+mod program;
 mod rest;
 #[path = "tasks/perf.rs"]
 mod perf;
