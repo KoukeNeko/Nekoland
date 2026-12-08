@@ -493,6 +493,11 @@ popover.menu > contents {
   padding: 8px;
   border-radius: var(--nekoland-radius-menu);
 }
+/* Its edge a window's, a line an eighth lighter than what is behind (src/glass.rs). */
+popover > contents {
+  outline: 1px solid rgb(255 255 255 / 12%);
+  outline-offset: -1px;
+}
 popover.menu modelbutton {
   min-height: 32px;
   border-radius: var(--nekoland-radius-inner);
