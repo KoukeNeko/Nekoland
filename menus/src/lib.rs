@@ -62,7 +62,7 @@ struct Gtk {
     set_has_arrow: unsafe extern "C" fn(*mut c_void, c_int),
     get_has_arrow: unsafe extern "C" fn(*mut c_void) -> c_int,
     get_parent: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
-    get_ancestor: unsafe extern "C" fn(*mut c_void, GType) -> *mut c_void,
+    type_from_name: unsafe extern "C" fn(*const c_char) -> GType,
     compute_bounds: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Bounds) -> c_int,
     set_pointing_to: unsafe extern "C" fn(*mut c_void, *const Rect),
     /// The class's own `notify` and `constructed`, if it had them, still called.
@@ -96,10 +96,12 @@ const SUBMENU_OVERLAP: c_int = 4;
 
 /// GTK puts a submenu's edge at its row's and its top at the row's top; the row is
 /// `MENU_PADDING` in from its menu's edge, so the rectangle it points to, the row's as GTK
-/// takes it when none is given, is made larger.
+/// takes it when none is given, is made larger. Only a submenu's: one a menu's own row opens,
+/// a `GtkModelButton`, a type GTK keeps for those rows and makes before any is shown.
 unsafe fn place_submenu(gtk: &Gtk, popover: *mut c_void) {
     let row = (gtk.get_parent)(popover);
-    if row.is_null() || (gtk.get_ancestor)(row, gtk.menu_type).is_null() {
+    let row_type = (gtk.type_from_name)(c"GtkModelButton".as_ptr());
+    if row.is_null() || row_type == 0 || (gtk.is_a)(row, row_type) == 0 {
         return;
     }
     let mut bounds = Bounds::default();
@@ -177,7 +179,7 @@ unsafe extern "C" fn init() {
         Some(get_has_arrow),
         Some(set_has_arrow),
         Some(get_parent),
-        Some(get_ancestor),
+        Some(type_from_name),
         Some(compute_bounds),
         Some(set_pointing_to),
     ) = (
@@ -190,7 +192,7 @@ unsafe extern "C" fn init() {
         find(c"gtk_popover_get_has_arrow"),
         find(c"gtk_popover_set_has_arrow"),
         find(c"gtk_widget_get_parent"),
-        find(c"gtk_widget_get_ancestor"),
+        find(c"g_type_from_name"),
         find(c"gtk_widget_compute_bounds"),
         find(c"gtk_popover_set_pointing_to"),
     )
@@ -211,7 +213,7 @@ unsafe extern "C" fn init() {
         get_has_arrow: std::mem::transmute(get_has_arrow),
         set_has_arrow: std::mem::transmute(set_has_arrow),
         get_parent: std::mem::transmute(get_parent),
-        get_ancestor: std::mem::transmute(get_ancestor),
+        type_from_name: std::mem::transmute(type_from_name),
         compute_bounds: std::mem::transmute(compute_bounds),
         set_pointing_to: std::mem::transmute(set_pointing_to),
         notify: (*class).notify,
