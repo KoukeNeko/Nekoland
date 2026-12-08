@@ -598,7 +598,12 @@ for each thing in use, in that thing's colour:
 - purple for the screen shared
 - blue for the keyboard and mouse, read from `/dev/input` or driven through `/dev/uinput`
 
-Pressed, it lists the programs using them, each with its icon, its name and what it uses:
+The capsule stretches as uses come and go. When something starts being used, the island
+grows out for a moment to say who uses what, as the iPhone's does, then goes back. That
+moment takes no clicks.
+
+Pressed, the capsule grows into a list of the programs using them, with a little spring,
+and shrinks back once closed. Each row has the program's icon, its name and what it uses:
 
 - A program's row goes to its window.
 - Its round button opens the privacy settings, or for the screen, stops the sharing.

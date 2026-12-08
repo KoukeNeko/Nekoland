@@ -5,6 +5,8 @@
 //! A click on a row goes to its window. The round button at its end opens the privacy
 //! settings, or for the screen, stops sharing it.
 
+use std::time::Instant;
+
 use cairo::{Context, ImageSurface};
 use smithay::{
     backend::renderer::element::Id,
@@ -13,7 +15,7 @@ use smithay::{
 
 use crate::{
     config,
-    control::{draw_icon, draw_panel, draw_well, rect, rule, show_line, to_f64, PADDING},
+    control::{draw_icon, draw_panel, draw_well, ease_out, rect, rule, show_line, to_f64, PADDING},
     glass::Tier,
     menubar::{colors, font, Command as MenuCommand, MenuBar, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT, MENU_RADIUS},
     privacy::{self, InUse, User},
@@ -40,6 +42,9 @@ const PILL_ALPHA: f64 = 0.92;
 const GROW_TIME: f64 = 0.38;
 /// The share of the growing after which the rows come in.
 const ROWS_FROM: f64 = 0.45;
+/// How long it takes to go back into the capsule, and how long what is newly used is said.
+const SHRINK_TIME: f64 = 0.22;
+const NOTICE_HOLD: std::time::Duration = std::time::Duration::from_millis(2600);
 
 /// What each use is called and drawn as, in the order the capsule shows them.
 fn kinds(uses: InUse) -> impl Iterator<Item = (&'static str, &'static str, (f64, f64, f64))> {
@@ -65,30 +70,47 @@ fn doing(uses: InUse) -> String {
     }
 }
 
-/// The capsule's place in the bar, leftwards from `right`, for what is in use.
-pub(crate) fn pill(right: i32, uses: InUse) -> Rectangle<i32, Logical> {
+/// How wide the capsule is for what is in use; none for nothing.
+pub(crate) fn pill_width(uses: InUse) -> f64 {
     let count = kinds(uses).count() as i32;
-    let width = PILL_PAD * 2 + count * PILL_ICON + (count - 1).max(0) * PILL_GAP;
+    if count == 0 {
+        return 0.0;
+    }
+    f64::from(PILL_PAD * 2 + count * PILL_ICON + (count - 1) * PILL_GAP)
+}
+
+/// The capsule's place in the bar, `width` wide, leftwards from `right`.
+pub(crate) fn pill(right: i32, width: f64) -> Rectangle<i32, Logical> {
+    let width = width.round() as i32;
     rect(right - PILL_MARGIN - width, 0, width + PILL_MARGIN, MENU_BAR_HEIGHT)
 }
 
-/// The capsule: black as the island is on any bar, lighter while its list is open.
+/// The capsule: black as the island is on any bar, lighter while its list is open. Its icons
+/// keep to its right end, so that one coming in shows as it widens.
 pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse, open: bool) {
     let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
     let (x, width) = (f64::from(area.loc.x), f64::from(area.size.w - PILL_MARGIN));
-    text::rounded_rectangle(cr, x, center - PILL_HEIGHT / 2.0, width, PILL_HEIGHT, PILL_HEIGHT / 2.0);
+    cr.save().ok();
+    text::rounded_rectangle(cr, x, center - PILL_HEIGHT / 2.0, width, PILL_HEIGHT, (PILL_HEIGHT / 2.0).min(width / 2.0));
+    cr.clip_preserve();
     let shade = if open { 0.26 } else { 0.0 };
     cr.set_source_rgba(shade, shade, shade, PILL_ALPHA);
     let _ = cr.fill();
-    let mut at = x + f64::from(PILL_PAD);
-    for (_, icon, color) in kinds(uses) {
+    let mut at = x + width - f64::from(PILL_PAD + PILL_ICON);
+    let shown: Vec<_> = kinds(uses).collect();
+    for (_, icon, color) in shown.into_iter().rev() {
         if let Some(icon) = text::named_icon(icon, "", PILL_ICON, color) {
             let _ = cr.set_source_surface(&icon, at, center - f64::from(PILL_ICON) / 2.0);
             let _ = cr.paint();
         }
-        at += f64::from(PILL_ICON + PILL_GAP);
+        at -= f64::from(PILL_ICON + PILL_GAP);
     }
+    cr.restore().ok();
 }
+
+/// How fast the capsule's width goes to what it is to be, a share of what is left each
+/// second: quick, and landing softly.
+const STRETCH_RATE: f64 = 14.0;
 
 impl MenuBar {
     /// What the capsule shows: what the watcher found, and the microphone while the sound
@@ -96,6 +118,23 @@ impl MenuBar {
     pub(crate) fn island_uses(&self) -> InUse {
         let recording = self.mixer.as_ref().is_some_and(|mixer| !mixer.recorders.is_empty());
         self.in_use.or(InUse { microphone: recording, ..InUse::default() })
+    }
+
+    /// The capsule's width a step nearer what is in use asks, as the bar is drawn.
+    pub(crate) fn stretch_island(&mut self, animations: bool) -> f64 {
+        let target = pill_width(self.island_uses());
+        let now = std::time::Instant::now();
+        // A frame late by much is not taken as a jump.
+        let seconds = now.duration_since(self.island_stepped).as_secs_f64().min(0.05);
+        self.island_stepped = now;
+        let width = self.island_width + (target - self.island_width) * (1.0 - (-STRETCH_RATE * seconds).exp());
+        self.island_width = if !animations || (width - target).abs() < 0.5 { target } else { width };
+        self.island_width
+    }
+
+    /// Whether the capsule is still on its way to its width, for the bar to be drawn again.
+    pub(crate) fn island_stretching(&self) -> bool {
+        self.island_width != pill_width(self.island_uses())
     }
 }
 
@@ -120,6 +159,11 @@ fn spring(t: f64) -> f64 {
     1.0 + (c1 + 1.0) * t.powi(3) + c1 * t.powi(2)
 }
 
+/// Whether `a` uses any of what `b` does.
+fn shares(a: InUse, b: InUse) -> bool {
+    (a.microphone && b.microphone) || (a.camera && b.camera) || (a.screen && b.screen) || (a.input && b.input)
+}
+
 fn mix(from: i32, to: i32, grown: f64) -> i32 {
     (f64::from(from) + f64::from(to - from) * grown).round() as i32
 }
@@ -129,7 +173,11 @@ pub struct Panel {
     x: i32,
     /// The capsule it grows out of, from the output's corner, and when it began to.
     from: Rectangle<i32, Logical>,
-    opened: std::time::Instant,
+    opened: Instant,
+    /// When it began to shrink back into the capsule.
+    leaving: Option<Instant>,
+    /// Whether it says what is newly in use, and leaves by itself.
+    notice: bool,
     /// How far it had grown when its picture was drawn.
     drawn: f64,
     rows: Vec<User>,
@@ -160,9 +208,27 @@ fn part_at(rows: usize, at: Point<i32, Logical>) -> Option<Part> {
 }
 
 impl Panel {
-    /// How far it has grown, past 1 as it swings; 1 without animations.
+    /// How far it has grown, past 1 as it swings, back to 0 as it leaves; 1 without
+    /// animations.
     fn grown(&self, animations: bool) -> f64 {
-        if animations { spring(self.opened.elapsed().as_secs_f64() / GROW_TIME) } else { 1.0 }
+        match self.leaving {
+            _ if !animations => 1.0,
+            Some(left) => 1.0 - ease_out(left.elapsed().as_secs_f64() / SHRINK_TIME),
+            None => spring(self.opened.elapsed().as_secs_f64() / GROW_TIME),
+        }
+    }
+
+    /// It, shrinking back into the capsule from now.
+    pub(crate) fn leave(mut self) -> Self {
+        self.leaving = Some(Instant::now());
+        self.pressed = None;
+        self.hovered = None;
+        self
+    }
+
+    /// Whether it has gone back into the capsule; at once without animations.
+    fn gone(&self, animations: bool) -> bool {
+        self.leaving.is_some_and(|left| !animations || left.elapsed().as_secs_f64() >= SHRINK_TIME)
     }
 
     /// Where it is, from the output's corner, `grown` of the way from the capsule.
@@ -225,6 +291,10 @@ impl Panel {
             let width = bx - 8.0 - text_x;
             show_line(&cr, name, &name_font, (text_x, center - 9.0, width), colors.ink);
             show_line(&cr, &format!("{} ›", doing(user.uses)), &small, (text_x, center + 9.0, width), colors.ink_3);
+            // What is said by itself takes no clicks, and shows no buttons.
+            if self.notice {
+                continue;
+            }
             let alpha = if shown.hovered == Some(Part::Button(index)) { 0.2 } else { 0.1 };
             cr.arc(bx + side / 2.0, by + side / 2.0, side / 2.0, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, alpha);
@@ -277,75 +347,129 @@ impl Nekoland {
         rows
     }
 
+    /// A list growing out of the capsule, for `rows`; none while the bar shows no capsule.
+    fn island_panel(&self, rows: Vec<User>, notice: bool) -> Option<Panel> {
+        let anchor = self.island_anchor()?;
+        let middle = anchor.loc.x + (anchor.size.w - PILL_MARGIN) / 2;
+        let top = ((f64::from(MENU_BAR_HEIGHT) - PILL_HEIGHT) / 2.0) as i32;
+        Some(Panel {
+            x: (middle - WIDTH / 2).min(self.bar_size().w - WIDTH - 6).max(6),
+            from: rect(anchor.loc.x, top, anchor.size.w - PILL_MARGIN, PILL_HEIGHT as i32),
+            opened: Instant::now(),
+            leaving: None,
+            notice,
+            drawn: 1.0,
+            rows,
+            pressed: None,
+            hovered: None,
+            shown: None,
+            picture: None,
+            id: Id::new(),
+        })
+    }
+
     /// Opens the list under the capsule, or closes it.
     pub(crate) fn toggle_island(&mut self) {
         if self.menu_bar.island().is_some() {
             self.close_menu();
             return;
         }
-        let Some(anchor) = self.island_anchor() else {
-            return;
-        };
-        let width = self.bar_size().w;
-        let middle = anchor.loc.x + (anchor.size.w - PILL_MARGIN) / 2;
-        let top = ((f64::from(MENU_BAR_HEIGHT) - PILL_HEIGHT) / 2.0) as i32;
-        self.menu_bar.show(Popup::Island(Panel {
-            x: (middle - WIDTH / 2).min(width - WIDTH - 6).max(6),
-            from: rect(anchor.loc.x, top, anchor.size.w - PILL_MARGIN, PILL_HEIGHT as i32),
-            opened: std::time::Instant::now(),
-            drawn: 1.0,
-            rows: Vec::new(),
-            pressed: None,
-            hovered: None,
-            shown: None,
-            picture: None,
-            id: Id::new(),
-        }));
+        // It grows from the capsule, not from what was being said.
+        self.menu_bar.island_aside = None;
+        if let Some(panel) = self.island_panel(Vec::new(), false) {
+            self.menu_bar.show(Popup::Island(panel));
+        }
     }
 
-    /// Draws the list again when what it shows changed; it closes once nothing is in use.
+    /// Says for a moment what is newly in use, and who uses it, as the island grows to on an
+    /// iPhone; draws the list and what is aside again as they grow and shrink, and what they
+    /// show changes. The list closes once nothing is in use.
     pub(crate) fn refresh_island(&mut self) {
-        if self.menu_bar.island().is_none() {
-            return;
-        }
-        let rows = self.island_rows();
-        if rows.is_empty() {
-            self.close_menu();
-            return;
-        }
-        let dark = self.menu_bar.dark;
         let animations = self.config.animations;
-        let Some(panel) = self.menu_bar.island_mut() else {
+        let uses = self.menu_bar.island_uses();
+        let seen = std::mem::replace(&mut self.menu_bar.island_seen, uses);
+        let new = InUse {
+            microphone: uses.microphone && !seen.microphone,
+            camera: uses.camera && !seen.camera,
+            screen: uses.screen && !seen.screen,
+            input: uses.input && !seen.input,
+        };
+        if new.any() && self.menu_bar.island().is_none() {
+            let rows: Vec<User> = self.island_rows().into_iter().filter(|row| shares(row.uses, new)).collect();
+            if let Some(notice) = self.island_panel(rows, true).filter(|notice| !notice.rows.is_empty()) {
+                self.menu_bar.island_aside = Some(notice);
+            }
+        }
+        if let Some(aside) = self.menu_bar.island_aside.as_mut() {
+            if aside.notice && aside.leaving.is_none() && aside.opened.elapsed() >= NOTICE_HOLD {
+                aside.leaving = Some(Instant::now());
+            }
+            if aside.gone(animations) {
+                self.menu_bar.island_aside = None;
+            } else {
+                self.redraw_island(true);
+            }
+        }
+        if self.menu_bar.island().is_some() {
+            let rows = self.island_rows();
+            if rows.is_empty() {
+                self.close_menu();
+                return;
+            }
+            if let Some(panel) = self.menu_bar.island_mut() {
+                panel.rows = rows;
+            }
+            self.redraw_island(false);
+        }
+    }
+
+    fn island_panel_mut(&mut self, aside: bool) -> Option<&mut Panel> {
+        if aside {
+            self.menu_bar.island_aside.as_mut()
+        } else {
+            self.menu_bar.island_mut()
+        }
+    }
+
+    /// Draws the list, or what is aside, again when what it shows changed.
+    fn redraw_island(&mut self, aside: bool) {
+        let (dark, animations) = (self.menu_bar.dark, self.config.animations);
+        let Some(panel) = self.island_panel_mut(aside) else {
             return;
         };
-        panel.rows = rows.clone();
         let grown = (panel.grown(animations) * 1000.0).round() as i32;
-        let shown = Shown { dark, rows, hovered: panel.hovered, grown };
+        let shown = Shown { dark, rows: panel.rows.clone(), hovered: panel.hovered, grown };
         if panel.shown.as_ref() == Some(&shown) && panel.picture.is_some() {
             return;
         }
         let waits = text::icon_waits();
         let faces: Vec<_> =
             shown.rows.iter().map(|user| self.app_face((user.pid, &user.ids, &user.name), APP_ICON, dark)).collect();
-        if let Some(panel) = self.menu_bar.island_mut() {
+        if let Some(panel) = self.island_panel_mut(aside) {
             panel.draw(&shown, &faces);
             panel.shown = (text::icon_waits() == waits).then_some(shown);
         }
     }
 
-    pub(crate) fn island_overlay(&self) -> Option<Overlay<'_>> {
-        let output = self.bar_area()?;
-        let panel = self.menu_bar.island()?;
-        let picture = panel.picture.as_ref()?;
-        // It grows out of the capsule rather than fading in.
-        Some(Overlay {
-            id: &panel.id,
-            rect: Rectangle::new(output.loc + panel.place(panel.drawn).loc, picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS.min(picture.size.h / 2))),
-            alpha: 1.0,
-            fade: 1.0,
-            picture,
-        })
+    /// The list, and what is aside, each as it is grown out of the capsule: it does not fade.
+    pub(crate) fn island_overlays(&self) -> Vec<Overlay<'_>> {
+        let Some(output) = self.bar_area() else {
+            return Vec::new();
+        };
+        let panels = self.menu_bar.island().into_iter().chain(self.menu_bar.island_aside.as_ref());
+        panels
+            .filter_map(|panel| {
+                let picture = panel.picture.as_ref()?;
+                Some(Overlay {
+                    id: &panel.id,
+                    rect: Rectangle::new(output.loc + panel.place(panel.drawn).loc, picture.size),
+                    glass: Some((Tier::Menu, MENU_RADIUS.min(picture.size.h / 2))),
+                    alpha: 1.0,
+                    fade: 1.0,
+                    picture,
+                })
+            })
+            .collect()
     }
 
     /// Where a point of the output is on the list, as it is once grown, if it is on it.
@@ -416,10 +540,13 @@ mod tests {
 
     #[test]
     fn the_capsule_fits_its_icons_and_the_list_its_rows() {
-        let one = pill(1000, InUse { camera: true, ..InUse::default() });
-        let two = pill(1000, InUse { camera: true, microphone: true, ..InUse::default() });
+        let one = pill(1000, pill_width(InUse { camera: true, ..InUse::default() }));
+        let two = pill(1000, pill_width(InUse { camera: true, microphone: true, ..InUse::default() }));
         assert_eq!(one.loc.x + one.size.w, 1000);
         assert_eq!(two.size.w - one.size.w, PILL_ICON + PILL_GAP);
+        assert_eq!(pill_width(InUse::default()), 0.0);
+        assert!(shares(InUse { camera: true, input: true, ..InUse::default() }, InUse { input: true, ..InUse::default() }));
+        assert!(!shares(InUse { camera: true, ..InUse::default() }, InUse { input: true, ..InUse::default() }));
         let (height, parts) = layout(2);
         assert_eq!(height, PADDING * 2 + ROW * 2);
         // The button is found before the row it is on.
@@ -438,7 +565,9 @@ mod tests {
         let panel = Panel {
             x: 700,
             from: rect(900, 4, 60, 22),
-            opened: std::time::Instant::now(),
+            opened: Instant::now(),
+            leaving: None,
+            notice: false,
             drawn: 0.0,
             rows: vec![User { pid: None, name: "a".into(), ids: Vec::new(), uses: InUse::default() }],
             pressed: None,
@@ -450,5 +579,10 @@ mod tests {
         assert_eq!(panel.place(0.0), rect(900, 4, 60, 22));
         assert_eq!(panel.place(1.0), rect(700, MENU_BAR_HEIGHT + GAP_BELOW_BAR, WIDTH, PADDING * 2 + ROW));
         assert!(!panel.grown(false).is_nan() && panel.grown(false) == 1.0);
+        // Leaving, it shrinks back to the capsule; without animations it is gone at once.
+        let mut panel = panel.leave();
+        panel.leaving = Some(Instant::now() - std::time::Duration::from_secs(1));
+        assert_eq!(panel.grown(true), 0.0);
+        assert!(panel.gone(true) && panel.leave().gone(false));
     }
 }

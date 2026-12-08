@@ -423,6 +423,14 @@ pub struct MenuBar {
     pub(crate) users: Vec<crate::privacy::User>,
     /// The process that last captured the screen as a stream, and its name.
     pub(crate) screen_client: Option<(i32, String)>,
+    /// The island's capsule: how wide it is drawn as it stretches, and when it last was.
+    pub(crate) island_width: f64,
+    pub(crate) island_stepped: Instant,
+    /// What was in use when last looked at, to tell what is newly used.
+    pub(crate) island_seen: crate::privacy::InUse,
+    /// The island's list shrinking back once closed, or what is newly used, said for a
+    /// moment; neither takes the pointer.
+    pub(crate) island_aside: Option<crate::island::Panel>,
     pub(crate) network: Option<Network>,
     vpn: Option<Vec<crate::vpn::Tunnel>>,
     pub(crate) battery: Option<Battery>,
@@ -485,6 +493,10 @@ impl Default for MenuBar {
             in_use: Default::default(),
             users: Vec::new(),
             screen_client: None,
+            island_width: 0.0,
+            island_stepped: Instant::now(),
+            island_seen: Default::default(),
+            island_aside: None,
             network: None,
             vpn: None,
             battery: None,
@@ -940,10 +952,10 @@ impl MenuBar {
             source: Source::Clock,
         });
         right -= CLOCK_PADDING;
-        let uses = self.island_uses();
-        if uses.any() {
-            let rect = crate::island::pill(right, uses);
-            crate::island::draw_pill(&cr, rect, uses, self.island().is_some());
+        let island = self.stretch_island(config.animations);
+        if island >= 1.0 {
+            let rect = crate::island::pill(right, island);
+            crate::island::draw_pill(&cr, rect, self.island_uses(), self.island().is_some());
             self.titles.push(Title { rect, source: Source::Island });
             right = rect.loc.x;
         }
@@ -1701,6 +1713,7 @@ impl Nekoland {
             || self.menu_bar.picture.is_none()
             || self.menu_bar.reorder.is_some()
             || !self.menu_bar.slides.is_empty()
+            || self.menu_bar.island_stretching()
         {
             // A menu of an application that is no longer active goes with it.
             if self
@@ -1806,7 +1819,7 @@ impl Nekoland {
         }
         overlays.extend(self.control_center_overlay());
         overlays.extend(self.sound_panel_overlay());
-        overlays.extend(self.island_overlay());
+        overlays.extend(self.island_overlays());
         overlays.extend(self.stats_overlay());
         overlays.extend(self.notification_center_overlay());
         overlays.extend(self.clock_panel_overlay());
@@ -2049,7 +2062,10 @@ impl Nekoland {
     /// Closes whatever menu or panel the bar has open, the one place each of them is closed
     /// from, so one opening closes all the others.
     pub fn close_menu(&mut self) {
-        self.menu_bar.popup = None;
+        // The island's list goes back into its capsule.
+        if let Some(Popup::Island(panel)) = self.menu_bar.popup.take() {
+            self.menu_bar.island_aside = Some(panel.leave());
+        }
     }
 
     /// The main display's size.
