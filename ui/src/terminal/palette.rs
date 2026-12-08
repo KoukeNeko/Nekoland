@@ -11,15 +11,20 @@ const LIST_HEIGHT: i32 = 320;
 const TOP_MARGIN: i32 = 24;
 const PAD: i32 = 6;
 
-pub fn css() -> &'static str {
-    r#"
-.term-palette { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 12px;
-  box-shadow: 0 0 0 1px alpha(black, 0.1), 0 6px 18px 2px alpha(black, 0.28); }
-.term-palette entry, .term-palette entry:focus-within { background: none; box-shadow: none; outline: none; border: none; }
-.term-palette-entry { min-height: 52px; font-size: 15px; }
-.term-palette list { background: none; }
-.term-palette list > row { min-height: 0; padding: 9px 14px; margin: 0 6px 2px; border-radius: 6px; }
-"#
+/// Its rows' corners, and the rows `PAD` in from its edge.
+pub fn css() -> String {
+    use crate::radius::{around, INNER};
+    format!(
+        r#"
+.term-palette {{ background-color: @popover_bg_color; color: @popover_fg_color; border-radius: {palette}px;
+  box-shadow: 0 0 0 1px alpha(black, 0.1), 0 6px 18px 2px alpha(black, 0.28); }}
+.term-palette entry, .term-palette entry:focus-within {{ background: none; box-shadow: none; outline: none; border: none; }}
+.term-palette-entry {{ min-height: 52px; font-size: 15px; }}
+.term-palette list {{ background: none; }}
+.term-palette list > row {{ min-height: 0; padding: 9px 14px; margin: 0 {PAD}px 2px; border-radius: {INNER}px; }}
+"#,
+        palette = around(INNER, PAD),
+    )
 }
 
 /// An entry: what it says, what is on its right (a shortcut, a folder), and what choosing it does.

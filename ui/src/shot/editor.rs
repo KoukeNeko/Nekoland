@@ -2123,13 +2123,14 @@ impl Ed {
             button.add_css_class(&format!("shot-gradient-{i}"));
             let provider = gtk::CssProvider::new();
             provider.load_from_string(&format!(
-                ".shot-gradient-{i} {{ background: linear-gradient(135deg, rgb({},{},{}), rgb({},{},{})); border-radius: 6px; }}",
+                ".shot-gradient-{i} {{ background: linear-gradient(135deg, rgb({},{},{}), rgb({},{},{})); border-radius: {}px; }}",
                 (a[0] * 255.0) as u8,
                 (a[1] * 255.0) as u8,
                 (a[2] * 255.0) as u8,
                 (b[0] * 255.0) as u8,
                 (b[1] * 255.0) as u8,
-                (b[2] * 255.0) as u8
+                (b[2] * 255.0) as u8,
+                crate::radius::INNER,
             ));
             gtk::style_context_add_provider_for_display(
                 &button.display(),

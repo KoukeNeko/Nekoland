@@ -25,7 +25,8 @@ pub(crate) const WIDTH: i32 = 360;
 const PADDING: i32 = 12;
 const ICON: i32 = 32;
 const GAP: i32 = 8;
-const RADIUS: i32 = 14;
+/// Around a picture, at the padding from its corner.
+pub(crate) const RADIUS: i32 = crate::radius::around(crate::radius::INNER, PADDING);
 /// How far the banners, and the Notification Center where they are, stay from the screen's
 /// edges.
 pub(crate) const MARGIN: i32 = 12;
@@ -275,7 +276,7 @@ pub(crate) fn draw_card(
             // A picture that is not square, a screenshot, fills a rounded square rather
             // than standing small inside it; an icon shows whole.
             let scale = if (w - h).abs() > 1.0 {
-                text::rounded_rectangle(cr, 0.0, 0.0, size, size, 8.0);
+                text::rounded_rectangle(cr, 0.0, 0.0, size, size, f64::from(crate::radius::INNER));
                 cr.clip();
                 let scale = size / w.min(h).max(1.0);
                 cr.translate((size - w * scale) / 2.0, (size - h * scale) / 2.0);

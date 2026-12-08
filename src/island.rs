@@ -17,8 +17,9 @@ use crate::{
     config,
     control::{draw_icon, draw_panel, draw_well, ease_out, rect, rule, show_line, to_f64, PADDING},
     glass::Tier,
-    menubar::{colors, font, Command as MenuCommand, MenuBar, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT, MENU_RADIUS},
+    menubar::{colors, font, Command as MenuCommand, MenuBar, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT},
     privacy::{self, InUse, User},
+    radius,
     text::{self, Picture},
     Nekoland,
 };
@@ -252,12 +253,12 @@ impl Panel {
         let grown = f64::from(shown.grown) / 1000.0;
         let size = self.place(grown).size;
         self.drawn = grown;
-        let Some((surface, cr)) = draw_panel(size.w, size.h, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(size.w, size.h, shown.dark, radius::PANEL) else {
             return;
         };
         // The capsule's glass, grown: the rows, cut to it, come in once it has room for them.
         let (w, h) = (f64::from(size.w), f64::from(size.h));
-        text::rounded_rectangle(&cr, 0.0, 0.0, w, h, f64::from(MENU_RADIUS).min(h / 2.0));
+        text::rounded_rectangle(&cr, 0.0, 0.0, w, h, f64::from(radius::PANEL).min(h / 2.0));
         cr.clip();
         cr.push_group();
         let (name_font, small) = (font("Medium", 10.5), font("", 9.0));
@@ -267,7 +268,7 @@ impl Panel {
                 rule(&cr, &colors, f64::from(PADDING + 8), f64::from(top), f64::from(WIDTH - PADDING * 2 - 16));
             }
             if shown.hovered == Some(Part::Row(index)) {
-                draw_well(&cr, &colors, rect(PADDING, top, WIDTH - PADDING * 2, ROW), 8.0);
+                draw_well(&cr, &colors, rect(PADDING, top, WIDTH - PADDING * 2, ROW), f64::from(radius::WELL));
             }
             let center = f64::from(top + ROW / 2);
             let (icon_x, size) = (f64::from(PADDING + 10), f64::from(APP_ICON));
@@ -280,7 +281,7 @@ impl Panel {
                 }
                 // A program with no desktop entry: what it uses, in a well of an icon's size.
                 None => {
-                    draw_well(&cr, &colors, rect(icon_x as i32, (center - size / 2.0) as i32, APP_ICON, APP_ICON), 9.0);
+                    draw_well(&cr, &colors, rect(icon_x as i32, (center - size / 2.0) as i32, APP_ICON, APP_ICON), f64::from(radius::INNER));
                     if let Some((_, symbol, color)) = kinds(user.uses).next() {
                         draw_icon(&cr, symbol, icon_x + (size - SYMBOL) / 2.0, center, color);
                     }
@@ -463,7 +464,7 @@ impl Nekoland {
                 Some(Overlay {
                     id: &panel.id,
                     rect: Rectangle::new(output.loc + panel.place(panel.drawn).loc, picture.size),
-                    glass: Some((Tier::Menu, MENU_RADIUS.min(picture.size.h / 2))),
+                    glass: Some((Tier::Menu, radius::PANEL.min(picture.size.h / 2))),
                     alpha: 1.0,
                     fade: 1.0,
                     picture,

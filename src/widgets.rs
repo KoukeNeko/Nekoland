@@ -15,7 +15,7 @@ use crate::{
     config,
     control::{draw_panel, ease_out, show_line, OPEN_TIME},
     glass::Tier,
-    menubar::{colors, font, show_text, text_size, Overlay, MENU_BAR_HEIGHT, MENU_RADIUS},
+    menubar::{colors, font, show_text, text_size, Overlay, MENU_BAR_HEIGHT},
     system::{self, Battery, Player},
     text::{self, Picture},
     Nekoland,
@@ -151,7 +151,7 @@ impl Nekoland {
         }
         height += PADDING;
 
-        let Some((surface, cr)) = draw_panel(WIDTH, height, dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, height, dark, crate::radius::WINDOW) else {
             return;
         };
         let x = f64::from(PADDING);
@@ -224,7 +224,7 @@ impl Nekoland {
         Some(Overlay {
             id: &widgets.id,
             rect: Rectangle::new(widgets.rect.loc, picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, crate::radius::WINDOW)),
             alpha: 1.0,
             fade: ease_out(widgets.opened.elapsed().as_secs_f64() / OPEN_TIME) as f32,
             picture,

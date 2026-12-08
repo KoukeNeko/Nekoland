@@ -32,6 +32,9 @@ mod marks;
 mod output;
 #[path = "shot/prefs.rs"]
 mod prefs;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 #[path = "shot/overlay.rs"]
 mod overlay;
 #[path = "shot/record.rs"]
@@ -51,12 +54,18 @@ const PIN_APP_ID: &str = "io.github.koukeneko.Nekoland.ShotPin";
 
 type Hold = Rc<gio::ApplicationHoldGuard>;
 
-fn css() -> &'static str {
-    "
+fn css() -> String {
+    format!(
+        ".shot-strip {{ padding: {}px; border-radius: {}px; }}\n.shot-thumbnail-picture {{ border-radius: {}px; }}\n{CSS}",
+        overlay::STRIP_PADDING,
+        overlay::STRIP_RADIUS,
+        radius::WINDOW,
+    )
+}
+
+const CSS: &str = "
 .shot-overlay { background: transparent; }
 .shot-strip {
-  padding: 6px;
-  border-radius: 14px;
   /* Its glass is drawn under it by overlay.rs, of the frozen screen. */
   background: transparent;
   color: white;
@@ -67,12 +76,10 @@ fn css() -> &'static str {
 .shot-pin { background: transparent; }
 .shot-thumbnail { background: transparent; }
 .shot-thumbnail-picture {
-  border-radius: 8px;
   box-shadow: 0 0 0 1px alpha(black, .25), 0 6px 18px alpha(black, .35);
 }
 .shot-pin picture { box-shadow: 0 0 0 1px alpha(black, .25); }
-"
-}
+";
 
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -99,7 +106,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|app| {
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(css());
+        provider.load_from_string(&css());
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,

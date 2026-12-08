@@ -83,7 +83,31 @@ pub(crate) fn design_css(dark: bool) -> String {
         .split_once("/* Sidebars on glass")
         .expect("the look has its sidebar rules");
     let after = &rest[rest.find("@media").expect("the look has a dark part")..];
-    scoped(&format!("{before}{after}"), ".nk-design") + DESIGN_CSS
+    scoped(&format!("{before}{after}"), ".nk-design") + DESIGN_CSS + &corners_css()
+}
+
+/// The page's corners, by radius.rs: what holds something round is rounder by the gap
+/// between them.
+fn corners_css() -> String {
+    use crate::radius::{around, CONTROL, INNER, WINDOW};
+    // The toast's button, the menu's rows and the scrim's alert are this far in.
+    const TOAST_GAP: i32 = 10;
+    const MENU_GAP: i32 = 6;
+    const SCRIM_GAP: i32 = 32;
+    format!(
+        ".nk-card, .nk-stage, .nk-notice, .nk-window, .nk-dialog {{ border-radius: {WINDOW}px; }}
+.nk-swatch, .nk-menu-item {{ border-radius: {INNER}px; }}
+.nk-design button.nk-large, .nk-tip {{ border-radius: {CONTROL}px; }}
+.nk-toast {{ padding: {TOAST_GAP}px {TOAST_GAP}px {TOAST_GAP}px 16px; border-radius: {toast}px; }}
+.nk-bar {{ border-radius: {WINDOW}px {WINDOW}px 0 0; }}
+.nk-menu {{ padding: {MENU_GAP}px; border-radius: {menu}px; }}
+.nk-window-body {{ border-radius: 0 0 {WINDOW}px {WINDOW}px; }}
+.nk-scrim {{ padding: {SCRIM_GAP}px; border-radius: {scrim}px; }}
+",
+        toast = around(CONTROL, TOAST_GAP),
+        menu = around(INNER, MENU_GAP),
+        scrim = around(WINDOW, SCRIM_GAP),
+    )
 }
 
 /// The parts of the design GTK has no widget for, and the page's own type and layout.
@@ -98,51 +122,51 @@ pub(crate) const DESIGN_CSS: &str = r#"
 .nk-mono { font-family: "Ubuntu Sans Mono", monospace; }
 /* The cards are laid out in a grid of cells; a cell is not something to point at or choose. */
 .nk-design flowbox.nk-cards > flowboxchild, .nk-design flowbox.nk-cards > flowboxchild:hover, .nk-design flowbox.nk-cards > flowboxchild:active, .nk-design flowbox.nk-cards > flowboxchild:selected { padding: 0; background: none; box-shadow: none; outline: none; }
-.nk-card { padding: 20px; border-radius: 12px; background-color: var(--nekoland-sheet); box-shadow: 0 0 0 1px var(--nekoland-line); }
+.nk-card { padding: 20px; background-color: var(--nekoland-sheet); box-shadow: 0 0 0 1px var(--nekoland-line); }
 .nk-rule { padding: 16px; }
 .nk-rule-body { font-size: 13px; color: var(--nekoland-ink-2); }
-.nk-swatch { min-height: 64px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--nekoland-line); }
+.nk-swatch { min-height: 64px; box-shadow: inset 0 0 0 1px var(--nekoland-line); }
 .nk-type-row { padding: 10px 0; }
 .nk-type-row.next { border-top: 1px solid var(--nekoland-line); }
 .nk-spec { font-size: 12px; color: var(--nekoland-ink-3); }
 .nk-step { background-color: var(--nekoland-ink); border-radius: 2px; }
 .nk-corner { min-width: 72px; min-height: 56px; background-color: var(--nekoland-fill); box-shadow: inset 0 0 0 1.5px var(--nekoland-ink); }
-.nk-design button.nk-large { min-height: 40px; padding: 0 20px; border-radius: 10px; }
+.nk-design button.nk-large { min-height: 40px; padding: 0 20px; }
 .nk-label { font-size: 12px; font-weight: 500; }
 .nk-err { font-size: 12px; color: var(--nekoland-danger); }
 .nk-badge { min-height: 20px; padding: 0 8px; border-radius: 99px; font-size: 12px; font-weight: 500; background-color: var(--nekoland-fill); color: var(--nekoland-ink-2); }
 .nk-badge.solid { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); }
 .nk-badge.danger { background-color: color-mix(in srgb, var(--nekoland-danger) 14%, transparent); color: var(--nekoland-danger); }
-.nk-tip { padding: 4px 8px; border-radius: 6px; background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); font-size: 12px; font-weight: 500; }
-.nk-toast { padding: 10px 10px 10px 16px; border-radius: 12px; background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); box-shadow: 0 12px 30px -10px rgb(0 0 0 / 40%); }
+.nk-tip { padding: 4px 8px; background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); font-size: 12px; font-weight: 500; }
+.nk-toast { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); box-shadow: 0 12px 30px -10px rgb(0 0 0 / 40%); }
 .nk-design .nk-toast button { min-height: 28px; background-color: color-mix(in srgb, var(--nekoland-on-ink) 14%, transparent); color: var(--nekoland-on-ink); }
-.nk-stage { border-radius: 12px; background: linear-gradient(140deg, #f3b47a, #d4577b 42%, #4b3f8f 78%, #1f2a5c); }
+.nk-stage { background: linear-gradient(140deg, #f3b47a, #d4577b 42%, #4b3f8f 78%, #1f2a5c); }
 /* As the compositor draws it, by render.rs's BAND_FILL_ALPHA and BAND_EDGE_ALPHA. */
 .nk-band { background-color: rgb(255 255 255 / 15%); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 60%); }
 .nk-glass { background-color: color-mix(in srgb, var(--nekoland-sheet) 50%, transparent); color: var(--nekoland-ink); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 20%), 0 10px 30px -10px rgb(0 0 0 / 45%); }
-.nk-bar { min-height: 30px; padding: 0 10px; border-radius: 12px 12px 0 0; box-shadow: none; font-size: 13px; }
+.nk-bar { min-height: 30px; padding: 0 10px; box-shadow: none; font-size: 13px; }
 .nk-bar .title { font-weight: 600; }
-.nk-menu { padding: 6px; border-radius: 12px; font-size: 13px; }
-.nk-menu-item { min-height: 24px; padding: 0 10px; border-radius: 6px; }
+.nk-menu { font-size: 13px; }
+.nk-menu-item { min-height: 24px; padding: 0 10px; }
 .nk-menu-item.lit { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); }
 .nk-menu-item.danger { color: var(--nekoland-danger); }
 .nk-keys { font-family: "Ubuntu Sans Mono", monospace; font-size: 11px; opacity: 0.6; }
 .nk-menu-line { min-height: 1px; margin: 5px 4px; background-color: color-mix(in srgb, var(--nekoland-ink) 12%, transparent); }
-.nk-notice { padding: 12px; border-radius: 14px; }
+.nk-notice { padding: 12px; }
 .nk-notice-title { font-weight: 600; }
 .nk-notice-body { font-size: 13px; color: var(--nekoland-ink-2); }
 .nk-dock { padding: 12px 12px 4px 12px; border-radius: 20px; }
 .nk-dot { min-width: 4px; min-height: 4px; border-radius: 2px; background-color: var(--nekoland-ink); }
 .nk-dot.active { min-width: 14px; }
 .nk-dock-line { min-width: 1px; min-height: 32px; margin: 4px 0 12px 0; background-color: color-mix(in srgb, var(--nekoland-ink) 18%, transparent); }
-.nk-window { border-radius: 14px; background-color: var(--nekoland-paper); box-shadow: 0 0 0 1px rgb(0 0 0 / 12%), 0 24px 50px -20px rgb(0 0 0 / 50%); }
+.nk-window { background-color: var(--nekoland-paper); box-shadow: 0 0 0 1px rgb(0 0 0 / 12%), 0 24px 50px -20px rgb(0 0 0 / 50%); }
 .nk-titlebar { min-height: 44px; padding: 0 8px 0 16px; }
 .nk-titlebar .title { font-weight: 600; }
 .nk-design .nk-titlebar button { min-width: 24px; min-height: 24px; padding: 0; }
 .nk-window.inactive .nk-titlebar .title, .nk-design .nk-window.inactive .nk-titlebar button { color: var(--nekoland-ink-3); }
-.nk-window-body { min-height: 120px; border-top: 1px solid var(--nekoland-line); border-radius: 0 0 14px 14px; background-color: var(--nekoland-sheet); }
-.nk-scrim { padding: 32px; border-radius: 12px; background-color: rgb(0 0 0 / 40%); }
-.nk-dialog { padding: 15px 20px 20px; border-radius: 14px; background-color: var(--nekoland-sheet); box-shadow: inset 0 0 0 1px var(--nekoland-line), 0 30px 60px -20px rgb(0 0 0 / 50%); }
+.nk-window-body { min-height: 120px; border-top: 1px solid var(--nekoland-line); background-color: var(--nekoland-sheet); }
+.nk-scrim { background-color: rgb(0 0 0 / 40%); }
+.nk-dialog { padding: 15px 20px 20px; background-color: var(--nekoland-sheet); box-shadow: inset 0 0 0 1px var(--nekoland-line), 0 30px 60px -20px rgb(0 0 0 / 50%); }
 .nk-dialog-title { font-size: 16px; font-weight: 600; }
 .nk-dialog .nk-lead { font-size: 14px; line-height: 21px; }
 .nk-dialog button { min-height: 32px; padding: 0 14px; }
@@ -564,18 +588,21 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         steps.append(&column(6, &[square.upcast_ref(), number.upcast_ref()]));
     }
     let corners = gtk::Box::builder().spacing(12).build();
+    use crate::radius::{CONTROL, INNER, MENU, PANEL, WELL, WINDOW};
     for (radius, used) in [
-        ("6px", "6 · 小按鈕、提示"),
-        ("8px", "8 · 按鈕、輸入框"),
-        ("12px", "12 · 卡片、選單"),
-        ("14px", "14 · 視窗、對話框"),
-        ("99px", "全圓 · 開關、標籤"),
+        (INNER, format!("{INNER} · 列、選取、標籤")),
+        (CONTROL, format!("{CONTROL} · 按鈕、輸入框")),
+        (WELL, format!("{WELL} · 一組列")),
+        (MENU, format!("{MENU} · 選單")),
+        (WINDOW, format!("{WINDOW} · 視窗、卡片、對話框")),
+        (PANEL, format!("{PANEL} · 控制中心")),
+        (99, "全圓 · 開關、標籤".to_owned()),
     ] {
         let corner = shape(&["nk-corner"]);
         corner.set_halign(gtk::Align::Start);
         let own = gtk::CssProvider::new();
-        let class = format!("nk-corner-{}", radius.trim_end_matches("px"));
-        own.load_from_string(&format!(".{class} {{ border-radius: {radius}; }}"));
+        let class = format!("nk-corner-{radius}");
+        own.load_from_string(&format!(".{class} {{ border-radius: {radius}px; }}"));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,
@@ -586,12 +613,12 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         corner.add_css_class(&class);
         corners.append(&column(
             12,
-            &[corner.upcast_ref(), text(used, &["nk-note"]).upcast_ref()],
+            &[corner.upcast_ref(), text(&used, &["nk-note"]).upcast_ref()],
         ));
     }
     page.append(&section(
         "間距與圓角",
-        "間距以 4 為單位；圓角依大小分級，越大的面越圓。",
+        "間距以 4 為單位；裡面的小東西都是同一個圓角，裝著它們的，圓角是裡面的加上間距。",
         &[
             cards(240, 4, &[card("間距", &steps).upcast_ref()]).upcast_ref(),
             card("圓角", &corners).upcast_ref(),

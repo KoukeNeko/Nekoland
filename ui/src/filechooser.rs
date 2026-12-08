@@ -31,6 +31,9 @@ mod secrets;
 #[path = "files/tags.rs"]
 mod tags;
 #[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
+#[allow(dead_code)]
 #[path = "files/thumbs.rs"]
 mod thumbs;
 
@@ -68,10 +71,18 @@ const CSS: &str = "
 .fc-list > listview > row > cell:first-child, .fc-list > header > button:first-child { padding-left: 12px; }
 .fc-list > listview > row > cell:last-child, .fc-list > header > button:last-child { padding-right: 12px; }
 .fc-off { opacity: .38; }
-.fc-thumb { border-radius: 8px; }
-.fc-grid > child { padding: 6px; border-radius: 10px; }
 .fc-status { font-size: 15px; }
 ";
+
+/// A tile's picture, and the tile around it at its padding.
+fn tile_css() -> String {
+    const PADDING: i32 = 6;
+    format!(
+        ".fc-thumb {{ border-radius: {}px; }}\n.fc-grid > child {{ padding: {PADDING}px; border-radius: {}px; }}\n",
+        radius::INNER,
+        radius::around(radius::INNER, PADDING),
+    )
+}
 
 fn interface_xml() -> String {
     let method = |name: &str| {
@@ -105,7 +116,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
-        css.load_from_string(&format!("{CSS}{}", tags::CSS));
+        css.load_from_string(&format!("{CSS}{}{}", tile_css(), tags::CSS));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,

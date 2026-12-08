@@ -232,15 +232,20 @@ struct Page {
 
 pub(crate) fn lighting_page() -> adw::PreferencesPage {
     let css = gtk::CssProvider::new();
-    css.load_from_string(
-        ".nk-lights { padding: 14px; }
-         .nk-effect { padding: 8px; border-radius: 10px; }
-         .nk-effect:checked { box-shadow: inset 0 0 0 2px @window_fg_color; }
-         .nk-profile.current { background: @accent_bg_color; color: @accent_fg_color; }
-         .nk-swatch { min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }
-         .nk-led { min-width: 22px; min-height: 22px; padding: 0; border-radius: 6px; }
-         .nk-caption { margin-top: 4px; }",
-    );
+    // An effect's tile holds its picture at its padding; a light's button its colour's 16px
+    // in its 22px.
+    const EFFECT_PADDING: i32 = 8;
+    css.load_from_string(&format!(
+        ".nk-lights {{ padding: 14px; }}
+         .nk-effect {{ padding: {EFFECT_PADDING}px; border-radius: {effect}px; }}
+         .nk-effect:checked {{ box-shadow: inset 0 0 0 2px @window_fg_color; }}
+         .nk-profile.current {{ background: @accent_bg_color; color: @accent_fg_color; }}
+         .nk-swatch {{ min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }}
+         .nk-led {{ min-width: 22px; min-height: 22px; padding: 0; border-radius: {led}px; }}
+         .nk-caption {{ margin-top: 4px; }}",
+        effect = crate::radius::around(crate::radius::INNER, EFFECT_PADDING),
+        led = crate::radius::around(crate::radius::INNER, (22 - 16) / 2),
+    ));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
@@ -667,7 +672,7 @@ fn draw_stage(cr: &gtk::cairo::Context, (width, height): (f64, f64), shown: &Pag
     let editing = selected.is_some() || !shown.stage.is_mapped();
     let inset = 14.0;
     let (fx, fy, fw, fh) = (inset, inset, width - inset * 2.0, height - inset * 2.0);
-    rounded(cr, (fx - 6.0, fy - 6.0, fw + 12.0, fh + 12.0), 10.0);
+    rounded(cr, (fx - 6.0, fy - 6.0, fw + 12.0, fh + 12.0), f64::from(crate::radius::WELL));
     cr.set_source_rgba(0.5, 0.5, 0.55, 0.12);
     let _ = cr.fill();
     let at = |(x, y): (f64, f64)| (fx + x * fw, fy + y * fh);
@@ -1496,7 +1501,7 @@ fn draw_swatch(cr: &gtk::cairo::Context, effect: usize, shown: &Page, width: f64
     let color = shown.lights.borrow().look.color;
     let rgb = |color: Rgb| color.map(|part| f64::from(part) / 255.0);
     let [r, g, b] = rgb(color);
-    rounded(cr, (0.0, 0.0, width, height), 6.0);
+    rounded(cr, (0.0, 0.0, width, height), f64::from(crate::radius::INNER));
     cr.clip();
     let fill = gtk::cairo::LinearGradient::new(0.0, 0.0, width, 0.0);
     let stops = |fill: &gtk::cairo::LinearGradient, colors: &[Rgb]| {
@@ -2262,7 +2267,7 @@ fn custom_group(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesGr
         let shown_colors = colors.clone();
         dot.set_draw_func(move |_, cr, width, height| {
             let [r, g, b] = shown_colors.borrow()[at].map(|part| f64::from(part) / 255.0);
-            rounded(cr, (0.0, 0.0, f64::from(width), f64::from(height)), 4.0);
+            rounded(cr, (0.0, 0.0, f64::from(width), f64::from(height)), f64::from(crate::radius::INNER));
             cr.set_source_rgb(r, g, b);
             let _ = cr.fill();
         });

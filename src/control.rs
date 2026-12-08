@@ -19,9 +19,10 @@ use crate::{
     config,
     glass::Tier,
     menubar::{
-        colors, font, network_icon, show_text, sound_icon, Colors, Overlay, Popup, MENU_BAR_HEIGHT, MENU_RADIUS,
+        colors, font, network_icon, show_text, sound_icon, Colors, Overlay, Popup, MENU_BAR_HEIGHT,
     },
     privacy::{self, InUse},
+    radius,
     sound::{self, Device, Target},
     system::{self, Network, Player, Volume, Wifi},
     text::{self, Picture},
@@ -29,7 +30,7 @@ use crate::{
 };
 
 pub(crate) const WIDTH: i32 = 320;
-pub(crate) const PADDING: i32 = 12;
+pub(crate) const PADDING: i32 = crate::radius::PANEL_GAP;
 pub(crate) const GAP: i32 = 8;
 const TILE_HEIGHT: i32 = 52;
 pub(crate) const GROUP_HEIGHT: i32 = 64;
@@ -38,7 +39,7 @@ const SLIDER_ROW: i32 = 32;
 const IN_USE_ROW: i32 = 22;
 /// The output's row in its group, and the group's padding around it.
 const OUTPUT_ROW: i32 = 36;
-pub(crate) const INSET: i32 = 4;
+pub(crate) const INSET: i32 = crate::radius::WELL_GAP;
 /// A row of the lists that open, the networks and the outputs, and the rule above the last.
 pub(crate) const LIST_ROW: i32 = 30;
 pub(crate) const LIST_RULE: i32 = 9;
@@ -525,16 +526,17 @@ impl ControlCenter {
     fn draw(&mut self, shown: &Shown) {
         let colors = colors(shown.dark);
         let layout = self.layout();
-        let Some((surface, cr)) = draw_panel(WIDTH, layout.height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, layout.height, shown.dark, radius::PANEL) else {
             return;
         };
         let well = |cr: &Context, area: Rectangle<i32, Logical>, radius: f64| draw_well(cr, &colors, area, radius);
+        let (inner, well_radius) = (f64::from(radius::INNER), f64::from(radius::WELL));
         let small = font("", 9.0);
         for (group, title) in &layout.groups {
             if group.size.h < 2 {
                 continue;
             }
-            well(&cr, *group, 8.0);
+            well(&cr, *group, well_radius);
             if let Some(title) = title {
                 show_text(
                     &cr,
@@ -573,11 +575,11 @@ impl ControlCenter {
                         cr.translate(-(x + w / 2.0), -center);
                     }
                     if on {
-                        text::rounded_rectangle(&cr, x, y, w, h, 8.0);
+                        text::rounded_rectangle(&cr, x, y, w, h, well_radius);
                         cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
                         let _ = cr.fill();
                     } else {
-                        well(&cr, *area, 8.0);
+                        well(&cr, *area, well_radius);
                     }
                     let color = if on { colors.on_ink } else { colors.ink };
                     draw_icon(&cr, icon, x + 12.0, center, color);
@@ -772,7 +774,7 @@ impl ControlCenter {
                         Some(cover) => {
                             let (cover_w, cover_h) = text::points(cover);
                             cr.save().ok();
-                            text::rounded_rectangle(&cr, x, y, art, art, 6.0);
+                            text::rounded_rectangle(&cr, x, y, art, art, inner);
                             cr.clip();
                             let _ = cr.set_source_surface(
                                 cover,
@@ -783,7 +785,7 @@ impl ControlCenter {
                             cr.restore().ok();
                         }
                         None => {
-                            well(&cr, rect(x as i32, y as i32, ART, ART), 6.0);
+                            well(&cr, rect(x as i32, y as i32, ART, ART), inner);
                             let middle = x + (art - f64::from(ICON)) / 2.0;
                             draw_icon(&cr, "audio-x-generic-symbolic", middle, center, colors.ink_3);
                         }
@@ -806,7 +808,7 @@ impl ControlCenter {
                 }
                 button @ (Part::Previous | Part::PlayPause | Part::Next) => {
                     if shown.hovered == Some(button) {
-                        well(&cr, *area, 6.0);
+                        well(&cr, *area, inner);
                     }
                     let playing = shown.player.as_ref().is_some_and(|player| player.playing);
                     let icon = match button {
@@ -828,10 +830,10 @@ impl ControlCenter {
 /// A panel's glass, its corners and its edge, on a surface of its own size to draw into. The
 /// edge is the Mac's menus' since Big Sur, measured on its screenshots: a dark line outside
 /// and a light one inside it, near black and white at a fifth in the dark, faint in the light.
-pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, _colors: &Colors) -> Option<(ImageSurface, Context)> {
+pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, radius: i32) -> Option<(ImageSurface, Context)> {
     let surface = text::canvas(width, height).ok()?;
     let cr = Context::new(&surface).ok()?;
-    let (w, h, radius) = (f64::from(width), f64::from(height), f64::from(MENU_RADIUS));
+    let (w, h, radius) = (f64::from(width), f64::from(height), f64::from(radius));
     text::rounded_rectangle(&cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     let (r, g, b, a) = crate::glass::tint(dark, Tier::Menu);
     cr.set_source_rgba(r, g, b, a);
@@ -879,7 +881,7 @@ pub(crate) fn draw_list_row(
         return colors.ink;
     }
     let (x, y, w, h) = to_f64(area);
-    text::rounded_rectangle(cr, x, y, w, h, 6.0);
+    text::rounded_rectangle(cr, x, y, w, h, f64::from(radius::INNER));
     cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
     let _ = cr.fill();
     colors.on_ink
@@ -1167,7 +1169,7 @@ impl Nekoland {
         Some(Overlay {
             id: &control.id,
             rect: Rectangle::new(output.loc + Point::from((control.x, MENU_BAR_HEIGHT + 4)), size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, radius::PANEL)),
             alpha: 1.0,
             fade: self.menu_bar.popup_fade(self.config.animations),
             picture,

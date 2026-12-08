@@ -256,7 +256,7 @@ fn label_surface(text: &str, points: i32, max_width: i32, pill: Option<f64>) -> 
     {
         let cr = Context::new(&surface).ok()?;
         if let Some(opacity) = pill {
-            rounded_rectangle(&cr, 0.0, 0.0, f64::from(width), f64::from(height), 9.0);
+            rounded_rectangle(&cr, 0.0, 0.0, f64::from(width), f64::from(height), f64::from(height) / 2.0);
             cr.set_source_rgba(1.0, 1.0, 1.0, opacity);
             cr.fill().ok()?;
         }

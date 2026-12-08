@@ -13,7 +13,8 @@ const GAP: f64 = 3.0;
 /// The narrowest a segment is drawn, and the narrowest that has room to say what it is.
 const MIN_WIDTH: f64 = 22.0;
 const LABELLED: f64 = 60.0;
-const RADIUS: f64 = 10.0;
+/// A segment is a tile of the map.
+const RADIUS: f64 = crate::radius::WELL as f64;
 
 #[derive(Clone, PartialEq)]
 pub struct Seg {

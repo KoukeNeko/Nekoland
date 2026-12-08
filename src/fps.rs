@@ -17,7 +17,7 @@ const PERIOD: Duration = Duration::from_secs(1);
 const WIDTH: i32 = 84;
 const HEIGHT: i32 = 28;
 const MARGIN: i32 = 12;
-const RADIUS: i32 = 8;
+const RADIUS: i32 = crate::radius::CONTROL;
 const POINTS: f64 = 13.0;
 const PADDING: f64 = 12.0;
 

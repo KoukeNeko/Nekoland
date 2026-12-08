@@ -35,7 +35,7 @@ use crate::{
     dock::Frame,
     glass::{Glass, Pane, Tier},
     appgrid::{Backdrop, Layer as AppsLayer},
-    menubar::{Overlay, MENU_RADIUS},
+    menubar::Overlay,
     sprite::Placed,
     motion::{self, GhostElement, Pose},
     overview::ICON_SIZE,
@@ -1337,8 +1337,9 @@ fn window_popups(
         .collect()
 }
 
-/// The corners of a GTK popover in Nekoland's look, as `popover > contents` has them.
-const POPUP_RADIUS: i32 = 12;
+/// The corners of a GTK popover in Nekoland's look, as `popover > contents` has them:
+/// libadwaita sets a menu's entries 6px in from its edge.
+const POPUP_RADIUS: i32 = crate::radius::around(crate::radius::INNER, 6);
 /// GTK draws a popover's arrow inside its window geometry, as a band this deep on the side
 /// toward what it points at.
 const GTK_TAIL_HEIGHT: i32 = 12;
@@ -1421,7 +1422,7 @@ fn popup_pivot(popup: &PopupKind, rect: Rectangle<i32, Logical>) -> Point<i32, L
 }
 
 /// The corners GTK's windows have in Nekoland's look, as its `--window-radius` says.
-pub const WINDOW_RADIUS: i32 = 14;
+pub const WINDOW_RADIUS: i32 = crate::radius::WINDOW;
 /// How far past a window not GTK's its glass shows, in physical pixels, as GTK's shows at its
 /// edge at any scale.
 const RIM: i32 = 1;
@@ -1459,7 +1460,7 @@ fn windows_on_glass(
                 if let Err(err) = glass.update_window(renderer, id, (size, scale), &[area], &scene) {
                     tracing::warn!("glass: {err}");
                 }
-                let radius = (f64::from(MENU_RADIUS) * scale).round() as i32;
+                let radius = (f64::from(WINDOW_RADIUS) * scale).round() as i32;
                 scene.extend(glass.window_pane(state.snap.id.clone(), area, radius).map(SceneElement::Glass));
                 kept.push(state.snap.id.clone());
             }

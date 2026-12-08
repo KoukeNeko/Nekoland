@@ -15,7 +15,7 @@ use crate::{
 const SHOWN_FOR: Duration = Duration::from_secs(3);
 const SIZE: i32 = 120;
 const MARGIN: i32 = 40;
-const RADIUS: i32 = 16;
+const RADIUS: i32 = crate::radius::WINDOW;
 const POINTS: f64 = 64.0;
 
 #[derive(Default)]

@@ -17,7 +17,9 @@ const SIDE_ICON: i32 = 64;
 const HEADING: i32 = 46;
 const SIDEBAR_WIDTH: i32 = 264;
 const SIDEBAR_ROW: i32 = 34;
-pub(super) const SIDEBAR_RADIUS: i32 = 16;
+/// Its rows' lit backs, inner pieces, are set in this far from its sides.
+const SIDEBAR_INSET: i32 = 12;
+pub(super) const SIDEBAR_RADIUS: i32 = crate::radius::around(crate::radius::INNER, SIDEBAR_INSET);
 /// How far one turn of the wheel scrolls, in the wheel's units.
 const SCROLL_STEP: f64 = 3.0;
 /// The kinds, in the order they are shown; the last is for what says none.
@@ -625,10 +627,10 @@ fn draw_sidebar(
         let (ink, paper) = ((0.945, 0.937, 0.918), (0.090, 0.090, 0.102));
         for (index, (name, count)) in items.iter().enumerate() {
             let y = f64::from(item_top() + index as i32 * SIDEBAR_ROW);
-            let (x, width) = (12.0, f64::from(size.w) - 24.0);
+            let (x, width) = (f64::from(SIDEBAR_INSET), f64::from(size.w - SIDEBAR_INSET * 2));
             let lit = index == chosen;
             if lit || hovered == Some(index) {
-                text::rounded_rectangle(&cr, x, y, width, f64::from(SIDEBAR_ROW - 2), 8.0);
+                text::rounded_rectangle(&cr, x, y, width, f64::from(SIDEBAR_ROW - 2), f64::from(crate::radius::INNER));
                 if lit {
                     cr.set_source_rgb(ink.0, ink.1, ink.2);
                 } else {

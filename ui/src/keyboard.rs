@@ -8,6 +8,9 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 mod ipc;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Keyboard";
 /// How wide a key of one unit is, and the gap between keys.
@@ -100,7 +103,6 @@ const CSS: &str = "
 .keyboard button.key {
   min-height: 44px;
   padding: 0;
-  border-radius: 8px;
   font-size: 16px;
   background: alpha(currentColor, .08);
 }
@@ -211,7 +213,7 @@ fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| {
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
+        provider.load_from_string(&format!("{CSS}.keyboard button.key {{ border-radius: {}px; }}\n", radius::CONTROL));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }

@@ -12,6 +12,9 @@ use gtk::{gdk, gio, glib};
 #[path = "terminal/agent.rs"]
 mod agent;
 mod ipc;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 #[path = "terminal/api.rs"]
 mod api;
 #[path = "terminal/carry.rs"]
@@ -233,13 +236,13 @@ row:hover .term-state { opacity: 0; }
 vte-terminal { padding: 8px 12px; }
 .term-repos > row { min-height: 26px; padding-top: 2px; padding-bottom: 2px; }
 .term-cards > row, .term-cards > row:selected, .term-cards > row:hover { background: none; color: inherit; padding: 3px 2px; }
-.term-card { padding: 12px; border-radius: 8px; border: 1px solid alpha(currentColor, 0.12); background: alpha(currentColor, 0.03); }
+.term-card { border: 1px solid alpha(currentColor, 0.12); background: alpha(currentColor, 0.03); }
 .term-cards > row:hover .term-card { background: alpha(currentColor, 0.07); }
 .term-cards > row:selected .term-card { border-color: var(--accent-bg-color); background: alpha(currentColor, 0.09); }
 .term-pill { padding: 1px 8px; border-radius: 9px; background: alpha(currentColor, 0.16); }
-.term-peek { padding: 6px 8px; border-radius: 6px; background: alpha(currentColor, 0.07); }
+.term-peek { padding: 6px 8px; background: alpha(currentColor, 0.07); }
 .term-icons > row, .term-icons > row:selected, .term-icons > row:hover { background: none; color: inherit; padding: 4px 0; margin: 0; }
-.term-cell { min-width: 36px; min-height: 36px; border-radius: 10px; border: 1.5px solid transparent; }
+.term-cell { min-width: 36px; min-height: 36px; border: 1.5px solid transparent; }
 .term-icons > row:hover .term-cell { background: alpha(currentColor, 0.07); }
 .term-icons > row:selected .term-cell { background: var(--accent-bg-color); color: var(--accent-fg-color); }
 .term-cell.ringed.warning { border-color: @warning_color; animation: term-pulse 1.4s ease-in-out infinite; }
@@ -252,19 +255,17 @@ vte-terminal { padding: 8px 12px; }
 .term-settings-heading { margin: 24px 0 12px; }
 .term-settings-items > .term-settings-heading:first-child { margin-top: 0; }
 .term-settings-file { font-weight: inherit; }
-.term-picture { padding: 6px; border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }
+.term-picture { border: 1px solid alpha(currentColor, 0.12); }
 .term-picture:checked { background: none; border: 2px solid var(--accent-bg-color); padding: 5px; }
-.term-miniature { border-radius: 6px; background: @window_bg_color; }
-.term-scheme { padding: 10px 12px; border-radius: 8px; min-height: 44px; }
-.term-swatch { min-width: 16px; min-height: 16px; border-radius: 4px; }
-.term-schemes > flowboxchild { padding: 2px; border-radius: 10px; }
+.term-miniature { background: @window_bg_color; }
+.term-scheme { min-height: 44px; }
+.term-swatch { min-width: 16px; min-height: 16px; }
 .term-schemes > flowboxchild:selected { background: var(--accent-bg-color); }
-.term-code { font-family: monospace; padding: 1px 8px; border-radius: 6px; background: alpha(currentColor, 0.08); }
+.term-code { font-family: monospace; padding: 1px 8px; background: alpha(currentColor, 0.08); }
 .term-tag { padding: 2px 9px; border-radius: 9px; background: alpha(currentColor, 0.1); }
 .term-tag.mark { background: alpha(@warning_color, 0.22); }
 .term-tag.warn { background: alpha(@error_color, 0.22); }
-.term-sample { font-family: monospace; padding: 8px 10px; border-radius: 6px; background: alpha(currentColor, 0.06); }
-.term-swatch-button { padding: 4px; border-radius: 8px; }
+.term-sample { font-family: monospace; padding: 8px 10px; background: alpha(currentColor, 0.06); }
 .term-swatch-button:checked { box-shadow: inset 0 0 0 2px var(--accent-bg-color); background: none; }
 .term-swatch-button .term-swatch { min-width: 20px; min-height: 20px; }
 ";
@@ -277,10 +278,37 @@ fn tab_colour_css() -> String {
         .collect()
 }
 
+/// The corners, by radius.rs: the pieces have the inner radius, and what holds one is rounder
+/// by the gap between them.
+fn corners_css() -> String {
+    use radius::{around, INNER};
+    // A card's peek, a picture's miniature, a scheme's swatches and a swatch button's swatch
+    // are this far in; a scheme is this far into its cell.
+    const CARD: i32 = 12;
+    const PICTURE: i32 = 6;
+    const SCHEME: i32 = 10;
+    const SCHEME_CELL: i32 = 2;
+    const SWATCH_BUTTON: i32 = 4;
+    let scheme = around(INNER, SCHEME);
+    format!(
+        ".term-peek, .term-cell, .term-miniature, .term-swatch, .term-code, .term-sample, .term-subagent-row {{ border-radius: {INNER}px; }}
+.term-card {{ padding: {CARD}px; border-radius: {card}px; }}
+.term-picture {{ padding: {PICTURE}px; border-radius: {picture}px; }}
+.term-scheme {{ padding: {SCHEME}px 12px; border-radius: {scheme}px; }}
+.term-schemes > flowboxchild {{ padding: {SCHEME_CELL}px; border-radius: {scheme_cell}px; }}
+.term-swatch-button {{ padding: {SWATCH_BUTTON}px; border-radius: {swatch_button}px; }}
+",
+        card = around(INNER, CARD),
+        picture = around(INNER, PICTURE),
+        scheme_cell = around(scheme, SCHEME_CELL),
+        swatch_button = around(INNER, SWATCH_BUTTON),
+    )
+}
+
 fn load_css() {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&format!(
-        "{CSS}{}{}{}{}{}{}{}{}",
+        "{CSS}{}{}{}{}{}{}{}{}{}",
         tab_colour_css(),
         trigger_settings::css(),
         context_card::css(),
@@ -288,7 +316,8 @@ fn load_css() {
         subagents_card::css(),
         subagent_drawer::css(),
         key_input::css(),
-        badges::css()
+        badges::css(),
+        corners_css(),
     ));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(

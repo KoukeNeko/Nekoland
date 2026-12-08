@@ -24,6 +24,9 @@ mod map;
 mod model;
 #[path = "disks/ops.rs"]
 mod ops;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 use map::{PartMap, Seg};
 use model::{Disk, Kind, Part, Slot};

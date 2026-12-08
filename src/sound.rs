@@ -30,8 +30,8 @@ use crate::{
     glass::Tier,
     menubar::{
         colors, font, show_text, sound_icon, Command as MenuCommand, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT,
-        MENU_RADIUS,
     },
+    radius,
     system::Volume,
     text::{self, Picture},
     windows::window_names,
@@ -480,11 +480,11 @@ impl Panel {
     fn draw(&mut self, shown: &Shown, layout: &Layout<Part>, faces: &[(String, Option<ImageSurface>)]) {
         let colors = colors(shown.dark);
         let height = layout.height.min(shown.room);
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, radius::PANEL) else {
             return;
         };
         // What is scrolled past is cut off at the panel's edge.
-        text::rounded_rectangle(&cr, 0.0, 0.0, f64::from(WIDTH), f64::from(height), f64::from(MENU_RADIUS));
+        text::rounded_rectangle(&cr, 0.0, 0.0, f64::from(WIDTH), f64::from(height), f64::from(radius::PANEL));
         cr.clip();
         cr.translate(0.0, -f64::from(shown.scroll));
         let (small, label) = (font("", 9.0), font("", 10.0));
@@ -492,7 +492,7 @@ impl Panel {
             if group.size.h < 2 {
                 continue;
             }
-            draw_well(&cr, &colors, *group, 8.0);
+            draw_well(&cr, &colors, *group, f64::from(radius::WELL));
             if let Some(title) = title.filter(|_| group.size.h >= TITLE) {
                 let (x, y) = (f64::from(group.loc.x + 12), f64::from(group.loc.y + 18));
                 show_text(&cr, title, &small, x, y, colors.ink_3);
@@ -519,7 +519,7 @@ impl Panel {
                         cr.clip();
                     }
                     if shown.hovered == Some(*part) {
-                        draw_well(&cr, &colors, *area, 6.0);
+                        draw_well(&cr, &colors, *area, f64::from(radius::INNER));
                     }
                     let silent = volume.muted || volume.percent == 0;
                     let icon = match target {
@@ -558,7 +558,7 @@ impl Panel {
                             cr.restore().ok();
                         }
                         None => {
-                            draw_well(&cr, &colors, rect(icon_x as i32, icon_y as i32, APP_ICON, APP_ICON), 7.0);
+                            draw_well(&cr, &colors, rect(icon_x as i32, icon_y as i32, APP_ICON, APP_ICON), f64::from(radius::INNER));
                             draw_icon(&cr, "audio-x-generic-symbolic", icon_x + 6.0, center - 10.0, colors.ink_3);
                         }
                     }
@@ -772,7 +772,7 @@ impl Nekoland {
         Some(Overlay {
             id: &panel.id,
             rect: Rectangle::new(output.loc + Point::from((panel.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR)), picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, radius::PANEL)),
             alpha: 1.0,
             fade: self.menu_bar.popup_fade(self.config.animations),
             picture,

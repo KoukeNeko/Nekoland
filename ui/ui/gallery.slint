@@ -30,7 +30,7 @@ component Section {
 component Card inherits Rectangle {
     in property <string> caption;
     background: Theme.sheet;
-    border-radius: Theme.radius-l;
+    border-radius: Theme.radius-window;
     border-width: 1px;
     border-color: Theme.line;
     horizontal-stretch: 1;
@@ -56,7 +56,7 @@ component Swatch inherits Card {
     in property <string> use;
     Rectangle {
         height: 64px;
-        border-radius: Theme.radius-m;
+        border-radius: Theme.radius-inner;
         background: swatch;
         border-width: 1px;
         border-color: Theme.line;
@@ -157,7 +157,7 @@ component Space {
         Rectangle {
             width: 120px;
             height: 68px;
-            border-radius: Theme.radius-s;
+            border-radius: Theme.radius-inner;
             border-width: current ? 2px : 0;
             border-color: Theme.ink;
             background: @linear-gradient(140deg, #f3b47a 0%, #d4577b 50%, #4b3f8f 100%);
@@ -175,7 +175,7 @@ component Space {
 component MockWindow inherits Rectangle {
     in property <string> title;
     in property <bool> active: true;
-    border-radius: Theme.radius-xl;
+    border-radius: Theme.radius-window;
     background: Theme.paper;
     clip: true;
     border-width: 1px;
@@ -281,17 +281,19 @@ export component DesignLanguage {
 
         Section {
             title: "圓角";
-            note: "越大的面越圓。視窗、選單和浮在桌面上的玻璃用連續圓角：從離角較遠處開始彎，曲率逐漸增加，不像四分之一圓在接上直邊的地方突然轉彎。";
+            note: "裡面的小東西都是同一個圓角；裝著它們的，圓角是裡面的加上間距。視窗、選單和浮在桌面上的玻璃用連續圓角：從離角較遠處開始彎，曲率逐漸增加，不像四分之一圓在接上直邊的地方突然轉彎。";
             VerticalLayout {
                 spacing: 16px;
                 Card {
                     HorizontalLayout {
                         spacing: 20px;
                         alignment: start;
-                        Corner { radius: 6px; use: "6 · 小按鈕、提示"; }
-                        Corner { radius: 8px; use: "8 · 按鈕、輸入框"; }
-                        Corner { radius: 12px; use: "12 · 卡片、選單"; }
-                        Corner { radius: 14px; use: "14 · 視窗、對話框"; }
+                        Corner { radius: Theme.radius-inner; use: round(Theme.radius-inner / 1px) + " · 列、選取、標籤"; }
+                        Corner { radius: Theme.radius-control; use: round(Theme.radius-control / 1px) + " · 按鈕、輸入框"; }
+                        Corner { radius: Theme.radius-well; use: round(Theme.radius-well / 1px) + " · 一組列"; }
+                        Corner { radius: Theme.radius-menu; use: round(Theme.radius-menu / 1px) + " · 選單"; }
+                        Corner { radius: Theme.radius-window; use: round(Theme.radius-window / 1px) + " · 視窗、卡片、對話框"; }
+                        Corner { radius: Theme.radius-panel; use: round(Theme.radius-panel / 1px) + " · 控制中心"; }
                         Corner { radius: 28px; use: "全圓 · 開關、標籤"; }
                     }
                 }
@@ -599,7 +601,7 @@ export component DesignLanguage {
             title: "浮在桌面上的";
             note: "面板、Dock、通知和選單用同一層玻璃。模糊由合成器畫，這裡只有半透明。";
             Rectangle {
-                border-radius: Theme.radius-l;
+                border-radius: Theme.radius-window;
                 clip: true;
                 background: @linear-gradient(140deg, #f3b47a 0%, #d4577b 42%, #4b3f8f 78%, #1f2a5c 100%);
                 VerticalLayout {
@@ -609,7 +611,7 @@ export component DesignLanguage {
 
                     Glass {
                         height: 32px;
-                        border-radius: Theme.radius-m;
+                        border-radius: Theme.radius-control;
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
@@ -665,16 +667,18 @@ export component DesignLanguage {
                     HorizontalLayout {
                         alignment: center;
                         Glass {
-                            border-radius: Theme.radius-l;
+                            property <length> gap: 8px;
+                            // Its spaces' corners, and the gap around them.
+                            border-radius: Theme.radius-inner + self.gap;
                             HorizontalLayout {
-                                padding: 8px;
+                                padding: parent.gap;
                                 spacing: 10px;
                                 Space { name: "桌面 1"; current: true; }
                                 Space { name: "桌面 2"; }
                                 Rectangle {
                                     width: 68px;
                                     height: 68px;
-                                    border-radius: Theme.radius-s;
+                                    border-radius: Theme.radius-inner;
                                     border-width: 1.5px;
                                     border-color: Theme.ink-3;
                                     Icon {
@@ -722,10 +726,12 @@ export component DesignLanguage {
                 HorizontalLayout {
                     alignment: start;
                     Rectangle {
-                        border-radius: Theme.radius-l;
+                        property <length> gap: 32px;
+                        // The dialog's corners, and the gap around it.
+                        border-radius: Theme.radius-window + self.gap;
                         background: Theme.scrim;
                         HorizontalLayout {
-                            padding: 32px;
+                            padding: parent.gap;
                             Dialog {
                                 title: "刪除桌面 2？";
                                 body: "上面的 3 個視窗會移到桌面 1。";

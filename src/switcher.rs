@@ -14,14 +14,17 @@ use smithay::{
 
 use crate::{
     control::{draw_panel, ease_out, show_line, OPEN_TIME},
-    menubar::{colors, font, show_text, text_size, Overlay, MENU_RADIUS},
+    menubar::{colors, font, show_text, text_size, Overlay},
     glass::Tier,
+    radius,
     text::{self, Picture},
     windows::{is_managed, window_names},
     Nekoland,
 };
 
 const PADDING: i32 = 16;
+/// Its cells are wells, at the padding from its edge.
+const RADIUS: i32 = radius::around(radius::WELL, PADDING);
 const ICON: i32 = 56;
 /// The room a window is fitted into.
 const THUMB_W: i32 = 192;
@@ -219,7 +222,7 @@ impl Nekoland {
             output.loc + Point::from(((output.size.w - width) / 2, (output.size.h - height) / 2)),
             (width, height).into(),
         );
-        let Some((surface, cr)) = draw_panel(width, height, dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(width, height, dark, RADIUS) else {
             return;
         };
         let chosen = switcher.selected - first;
@@ -230,7 +233,7 @@ impl Nekoland {
             if index == chosen {
                 // A tile behind the window, ringed in ink.
                 let (x, y, w, h) = crate::control::to_f64(cell);
-                text::rounded_rectangle(&cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, f64::from(MENU_RADIUS) - 1.0);
+                text::rounded_rectangle(&cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, f64::from(radius::WELL) - 1.0);
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.16);
                 let _ = cr.fill_preserve();
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.9);
@@ -272,7 +275,7 @@ impl Nekoland {
         Some(Overlay {
             id: &switcher.id,
             rect: Rectangle::new(switcher.rect.loc, picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, RADIUS)),
             alpha: 1.0,
             fade: ease_out(switcher.opened.elapsed().as_secs_f64() / OPEN_TIME) as f32,
             picture,

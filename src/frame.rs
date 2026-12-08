@@ -56,7 +56,7 @@ const BUTTONS: i32 = 3;
 /// The traffic lights' colours, as GTK's are given them.
 const SOFT_LIGHTS: &str = include_str!("../shell/gtk/window-buttons-soft.css");
 const STANDARD_LIGHTS: &str = include_str!("../shell/gtk/window-buttons-standard.css");
-const CORNER_RADIUS: f64 = 14.0;
+const CORNER_RADIUS: f64 = crate::radius::WINDOW as f64;
 const TITLE_FONT: &str = "Bold 11";
 const GLYPH: f64 = 4.0;
 /// What Settings' Windows App names a window of Windows', before how much of its top is a

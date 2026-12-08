@@ -94,7 +94,8 @@ impl Sizes {
             gap: part(12),
             pad,
             height: pad + art + pad,
-            radius: part(20),
+            // Round as the icons' corners, a fifth of the art, and the padding around them.
+            radius: crate::radius::around(part(8), pad),
         }
     }
 }
@@ -257,10 +258,11 @@ const CARD_HEADER: i32 = 24;
 const SHOT_HEIGHT: i32 = 132;
 const PREVIEW_PADDING: i32 = 8;
 const CARD_GAP: i32 = 4;
-const PREVIEW_RADIUS: i32 = 12;
+/// Its cards' lit backs are inner pieces, at the padding from its edge.
+const PREVIEW_RADIUS: i32 = crate::radius::around(crate::radius::INNER, PREVIEW_PADDING);
 const CLOSE: i32 = 20;
 const LABEL_HEIGHT: i32 = 26;
-const LABEL_RADIUS: i32 = 8;
+const LABEL_RADIUS: i32 = crate::radius::CONTROL;
 
 #[derive(Clone, PartialEq)]
 enum Tile {
@@ -2371,7 +2373,7 @@ impl Nekoland {
         }
         self.dock.tag = match self.dock.tag.take() {
             Some(tag) if removing && tag.0 == dark => Some(tag),
-            _ if removing => label_picture("移除", 24, 6, 9.0, dark).map(|picture| (dark, picture)),
+            _ if removing => label_picture("移除", 24, LABEL_RADIUS, 9.0, dark).map(|picture| (dark, picture)),
             _ => None,
         };
     }
@@ -2436,7 +2438,7 @@ impl Nekoland {
                         (at.x + held.size.w / 2 - tag.size.w / 2, at.y - 8 - tag.size.h).into(),
                         tag.size,
                     ),
-                    glass: Some((Tier::Menu, 6)),
+                    glass: Some((Tier::Menu, LABEL_RADIUS)),
                     alpha: 1.0,
                     picture: tag,
                 });
@@ -4607,7 +4609,7 @@ fn draw_preview(
             let (x, y) = (f64::from(card.loc.x), f64::from(card.loc.y));
             let lit = hovered == Some(index);
             if lit {
-                text::rounded_rectangle(&cr, x, y, f64::from(card.size.w), f64::from(card.size.h), 8.0);
+                text::rounded_rectangle(&cr, x, y, f64::from(card.size.w), f64::from(card.size.h), f64::from(crate::radius::INNER));
                 cr.set_source_rgba(r, g, b, 0.10);
                 cr.fill().ok()?;
             }

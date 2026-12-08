@@ -27,6 +27,9 @@ mod removal;
 mod apps;
 mod themes;
 mod web;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 use std::{
     cell::{Cell, RefCell},
@@ -137,11 +140,10 @@ const CSS: &str = "
 row.store-source { min-height: 44px; }
 row.store-source.picked { background: alpha(currentColor, .08); }
 .store-muted { opacity: .55; }
-.store-chip { font-size: 11px; padding: 1px 7px; border-radius: 6px; border: 1px solid alpha(currentColor, .15); }
+.store-chip { font-size: 11px; padding: 1px 7px; border: 1px solid alpha(currentColor, .15); }
 .store-chip.installed { background: var(--nekoland-ink, @accent_bg_color); color: var(--nekoland-on-ink, @accent_fg_color); border-color: transparent; }
 .store-command { font-family: monospace; font-size: 15px; }
 .store-fact-label { font-size: 12px; opacity: .7; }
-.store-screenshot { border-radius: 10px; }
 .store-section { font-weight: 600; }
 .store-category { min-height: 0; padding: 4px 12px; border-radius: 999px; font-weight: normal; }
 .store-theme { padding: 0; }
@@ -151,7 +153,7 @@ row.store-source.picked { background: alpha(currentColor, .08); }
 .store-zone + .store-zone { border-left: 1px solid alpha(currentColor, .1); }
 .store-using { padding: 6px 14px; border-radius: 999px; background: alpha(currentColor, .08); font-weight: 600; }
 .store-dock { padding: 12px 16px; border-radius: 18px; background: alpha(currentColor, .06); }
-.store-hero { padding: 0 40px; min-height: 220px; border-radius: 18px; background: @window_fg_color; color: @window_bg_color; }
+.store-hero { padding: 0 40px; min-height: 220px; background: @window_fg_color; color: @window_bg_color; }
 .store-hero-title { font-size: 36px; font-weight: 700; }
 .store-hero-line { opacity: .72; }
 row.store-choice { min-height: 56px; }
@@ -271,7 +273,11 @@ fn open_files(store: &Rc<Store>, files: &[gio::File]) {
 
 fn load_css() {
     let css = gtk::CssProvider::new();
-    css.load_from_string(CSS);
+    css.load_from_string(&format!(
+        "{CSS}.store-chip {{ border-radius: {}px; }}\n.store-screenshot, .store-hero {{ border-radius: {}px; }}\n",
+        radius::INNER,
+        radius::WINDOW,
+    ));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }

@@ -44,7 +44,7 @@ const SOUND_COMMAND: &str = "canberra-gtk-play -i alarm-clock-elapsed 2>/dev/nul
 const ALERT_CARD_WIDTH: i32 = 360;
 const ALERT_CARD_HEIGHT: i32 = 112;
 const ALERT_BACKDROP_ALPHA: f64 = 0.5;
-const ALERT_CARD_RADIUS: f64 = 14.0;
+const ALERT_CARD_RADIUS: f64 = crate::radius::WINDOW as f64;
 const ALERT_PADDING: f64 = 24.0;
 /// The mini calendar the bar's icon option draws.
 pub(crate) const GLYPH_WIDTH: i32 = 14;

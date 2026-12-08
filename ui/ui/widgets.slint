@@ -118,7 +118,7 @@ export component Button {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         animate width, height { duration: Theme.quick; easing: Theme.ease; }
-        border-radius: large ? 10px : Theme.radius-m;
+        border-radius: Theme.radius-control;
         background: touch.has-hover ? lit : base;
         animate background { duration: Theme.quick; }
         border-width: focus.has-focus ? 2px : 0;
@@ -390,16 +390,17 @@ export component Segmented {
     preferred-width: layout.preferred-width;
     height: 32px;
     horizontal-stretch: 0;
+    property <length> gap: 2px;
 
     Rectangle {
         background: Theme.fill;
-        border-radius: Theme.radius-m;
+        border-radius: Theme.radius-inner + root.gap;
     }
 
     layout := HorizontalLayout {
-        padding: 2px;
+        padding: root.gap;
         for option[index] in options: Rectangle {
-            border-radius: Theme.radius-s;
+            border-radius: Theme.radius-inner;
             background: index == current ? Theme.ink : option-touch.has-hover ? Theme.line : transparent;
             animate background { duration: 180ms; }
             accessible-role: button;
@@ -543,7 +544,7 @@ export component TextField {
         }
         Rectangle {
             height: 36px;
-            border-radius: Theme.radius-m;
+            border-radius: Theme.radius-control;
             background: marked ? Theme.sheet : Theme.fill;
             border-width: marked ? 1.5px : 0;
             border-color: error != "" ? Theme.danger : Theme.ink;
@@ -606,7 +607,7 @@ export component MenuItem {
     accessible-action-default => { clicked(); }
 
     Rectangle {
-        border-radius: Theme.radius-s;
+        border-radius: Theme.radius-inner;
         background: lit ? Theme.ink : transparent;
     }
 
@@ -662,11 +663,13 @@ export component Glass inherits Rectangle {
 export component Menu inherits Glass {
     in property <bool> solid;
     width: 220px;
-    border-radius: Theme.radius-l;
+    property <length> gap: 6px;
+    // Its rows' corners, and the gap around them.
+    border-radius: Theme.radius-inner + root.gap;
     background: solid ? Theme.sheet : Theme.glass;
     border-color: solid ? Theme.line : Theme.glass-edge;
     VerticalLayout {
-        padding: 6px;
+        padding: root.gap;
         @children
     }
 }
@@ -693,7 +696,7 @@ export component Select {
         }
         box := Rectangle {
             height: 36px;
-            border-radius: Theme.radius-m;
+            border-radius: Theme.radius-control;
             background: touch.has-hover ? Theme.line : Theme.fill;
             border-width: focus.has-focus ? 1.5px : 0;
             border-color: Theme.ink;
@@ -754,7 +757,7 @@ export component Select {
 // A group of rows on one sheet. Every row but the first draws its own top line.
 export component Rows inherits Rectangle {
     background: Theme.sheet;
-    border-radius: Theme.radius-l;
+    border-radius: Theme.radius-well;
     border-width: 1px;
     border-color: Theme.line;
     clip: true;
@@ -833,7 +836,7 @@ export component NavItem {
     accessible-action-default => { clicked(); }
 
     Rectangle {
-        border-radius: Theme.radius-m;
+        border-radius: Theme.radius-inner;
         background: current ? Theme.ink : touch.has-hover ? Theme.fill : transparent;
         animate background { duration: Theme.quick; }
     }
@@ -952,7 +955,7 @@ export component Tooltip inherits Rectangle {
     min-height: layout.min-height;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    border-radius: Theme.radius-s;
+    border-radius: Theme.radius-control;
     background: Theme.ink;
 
     layout := HorizontalLayout {
@@ -976,7 +979,9 @@ export component Toast inherits Rectangle {
     callback activated;
 
     min-height: 48px;
-    border-radius: Theme.radius-l;
+    property <length> gap: 10px;
+    // Its button's corners, and the gap around it.
+    border-radius: Theme.radius-control + root.gap;
     background: Theme.ink;
     drop-shadow-blur: 30px;
     drop-shadow-offset-y: 12px;
@@ -985,7 +990,7 @@ export component Toast inherits Rectangle {
     accessible-label: text;
 
     HorizontalLayout {
-        padding: 10px;
+        padding: root.gap;
         padding-left: 16px;
         spacing: 12px;
         Text {
@@ -1010,7 +1015,7 @@ export component Notification inherits Glass {
     in property <string> time;
 
     width: 360px;
-    border-radius: Theme.radius-xl;
+    border-radius: Theme.radius-window;
     accessible-role: AccessibleRole.text;
     accessible-label: title + "：" + body;
 
@@ -1101,7 +1106,7 @@ export component Dialog inherits Rectangle {
     in property <string> body;
 
     width: 360px;
-    border-radius: Theme.radius-xl;
+    border-radius: Theme.radius-window;
     background: Theme.sheet;
     border-width: 1px;
     border-color: Theme.line;

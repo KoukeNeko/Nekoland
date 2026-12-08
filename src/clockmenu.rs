@@ -30,15 +30,16 @@ use crate::{
         draw_chevron, draw_icon, draw_list_row, draw_panel, draw_well, rect, show_line, to_f64,
     },
     glass::Tier,
-    menubar::{colors, font, show_text, Colors, MenuBar, Overlay, Popup, MENU_BAR_HEIGHT, MENU_RADIUS},
+    menubar::{colors, font, show_text, Colors, MenuBar, Overlay, Popup, MENU_BAR_HEIGHT},
+    radius,
     text::{self, Picture},
     Nekoland,
 };
 
 const WIDTH: i32 = 320;
-const PADDING: i32 = 12;
+const PADDING: i32 = radius::PANEL_GAP;
 const GAP: i32 = 8;
-const INSET: i32 = 4;
+const INSET: i32 = radius::WELL_GAP;
 const HEADER_HEIGHT: i32 = 32;
 const BUTTON: i32 = 28;
 const TODAY_BUTTON_WIDTH: i32 = 44;
@@ -616,13 +617,13 @@ impl ClockPanel {
     fn draw(&mut self, shown: &Shown, agenda: &Agenda) {
         let colors = colors(shown.dark);
         let layout = self.layout(agenda);
-        let Some((surface, cr)) = draw_panel(WIDTH, layout.height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, layout.height, shown.dark, radius::PANEL) else {
             return;
         };
 
         self.draw_header(&cr, &colors, shown);
         for well in [layout.grid_well, layout.events_well, layout.footer_well] {
-            draw_well(&cr, &colors, well, 8.0);
+            draw_well(&cr, &colors, well, f64::from(radius::WELL));
         }
         self.draw_grid(&cr, &colors, &layout, shown, agenda);
         self.draw_events(&cr, &colors, &layout, shown, agenda);
@@ -636,7 +637,7 @@ impl ClockPanel {
             match *part {
                 Part::Previous | Part::Next => {
                     if hovered {
-                        draw_well(&cr, &colors, *area, 6.0);
+                        draw_well(&cr, &colors, *area, f64::from(radius::INNER));
                     }
                     let turn = if *part == Part::Next { 0.0 } else { TURN_AROUND };
                     cr.save().ok();
@@ -646,19 +647,19 @@ impl ClockPanel {
                 }
                 Part::Today => {
                     if hovered {
-                        draw_well(&cr, &colors, *area, 6.0);
+                        draw_well(&cr, &colors, *area, f64::from(radius::INNER));
                     }
                     show_centered(&cr, "今天", &label, (center_x, center_y), colors.ink);
                 }
                 Part::Pin => {
                     let color = if shown.pinned {
-                        text::rounded_rectangle(&cr, x, y, w, h, 6.0);
+                        text::rounded_rectangle(&cr, x, y, w, h, f64::from(radius::INNER));
                         cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
                         let _ = cr.fill();
                         colors.on_ink
                     } else {
                         if hovered {
-                            draw_well(&cr, &colors, *area, 6.0);
+                            draw_well(&cr, &colors, *area, f64::from(radius::INNER));
                         }
                         colors.ink
                     };
@@ -937,7 +938,7 @@ impl ClockPanel {
         let tint = color_of(agenda.calendars(), calendar);
         let main = if finished { colors.ink_3 } else { colors.ink };
         if hovered && matches!(entry, Entry::Event { .. }) {
-            draw_well(cr, colors, rect(area.loc.x, area.loc.y, area.size.w, ITEM_ROW), 6.0);
+            draw_well(cr, colors, rect(area.loc.x, area.loc.y, area.size.w, ITEM_ROW), f64::from(radius::INNER));
         }
         match entry {
             Entry::Event { index, .. } if agenda.events()[*index].kind == Kind::Reminder => {
@@ -990,7 +991,7 @@ fn draw_button(cr: &Context, colors: &Colors, area: Rectangle<i32, Logical>, hov
     if hovered {
         return draw_list_row(cr, colors, area, true);
     }
-    draw_well(cr, colors, area, 6.0);
+    draw_well(cr, colors, area, f64::from(radius::INNER));
     colors.ink
 }
 
@@ -1084,7 +1085,7 @@ impl Nekoland {
         Some(Overlay {
             id: &panel.id,
             rect: Rectangle::new(output.loc + Point::from((panel.x, MENU_BAR_HEIGHT + 4)), picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, radius::PANEL)),
             alpha: 1.0,
             fade: self.menu_bar.popup_fade(self.config.animations),
             picture,

@@ -34,7 +34,6 @@ pub fn css() -> &'static str {
 .term-part-write { background: @orange_3; }
 .term-part-new { background: @green_3; }
 .term-part-free { background: alpha(currentColor, 0.12); }
-.term-swatch { border-radius: 2px; }
 .term-added { color: @success_color; }
 .term-removed { color: @error_color; }
 "#

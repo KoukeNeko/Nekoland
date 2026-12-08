@@ -13,7 +13,8 @@ use smithay::{
 use crate::{
     control::{draw_panel, ease_out, OPEN_TIME},
     glass::Tier,
-    menubar::{colors, Overlay, MENU_RADIUS},
+    menubar::{colors, Overlay},
+    radius,
     text::{self, Picture},
     windows::is_managed,
     Nekoland,
@@ -46,6 +47,8 @@ const LAYOUTS: [&[(Frac, &str)]; 6] = [
 ];
 const COLUMNS: usize = 3;
 const PADDING: i32 = 12;
+/// Its layouts' parts are inner pieces, at the padding from its edge.
+const RADIUS: i32 = radius::around(radius::INNER, PADDING);
 const GAP: i32 = 12;
 const THUMB_W: i32 = 88;
 const THUMB_H: i32 = 56;
@@ -282,12 +285,12 @@ impl Nekoland {
         }
         let colors = colors(dark);
         let (w, h) = panel_size();
-        let Some((surface, cr)) = draw_panel(w, h, dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(w, h, dark, RADIUS) else {
             return;
         };
         // The part chosen is solid ink, as anything chosen is.
         for (part, (x, y, pw, ph)) in part_rects() {
-            text::rounded_rectangle(&cr, x, y, pw, ph, 4.0);
+            text::rounded_rectangle(&cr, x, y, pw, ph, f64::from(radius::INNER));
             let alpha = if part == snap.selected { 1.0 } else { 0.18 };
             cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, alpha);
             let _ = cr.fill();
@@ -303,7 +306,7 @@ impl Nekoland {
         Some(Overlay {
             id: &snap.id,
             rect: Rectangle::new(snap.rect.loc, picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, RADIUS)),
             alpha: 1.0,
             fade: ease_out(snap.opened.elapsed().as_secs_f64() / OPEN_TIME) as f32,
             picture,

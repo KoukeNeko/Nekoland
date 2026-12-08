@@ -20,7 +20,7 @@ const WEEKDAY_ROW: f64 = 32.0;
 const DAY_NUMBER_SIZE: f64 = 24.0;
 const CHIP_HEIGHT: f64 = 20.0;
 const CHIP_STEP: f64 = CHIP_HEIGHT + INSET;
-const CHIP_RADIUS: f64 = 5.0;
+const CHIP_RADIUS: f64 = crate::radius::INNER as f64;
 const CELL_HEAD: f64 = INSET + DAY_NUMBER_SIZE + INSET;
 
 const HOUR_HEIGHT: f64 = 48.0;

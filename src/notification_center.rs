@@ -17,16 +17,19 @@ use crate::{
     control::{draw_panel, draw_well, show_line, to_f64},
     glass::Tier,
     menubar::{
-        colors, font, show_text, text_size, Colors, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT, MENU_RADIUS,
+        colors, font, show_text, text_size, Colors, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT,
     },
     notices::{self, card_height, draw_card, relative_time, Face, Kept, DISMISSED},
+    radius,
     text::{self, Picture},
     Nekoland,
 };
 
 /// The panel is as wide as a banner, and stands where the banners do.
 const WIDTH: i32 = notices::WIDTH;
-const PADDING: i32 = 12;
+const PADDING: i32 = radius::PANEL_GAP;
+/// Around the notifications, which are as round as banners.
+const PANEL_RADIUS: i32 = radius::around(notices::RADIUS, PADDING);
 const CARD_WIDTH: i32 = WIDTH - PADDING * 2;
 /// Between one program's notifications and the next program's.
 const GAP: i32 = 10;
@@ -63,7 +66,7 @@ const UNDER_ALPHA: [f64; STACK_SHOWN] = [0.78, 0.45];
 /// label's size.
 const BUTTON_HEIGHT: i32 = 20;
 const BUTTON_PADDING: i32 = 6;
-const BUTTON_RADIUS: f64 = 6.0;
+const BUTTON_RADIUS: f64 = radius::INNER as f64;
 const BUTTON_POINTS: f64 = 9.0;
 /// The program's name over its notifications spread out, and what the panel says when empty.
 const NAME_POINTS: f64 = 10.0;
@@ -313,11 +316,11 @@ impl NotificationCenter {
     fn draw(&mut self, kept: &[Kept], shown: &Shown) {
         let colors = colors(shown.dark);
         let height = self.layout.height.min(shown.room);
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, PANEL_RADIUS) else {
             return;
         };
         // What is scrolled past is cut off at the panel's edge.
-        text::rounded_rectangle(&cr, 0.0, 0.0, f64::from(WIDTH), f64::from(height), f64::from(MENU_RADIUS));
+        text::rounded_rectangle(&cr, 0.0, 0.0, f64::from(WIDTH), f64::from(height), f64::from(PANEL_RADIUS));
         cr.clip();
         cr.translate(0.0, -f64::from(shown.scroll));
 
@@ -381,7 +384,7 @@ fn draw_card_surface(cr: &Context, dark: bool, colors: &Colors, area: Rectangle<
         (false, true) => CARD_LIGHT_LIT,
     };
     let (x, y, w, h) = to_f64(area);
-    text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(MENU_RADIUS));
+    text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(notices::RADIUS) - 0.5);
     cr.set_source_rgba(r, g, b, a);
     let _ = cr.fill_preserve();
     cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3 * 0.5);
@@ -408,7 +411,7 @@ fn draw_stacked(cr: &Context, dark: bool, card: &Card) {
         cr.rectangle(0.0, f64::from(strip_top), f64::from(WIDTH), f64::from(STACK_PEEK));
         cr.clip();
         let (x, y, w, h) = to_f64(under);
-        text::rounded_rectangle(cr, x, y, w, h, f64::from(MENU_RADIUS));
+        text::rounded_rectangle(cr, x, y, w, h, f64::from(notices::RADIUS));
         cr.set_source_rgba(r, g, b, UNDER_ALPHA[step as usize - 1]);
         let _ = cr.fill();
         cr.restore().ok();
@@ -517,7 +520,7 @@ impl Nekoland {
         Some(Overlay {
             id: &center.id,
             rect: Rectangle::new(output.loc + panel_origin(output.size.w), picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, PANEL_RADIUS)),
             alpha: 1.0,
             fade,
             picture,

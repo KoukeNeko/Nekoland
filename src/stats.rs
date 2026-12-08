@@ -34,7 +34,8 @@ use crate::{
     control::{draw_chevron, draw_list_row, draw_panel, draw_slider, draw_well, ease_out, rect, show_line, to_f64, OPEN_TIME},
     fileinfo::{RED, YELLOW},
     glass::Tier,
-    menubar::{colors, font, show_text, Colors, text_size, MenuBar, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT, MENU_RADIUS},
+    menubar::{colors, font, show_text, Colors, text_size, MenuBar, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT},
+    radius,
     text::{self, Picture},
     Nekoland,
 };
@@ -64,9 +65,9 @@ const ALERT: f64 = 0.9;
 const LEAST_SPEED: f64 = 64.0 * 1024.0;
 
 const WIDTH: i32 = 320;
-const PADDING: i32 = 12;
+const PADDING: i32 = radius::PANEL_GAP;
 const GAP: i32 = 8;
-const INSET: i32 = 4;
+const INSET: i32 = radius::WELL_GAP;
 const TITLE_ROW: i32 = 26;
 const DETAIL_ROW: i32 = 26;
 const LIST_ROW: i32 = 30;
@@ -3683,7 +3684,7 @@ impl Panel {
         self.scroll = self.scroll.clamp(0, cut);
         let scrolled = Scrolled { top, bottom, view: bottom - top - cut, scroll: self.scroll };
         let height = self.footer_at(y - cut);
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, radius::PANEL) else {
             return;
         };
         let text_left = |well: Rectangle<i32, Logical>| f64::from(well.loc.x + PADDING);
@@ -3704,7 +3705,7 @@ impl Panel {
             }
         };
 
-        draw_well(&cr, &colors, hero, 8.0);
+        draw_well(&cr, &colors, hero, f64::from(radius::WELL));
         title(hero, module.title(), &content.meta);
         let value_center = f64::from(hero.loc.y + TITLE_ROW + 14);
         let value_color = content.value_level.map_or(colors.ink, |level| level_mix(level, slide, colors.ink));
@@ -3737,7 +3738,7 @@ impl Panel {
 
         for (block, well) in &blocks {
             paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, *well, 8.0);
+                draw_well(&cr, &colors, *well, f64::from(radius::WELL));
                 if let Some((left, right)) = &block.title {
                     title(*well, left, right);
                 }
@@ -3751,7 +3752,7 @@ impl Panel {
         }
         for (card, well) in &cards {
             paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, *well, 8.0);
+                draw_well(&cr, &colors, *well, f64::from(radius::WELL));
                 let center = f64::from(well.loc.y + 18);
                 let (words, figure) = &card.state;
                 let figure_color = if card.level >= WARN { level_color(card.level, colors.ink) } else { colors.ink_3 };
@@ -3779,7 +3780,7 @@ impl Panel {
         }
         if let (Some(well), Some((values, said))) = (cores, &content.cores) {
             paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, well, 8.0);
+                draw_well(&cr, &colors, well, f64::from(radius::WELL));
                 title(well, "核心", said);
                 let area = rect(well.loc.x + PADDING, well.loc.y + TITLE_ROW, inner - PADDING * 2, CORES_HEIGHT);
                 draw_columns(&cr, to_f64(area), values, 2.0, colors.ink, true);
@@ -3787,7 +3788,7 @@ impl Panel {
         }
         if let Some(well) = fans {
             paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, well, 8.0);
+                draw_well(&cr, &colors, well, f64::from(radius::WELL));
                 title(well, "風扇", "");
                 for (part, area) in &self.parts {
                     let (index, center) = (match part {
@@ -3831,7 +3832,7 @@ impl Panel {
         }
         if let (Some(well), Some((heading, rows))) = (processes, &content.processes) {
             paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, well, 8.0);
+                draw_well(&cr, &colors, well, f64::from(radius::WELL));
                 title(well, "程序", heading);
                 // Each one's share drawn as the row's length, as the task manager draws it.
                 for (index, row) in rows.iter().enumerate() {
@@ -3840,7 +3841,7 @@ impl Panel {
                     let (x, top, w, h) = to_f64(row);
                     let length = w * share;
                     if length >= 1.0 {
-                        text::rounded_rectangle(&cr, x, top, length, h, 6.0_f64.min(length / 2.0));
+                        text::rounded_rectangle(&cr, x, top, length, h, f64::from(radius::INNER).min(length / 2.0));
                         cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.08);
                         let _ = cr.fill();
                     }
@@ -3928,10 +3929,10 @@ impl Panel {
             })
             .collect();
         let height = self.footer_at(well.loc.y + well.size.h + GAP);
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, radius::PANEL) else {
             return;
         };
-        draw_well(&cr, &colors, well, 8.0);
+        draw_well(&cr, &colors, well, f64::from(radius::WELL));
         for (part, area) in &self.parts {
             let Part::Row(module) = *part else {
                 continue;
@@ -4125,7 +4126,7 @@ impl Nekoland {
         Some(Overlay {
             id: &panel.id,
             rect: Rectangle::new(output.loc + Point::from((panel.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR)), picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, radius::PANEL)),
             alpha: 1.0,
             fade: self.menu_bar.popup_fade(self.config.animations),
             picture,

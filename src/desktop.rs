@@ -82,7 +82,7 @@ const PLACES: &str = "desktop-places.toml";
 /// Quick Look's panel: its title strip, corners, the icon of what it has no picture of,
 /// and how much of a text file it shows.
 const LOOK_TITLE: i32 = 36;
-const LOOK_RADIUS: f64 = 12.0;
+const LOOK_RADIUS: f64 = crate::radius::WINDOW as f64;
 const LOOK_ICON: i32 = 128;
 const LOOK_TEXT_BYTES: u64 = 32 << 10;
 const LOOK_TEXT_LINES: usize = 60;
@@ -1886,7 +1886,7 @@ fn draw_field(cr: &cairo::Context, rename: &Rename, x: f64, y: f64, (r, g, b): (
         f64::from(logical.width()) + 8.0,
         f64::from(logical.height()) + 4.0,
     );
-    text::rounded_rectangle(cr, field.0, field.1, field.2, field.3, 4.0);
+    text::rounded_rectangle(cr, field.0, field.1, field.2, field.3, f64::from(crate::radius::INNER));
     cr.set_source_rgb(1.0, 1.0, 1.0);
     let _ = cr.fill_preserve();
     cr.set_source_rgb(r, g, b);

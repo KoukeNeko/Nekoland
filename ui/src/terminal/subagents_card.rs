@@ -33,7 +33,7 @@ pub fn css() -> &'static str {
 .term-agent-dot.done { background: none; box-shadow: inset 0 0 0 1.5px alpha(currentColor, 0.3); }
 .term-subagents-mark { color: var(--accent-color); }
 .term-subagents-mark .term-step { background: var(--accent-bg-color); }
-.term-subagent-row { padding: 3px 6px; min-height: 0; border-radius: 6px; }
+.term-subagent-row { padding: 3px 6px; min-height: 0; }
 .term-subagent-row label { font-weight: normal; }
 .term-phase-name { padding: 0 2px; min-height: 0; margin-left: -2px; }
 "#

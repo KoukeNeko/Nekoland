@@ -22,8 +22,11 @@ use super::marks::chip;
 
 /// The window's title, by which the compositor shows and hides it at once.
 pub const TITLE: &str = "截圖範圍";
-/// How round the strip of tools is, as `.shot-strip` in shot.rs draws its outline.
-const STRIP_RADIUS: f32 = 14.0;
+/// Between the strip of tools' edge and its buttons, as `.shot-strip` in shot.rs pads it.
+pub const STRIP_PADDING: i32 = 6;
+/// How round the strip of tools is: its buttons' corners and the padding around them, as
+/// `.shot-strip` in shot.rs draws its outline.
+pub const STRIP_RADIUS: i32 = crate::radius::around(crate::radius::CONTROL, STRIP_PADDING);
 /// How far the strip stays above the Dock, or the bottom of the screen.
 const STRIP_GAP: f64 = 16.0;
 
@@ -992,7 +995,7 @@ fn place_strip(overlay: &gtk::Overlay, strip: &gtk::Box, area: &impl IsA<gtk::Wi
 fn glass(snapshot: &gtk::Snapshot, under: &gsk::RenderNode, (x, y, w, h): (f64, f64, f64, f64), opacity: f64) {
     const BLUR: f64 = 30.0;
     const SATURATION: f32 = 1.4;
-    let shape = gsk::RoundedRect::from_rect(rect(x, y, w, h), STRIP_RADIUS);
+    let shape = gsk::RoundedRect::from_rect(rect(x, y, w, h), STRIP_RADIUS as f32);
     snapshot.push_rounded_clip(&shape);
     // As CSS's saturate(): a row for each channel in, by how bright it looks.
     let row = |weight: f32, own: usize| {

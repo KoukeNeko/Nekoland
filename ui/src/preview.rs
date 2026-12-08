@@ -48,6 +48,9 @@ mod settings;
 mod shapes;
 #[path = "preview/view.rs"]
 mod view;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 use browse::{modified_label, EDGE, GAP};
 use prefs::{Layout, Prefs};
@@ -2627,8 +2630,11 @@ fn thumbnail_row(item: &Item, index: usize) -> (gtk::ListBoxRow, gtk::Picture) {
     (row, picture)
 }
 
-fn css() -> &'static str {
-    "
+fn css() -> String {
+    format!("{}.pv-chosen {{ background: alpha(@accent_bg_color, .25); border-radius: {}px; }}\n", CSS, radius::INNER)
+}
+
+const CSS: &str = "
 .pv-sheet { box-shadow: 0 0 0 1px alpha(currentColor, .12), 0 1px 4px alpha(black, .2); }
 .pv-checker {
   background-color: white;
@@ -2638,9 +2644,7 @@ fn css() -> &'static str {
   background-position: 0 0, 8px 8px;
 }
 .pv-slideshow { background: black; }
-.pv-chosen { background: alpha(@accent_bg_color, .25); border-radius: 6px; }
-"
-}
+";
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder()
@@ -2649,7 +2653,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|app| {
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(css());
+        provider.load_from_string(&css());
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }

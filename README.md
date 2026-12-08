@@ -695,6 +695,14 @@ in this look whether or not it is turned on. Settings' 外觀 page
 turns it on: it puts the file in `~/.config/gtk-4.0/nekoland/` and imports it from
 `~/.config/gtk-4.0/gtk.css`, keeping what else that file has, and keeps it up to date with Settings.
 It sets their text in Ubuntu Sans and Noto Sans CJK TC, as Nekoland's own is set.
+
+Corners come from one place, `src/radius.rs`, which the compositor and the programs share
+and `shell/gtk/nekoland.css` repeats as `--nekoland-radius-*` (a test keeps them alike).
+What sits inside something else, a menu's rows, what is lit, a segment, has one radius,
+6; whatever holds rounded pieces is rounder by the gap between them, so their corners
+share a centre: a well of rows 4 in is 10, a menu with its rows 8 in is 14, and a panel of
+wells 12 in, as the control center, is 22. Fields and buttons standing alone are 8, and
+windows 14.
 Windows have minimize, maximize and close at the right of the title bar with the look or
 without it: install.sh makes that GNOME's `button-layout` default in a Nekoland session, and
 a layout chosen by the user is kept; Settings' 外觀 page puts them at the left, as the Mac does, and

@@ -10,6 +10,8 @@ mod clockmenu;
 mod config;
 mod control;
 mod corners;
+/// The corners of what Nekoland draws.
+mod radius;
 mod cursor;
 mod dbus;
 mod desktop;

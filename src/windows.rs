@@ -1069,8 +1069,8 @@ impl Nekoland {
         if drawn.is_some_and(|(drawn, was_dark, _)| *drawn == size && *was_dark == dark) {
             return;
         }
-        let colors = crate::menubar::colors(dark);
-        self.snap.picture = crate::control::draw_panel(size.w, size.h, dark, &colors)
+        // As round as the window will be there.
+        self.snap.picture = crate::control::draw_panel(size.w, size.h, dark, crate::radius::WINDOW)
             .and_then(|(surface, cr)| {
                 drop(cr);
                 crate::text::picture(surface)

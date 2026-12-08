@@ -17,7 +17,8 @@ use crate::{
     arrange::{self, Arrangement, Part},
     control::{draw_panel, ease_out, show_line},
     glass::Tier,
-    menubar::{colors, font, Overlay, MENU_RADIUS},
+    menubar::{colors, font, Overlay},
+    radius,
     text::{self, Picture},
     windows::{app_id, is_managed, window_names, ALERT_APP_IDS, UNFOCUSED_APP_IDS},
     Nekoland,
@@ -351,7 +352,7 @@ impl Nekoland {
             Point::<i32, Logical>::from(((width - grid_w) / 2, ((height - grid_h) / 2).max(PADDING)));
 
         let colors = colors(dark);
-        let Some((surface, cr)) = draw_panel(width, height, dark, &colors) else {
+        let Some((surface, cr)) = draw_panel(width, height, dark, radius::PANEL) else {
             return;
         };
         let label_font = font("500", 10.5);
@@ -375,7 +376,7 @@ impl Nekoland {
                     y + 1.0,
                     w - 2.0,
                     h - 2.0,
-                    f64::from(MENU_RADIUS) - 1.0,
+                    f64::from(radius::WELL) - 1.0,
                 );
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.16);
                 let _ = cr.fill_preserve();
@@ -384,7 +385,7 @@ impl Nekoland {
                 let _ = cr.stroke();
             } else {
                 // Each window on a well of its own, so one as dark as the glass still shows.
-                crate::control::draw_well(&cr, &colors, cell, f64::from(MENU_RADIUS));
+                crate::control::draw_well(&cr, &colors, cell, f64::from(radius::WELL));
             }
             // The icon and the name over the window, as Windows' are.
             let header_center = y + f64::from(CELL_INSET + HEADER / 2);
@@ -457,7 +458,7 @@ impl Nekoland {
         Some(Overlay {
             id: &assist.id,
             rect: Rectangle::new(assist.rect.loc, picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            glass: Some((Tier::Menu, radius::PANEL)),
             alpha: 1.0,
             fade: self.snap_assist_fade(),
             picture,

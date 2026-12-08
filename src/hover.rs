@@ -36,7 +36,7 @@ use crate::{
 };
 
 const PADDING: f64 = 12.0;
-const RADIUS: i32 = 14;
+const RADIUS: i32 = crate::radius::WINDOW;
 const ICON: i32 = 36;
 /// Room between sections, above and below the line between them.
 const GAP: f64 = 8.0;
@@ -949,7 +949,7 @@ impl<'a> Pen<'a> {
         if hot {
             let (r, g, b) = self.colors.ink;
             self.cr.set_source_rgba(r, g, b, 0.10);
-            text::rounded_rectangle(self.cr, rect.loc.x, rect.loc.y, rect.size.w, rect.size.h, 4.0);
+            text::rounded_rectangle(self.cr, rect.loc.x, rect.loc.y, rect.size.w, rect.size.h, f64::from(crate::radius::INNER));
             let _ = self.cr.fill();
         }
         let copied = self.look.copied.as_deref() == Some(value);
@@ -1529,13 +1529,13 @@ impl<'a> Pen<'a> {
             let [or, og, ob, _] = OUTLINE_COLOR.map(f64::from);
             let (sr, sg, sb) = self.colors.sheet;
             self.cr.set_source_rgba(sr, sg, sb, 0.85);
-            text::rounded_rectangle(self.cr, x, y, w, h, 6.0);
+            text::rounded_rectangle(self.cr, x, y, w, h, f64::from(crate::radius::CONTROL));
             let _ = self.cr.fill();
             self.cr.set_source_rgba(or, og, ob, 0.7);
         } else {
             self.cr.set_source_rgba(r, g, b, 0.12);
         }
-        text::rounded_rectangle(self.cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 6.0);
+        text::rounded_rectangle(self.cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(crate::radius::CONTROL) - 0.5);
         self.cr.set_line_width(1.0);
         let _ = self.cr.stroke();
         let color = if empty { self.colors.ink_3 } else { self.colors.ink };

@@ -1387,7 +1387,7 @@ const DRIFT_STEPS: f64 = 16.0;
 /// The glows are drawn this many times smaller than the card and scaled up.
 const GLOW_SHRINK: f64 = 3.0;
 const REDUCED_TIME: f64 = 0.15;
-pub const CARD_RADIUS: i32 = 14;
+pub const CARD_RADIUS: i32 = crate::radius::WINDOW;
 
 /// Where what is on the card is, from its top left.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2225,7 +2225,7 @@ impl Painter {
             let x = left + title_width + 8.0;
             cr.set_source_rgba(ink.0, ink.1, ink.2, 0.7);
             cr.set_line_width(1.0);
-            text::rounded_rectangle(&cr, x + 0.5, PAD + 6.5, 34.0, 16.0, 4.0);
+            text::rounded_rectangle(&cr, x + 0.5, PAD + 6.5, 34.0, 16.0, f64::from(crate::radius::INNER));
             let _ = cr.stroke();
             show_cut(
                 &cr,
@@ -2419,7 +2419,7 @@ impl Painter {
                 if focus == Some(index) {
                     cr.set_source_rgb(ink.0, ink.1, ink.2);
                     cr.set_line_width(2.0);
-                    text::rounded_rectangle(&cr, PAD - 8.0, y - 5.0, room + 16.0, heights[index] + 10.0, 8.0);
+                    text::rounded_rectangle(&cr, PAD - 8.0, y - 5.0, room + 16.0, heights[index] + 10.0, f64::from(crate::radius::INNER));
                     let _ = cr.stroke();
                 }
                 let _ = cr.save();
@@ -2673,7 +2673,8 @@ impl Painter {
             let y = (source - 6.0 - height).max(PAD);
             let colors = crate::menubar::colors(dark);
             cr.set_source_rgb(colors.sheet.0, colors.sheet.1, colors.sheet.2);
-            text::rounded_rectangle(&cr, x, y, w, height, 10.0);
+            // Its rows are set 4 in from its sides.
+            text::rounded_rectangle(&cr, x, y, w, height, f64::from(crate::radius::around(crate::radius::INNER, 4)));
             let _ = cr.fill_preserve();
             let edge = colors.edge;
             cr.set_source_rgba(edge.0, edge.1, edge.2, edge.3);
@@ -2717,7 +2718,7 @@ impl Painter {
                 };
                 if index == focused {
                     cr.set_source_rgba(ink.0, ink.1, ink.2, 0.1);
-                    text::rounded_rectangle(&cr, x + 4.0, row, w - 8.0, MENU_ROW, 6.0);
+                    text::rounded_rectangle(&cr, x + 4.0, row, w - 8.0, MENU_ROW, f64::from(crate::radius::INNER));
                     let _ = cr.fill();
                 }
                 let alpha = if entry.enabled { 1.0 } else { 0.4 };

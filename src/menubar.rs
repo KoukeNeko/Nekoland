@@ -77,9 +77,9 @@ const ROW_HEIGHT: i32 = 32;
 const SEARCH_HEIGHT: i32 = FIELD_HEIGHT + 6;
 const SEPARATOR_HEIGHT: i32 = 12;
 const MENU_POINTS: f64 = 11.0;
-const MENU_PADDING: i32 = 8;
+const MENU_PADDING: i32 = crate::radius::MENU_GAP;
 const MENU_MIN_WIDTH: i32 = 220;
-pub(crate) const MENU_RADIUS: i32 = 12;
+pub(crate) const MENU_RADIUS: i32 = crate::radius::MENU;
 /// Room on the left of an entry for its check mark.
 const CHECK_COLUMN: i32 = 22;
 /// Where a label starts in a menu with no check marks or icons, as in GTK's.
@@ -553,7 +553,7 @@ pub(crate) struct Colors {
 
 /// The design language's field, as GTK's are in Nekoland's look.
 pub(crate) const FIELD_HEIGHT: i32 = 36;
-const FIELD_RADIUS: f64 = 8.0;
+const FIELD_RADIUS: f64 = crate::radius::CONTROL as f64;
 
 /// A field of the design language being typed into: sheet on 8px corners, with a line of
 /// ink just inside its edge.
@@ -861,7 +861,7 @@ impl MenuBar {
                 f64::from(y),
                 f64::from(rect.size.w),
                 f64::from(TITLE_HIGHLIGHT_HEIGHT),
-                6.0,
+                f64::from(crate::radius::INNER),
             );
             cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
             let _ = cr.fill();
@@ -932,11 +932,11 @@ impl MenuBar {
             let y = f64::from((MENU_BAR_HEIGHT - TITLE_HIGHLIGHT_HEIGHT) / 2);
             let (x, w, h) = (f64::from(clock_rect.loc.x), f64::from(clock_rect.size.w), f64::from(TITLE_HIGHLIGHT_HEIGHT));
             if config.clock_style == config::ClockStyle::Opaque {
-                text::rounded_rectangle(&cr, x, y, w, h, 6.0);
+                text::rounded_rectangle(&cr, x, y, w, h, f64::from(crate::radius::INNER));
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, CLOCK_FILL_ALPHA);
                 let _ = cr.fill();
             } else {
-                text::rounded_rectangle(&cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.5);
+                text::rounded_rectangle(&cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(crate::radius::INNER) - 0.5);
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, CLOCK_OUTLINE_ALPHA);
                 cr.set_line_width(1.0);
                 let _ = cr.stroke();
@@ -1281,7 +1281,7 @@ impl MenuBar {
         level.drawn = Some(key);
         let waits = text::icon_waits();
         let size: Size<i32, Logical> = level.rect.size;
-        let Some((surface, cr)) = crate::control::draw_panel(size.w, size.h, dark, &colors) else {
+        let Some((surface, cr)) = crate::control::draw_panel(size.w, size.h, dark, MENU_RADIUS) else {
             return;
         };
 
@@ -1323,7 +1323,7 @@ impl MenuBar {
             }
             let lit = level.highlighted == Some(index);
             if lit {
-                text::rounded_rectangle(&cr, x, y, w, h, 6.0);
+                text::rounded_rectangle(&cr, x, y, w, h, f64::from(crate::radius::INNER));
                 cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
                 let _ = cr.fill();
             }

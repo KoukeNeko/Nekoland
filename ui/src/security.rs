@@ -5,6 +5,9 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 mod ipc;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Security";
 
@@ -14,7 +17,6 @@ window.security { background: alpha(#101012, .94); color: white; }
   font-size: 20px;
   font-weight: 500;
   padding: 10px 24px;
-  border-radius: 8px;
   color: white;
   background: none;
 }
@@ -122,7 +124,7 @@ fn main() -> glib::ExitCode {
         // Always dark, over whatever the desktop is.
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
+        provider.load_from_string(&format!("{CSS}.security .choice {{ border-radius: {}px; }}\n", radius::CONTROL));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }

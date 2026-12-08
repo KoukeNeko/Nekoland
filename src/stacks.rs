@@ -44,7 +44,7 @@ pub const CELL_HEIGHT: i32 = 96;
 pub const GRID_ICON: i32 = 56;
 const GRID_PADDING: i32 = 12;
 const GRID_HEADER: i32 = 36;
-pub const GRID_RADIUS: i32 = 14;
+pub const GRID_RADIUS: i32 = crate::radius::WINDOW;
 
 /// A file or folder in a stack.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]

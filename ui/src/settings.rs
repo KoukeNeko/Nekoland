@@ -55,6 +55,9 @@ mod devices;
 mod stats;
 #[path = "settings/lighting.rs"]
 mod lighting;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 // Market's: what is installed and how it is removed.
 #[allow(dead_code)]
 #[path = "store/sources.rs"]

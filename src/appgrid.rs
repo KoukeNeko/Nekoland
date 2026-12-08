@@ -64,7 +64,7 @@ const LIFT_TIME: f64 = 0.1;
 const LIFT_AT_REST: f64 = 0.002;
 const SEARCH_WIDTH: i32 = 360;
 /// The corner of the search field: the design language's for a field.
-const SEARCH_RADIUS: i32 = 8;
+const SEARCH_RADIUS: i32 = crate::radius::CONTROL;
 /// Room under the grid for the dots that tell the pages.
 const DOTS: i32 = 40;
 /// How long the view and a folder take to fade in.
@@ -2247,12 +2247,13 @@ fn draw_search(query: &str, preedit: &str, size: Size<i32, Logical>) -> Option<P
     text::picture(surface)
 }
 
-const CANDIDATES_RADIUS: i32 = 10;
+/// The lit one is set in from the edge as a menu's rows are, so the row is as round as a menu.
+const CANDIDATES_RADIUS: i32 = crate::radius::MENU;
 
 /// The input method's candidates in a row, each after the number that picks it, the lit
 /// one on solid ink; then its note, such as the page.
 pub(crate) fn draw_candidates((candidates, lit, note): &crate::ime::Candidates) -> Option<Picture> {
-    const PAD: f64 = 8.0;
+    const PAD: f64 = crate::radius::MENU_GAP as f64;
     const HEIGHT: i32 = 36;
     let measure = ImageSurface::create(Format::ARgb32, 1, 1).ok()?;
     let labels: Vec<String> = candidates
@@ -2289,7 +2290,7 @@ pub(crate) fn draw_candidates((candidates, lit, note): &crate::ime::Candidates) 
             let cell = widths[index];
             let on = *lit == Some(index);
             if on {
-                text::rounded_rectangle(&cr, x, PAD, cell, f64::from(HEIGHT) - PAD * 2.0, 6.0);
+                text::rounded_rectangle(&cr, x, PAD, cell, f64::from(HEIGHT) - PAD * 2.0, f64::from(crate::radius::INNER));
                 cr.set_source_rgba(0.945, 0.937, 0.918, 1.0);
                 cr.fill().ok()?;
             }
