@@ -111,7 +111,8 @@ entry,
 dropdown > button {
   min-height: 36px;
   border-radius: var(--nekoland-radius-control);
-  background-color: var(--nekoland-fill);
+  /* A tint of the ink, as the Mac's fields: what is behind shows through, light or dark. */
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
   box-shadow: none;
   font-weight: 400;
 }
@@ -124,7 +125,6 @@ fontchooser .linked > entry.search {
   min-height: 36px;
 }
 entry:focus-within {
-  background-color: var(--nekoland-sheet);
   outline: 1.5px solid var(--nekoland-ink);
   outline-offset: -1.5px;
 }
