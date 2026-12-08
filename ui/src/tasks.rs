@@ -607,6 +607,8 @@ struct Tasks {
     gpu: RefCell<Option<gpu::Gpu>>,
     /// Set while the GPU is being read, and for good once a reading finds the machine has none.
     reading_gpu: Cell<bool>,
+    /// What the GPU's clients read last and when, which Intel's figure is counted from.
+    drm: RefCell<(gpu::Engines, Option<Instant>)>,
     uid: u32,
     clock_ticks: u64,
 }
@@ -834,6 +836,7 @@ impl Tasks {
             }),
             gpu: RefCell::new(None),
             reading_gpu: Cell::new(false),
+            drm: RefCell::default(),
             // SAFETY: neither call has preconditions.
             uid: unsafe { libc::getuid() },
             clock_ticks: u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100),
@@ -1256,9 +1259,29 @@ impl Tasks {
             #[weak(rename_to = tasks)]
             self,
             async move {
-                let Some(reading) = gio::spawn_blocking(|| gpu::read_amd().or_else(gpu::read_nvidia)).await.ok().flatten() else {
-                    // A machine with none is not asked again; one whose reading failed is.
-                    tasks.reading_gpu.set(tasks.gpu.borrow().is_none());
+                // Intel's and the like are counted from one reading of their clients to the
+                // next, timed where the clients are read; left unread while AMD's or NVIDIA's
+                // answers, they start counting again when it does not.
+                let (mut engines, at) = tasks.drm.take();
+                let read = gio::spawn_blocking(move || {
+                    let discrete = gpu::read_amd().or_else(gpu::read_nvidia);
+                    if discrete.is_some() {
+                        return (discrete, engines, None);
+                    }
+                    let now = Instant::now();
+                    let seconds = at.map_or(0.0, |at| now.duration_since(at).as_secs_f64());
+                    (gpu::read_drm(&mut engines, seconds).0.into_iter().next(), engines, Some(now))
+                });
+                let Ok((reading, engines, read_at)) = read.await else {
+                    tasks.reading_gpu.set(false);
+                    return;
+                };
+                let first = at.is_none() && read_at.is_some();
+                tasks.drm.replace((engines, read_at));
+                let Some(reading) = reading else {
+                    // A machine with none is not asked again; one whose reading failed is, as
+                    // is one whose clients were read for the first time.
+                    tasks.reading_gpu.set(tasks.gpu.borrow().is_none() && !first);
                     return;
                 };
                 tasks.reading_gpu.set(false);

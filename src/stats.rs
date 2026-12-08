@@ -608,7 +608,7 @@ struct Before {
     /// Each socket's bytes sent and received, by its addresses.
     sockets: HashMap<String, (u64, u64)>,
     /// Each DRM client's reading of each engine, by its process.
-    engines: Engines,
+    engines: gpu::Engines,
     /// What lists the GPU's processes while its panel is open, where fdinfo does not: under
     /// WSL Windows' counters, else NVIDIA's own monitor.
     gpu_host: Host,
@@ -1058,111 +1058,12 @@ fn read_network(before: &mut Before, elapsed: Option<f64>, named: &str) -> Optio
     })
 }
 
-/// One engine of a DRM client's: its name, and its busy time in nanoseconds over how many of
-/// that engine there are, or, as xe counts and as is marked, its cycles over all there were.
-type Engine = (String, u64, u64, bool);
-/// The DRM clients by process and client, each with its driver, and what each engine read
-/// before, by process, client and engine.
-type Clients = HashMap<(i32, String), (String, Vec<Engine>)>;
-type Engines = HashMap<(i32, String, String), (u64, u64)>;
-
-/// A DRM client's fdinfo, as every driver that keeps count writes it: its driver, its
-/// device's address with its ID, which no other client has, and its engines.
-fn parse_fdinfo(fdinfo: &str) -> Option<(String, String, Vec<Engine>)> {
-    let field = |key: &str| fdinfo.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':')).map(str::trim);
-    let number = |key: String| field(&key)?.parse::<u64>().ok();
-    let driver = field("drm-driver")?;
-    let engines = fdinfo
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            if let Some(engine) = key.strip_prefix("drm-cycles-") {
-                return Some((engine.to_string(), value.trim().parse().ok()?, number(format!("drm-total-cycles-{engine}"))?, true));
-            }
-            let engine = key.strip_prefix("drm-engine-").filter(|engine| !engine.starts_with("capacity-"))?;
-            let nanoseconds = value.trim().strip_suffix(" ns")?.parse().ok()?;
-            Some((engine.to_string(), nanoseconds, number(format!("drm-engine-capacity-{engine}")).unwrap_or(1), false))
-        })
-        .collect();
-    Some((driver.to_string(), format!("{} {}", field("drm-pdev").unwrap_or(driver), field("drm-client-id")?), engines))
-}
-
-/// The DRM clients of the processes that can be read, which are the user's own: a client
-/// once a process, however many files the process has open on it.
-fn read_clients() -> Clients {
-    let mut clients = Clients::new();
-    for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Some(pid) = process.file_name().to_str().and_then(|name| name.parse().ok()) else {
-            continue;
-        };
-        for fd in std::fs::read_dir(process.path().join("fd")).into_iter().flatten().flatten() {
-            let is_gpu = std::fs::read_link(fd.path()).is_ok_and(|target| target.starts_with("/dev/dri"));
-            if !is_gpu {
-                continue;
-            }
-            if let Some((driver, client, engines)) = parse_fdinfo(&read(process.path().join("fdinfo").join(fd.file_name()))) {
-                clients.insert((pid, client), (driver, engines));
-            }
-        }
-    }
-    clients
-}
-
-/// What the clients' engines read, to count the next reading from.
-fn engine_readings(clients: &Clients) -> Engines {
-    let mut readings = Engines::new();
-    for ((pid, client), (_, engines)) in clients {
-        for (engine, busy, of, _) in engines {
-            readings.insert((*pid, client.clone(), engine.clone()), (*busy, *of));
-        }
-    }
-    readings
-}
-
-/// How busy the GPUs were kept over the `seconds` since `previous`, from 0 to 1 of an engine:
-/// Intel's by its busiest engine, each client counted once whichever processes have it,
-/// where there is one; and each process by the engine it kept busiest, its clients' added up.
-// shortcut: Intel's own figure is still i915's alone, as its GPU's row is; xe's wants it too
-// once one is seen.
-fn drm_busy(previous: &Engines, clients: &Clients, seconds: f64) -> (Option<f64>, Vec<(i32, f64)>) {
-    let mut counted = HashSet::new();
-    let (mut intel, mut by_process): (HashMap<&str, f64>, HashMap<(i32, &str), f64>) = Default::default();
-    for ((pid, client), (driver, engines)) in clients {
-        for (engine, busy, of, cycles) in engines {
-            let Some((then_busy, then_of)) = previous.get(&(*pid, client.clone(), engine.clone())) else {
-                continue;
-            };
-            let busy = busy.saturating_sub(*then_busy) as f64;
-            let share = match cycles {
-                true => busy / of.saturating_sub(*then_of).max(1) as f64,
-                false => busy / 1e9 / seconds / (*of).max(1) as f64,
-            };
-            *by_process.entry((*pid, engine.as_str())).or_default() += share;
-            if driver == "i915" && counted.insert((client.as_str(), engine.as_str())) {
-                *intel.entry(engine.as_str()).or_default() += share;
-            }
-        }
-    }
-    let mut busiest: HashMap<i32, f64> = HashMap::new();
-    for ((pid, _), share) in by_process {
-        let most = busiest.entry(pid).or_default();
-        *most = most.max(share.min(1.0));
-    }
-    let has_intel = clients.values().any(|(driver, _)| driver == "i915");
-    (has_intel.then(|| intel.values().copied().fold(0.0, f64::max).clamp(0.0, 1.0)), busiest.into_iter().collect())
-}
-
 /// Every GPU that has a busy figure: AMD's, NVIDIA's, then Intel's, the discrete ones first;
 /// and how busy each process that says so in fdinfo keeps one, from 0 to 1.
 fn read_gpus(before: &mut Before, elapsed: Option<f64>, every: u32) -> (Vec<Gpu>, Vec<(i32, f64)>) {
     let mut gpus: Vec<Gpu> = read_discrete(before, every).into_iter().collect();
-    let clients = read_clients();
-    let previous = std::mem::replace(&mut before.engines, engine_readings(&clients));
-    let Some(seconds) = elapsed.filter(|seconds| *seconds > 0.0) else {
-        return (gpus, Vec::new());
-    };
-    let (intel, by_process) = drm_busy(&previous, &clients, seconds);
-    gpus.extend(intel.map(|usage| Gpu { name: "Intel Graphics".into(), usage, ..Default::default() }));
+    let (others, by_process) = gpu::read_drm(&mut before.engines, elapsed.unwrap_or(0.0));
+    gpus.extend(others);
     (gpus, by_process)
 }
 
@@ -4417,52 +4318,6 @@ mod tests {
         // Without a threshold, never.
         assert!(!alerts.check("記憶體使用量", None));
         assert!(!alerts.check("記憶體使用量", None));
-    }
-
-    #[test]
-    fn drm_clients_are_read_from_fdinfo() {
-        let fdinfo = "drm-driver:\ti915\ndrm-client-id:\t1149\ndrm-engine-render:\t2000 ns\ndrm-engine-video:\t500 ns\ndrm-engine-capacity-video:\t2\n";
-        let (driver, client, engines) = parse_fdinfo(fdinfo).unwrap();
-        assert_eq!((driver.as_str(), client.as_str()), ("i915", "i915 1149"));
-        assert_eq!(engines, vec![("render".to_string(), 2000, 1, false), ("video".to_string(), 500, 2, false)]);
-        // xe counts cycles, of all there were.
-        let xe = "drm-driver:\txe\ndrm-client-id:\t7\ndrm-pdev:\t0000:00:02.0\ndrm-cycles-rcs:\t300\ndrm-total-cycles-rcs:\t1000\ndrm-engine-capacity-rcs:\t1\n";
-        let (_, client, engines) = parse_fdinfo(xe).unwrap();
-        assert_eq!((client.as_str(), engines), ("0000:00:02.0 7", vec![("rcs".to_string(), 300, 1000, true)]));
-        assert_eq!(parse_fdinfo("drm-driver:\tamdgpu\ndrm-client-id:\t1\n").unwrap().2, vec![]);
-        assert!(parse_fdinfo("pos:\t0\nflags:\t02\n").is_none());
-    }
-
-    #[test]
-    fn gpu_processes_are_counted_by_the_engine_each_keeps_busiest() {
-        let amd = |client: u32, gfx: u64, dec: u64| {
-            let fdinfo = format!("drm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t{client}\ndrm-engine-gfx:\t{gfx} ns\ndrm-engine-dec:\t{dec} ns\n");
-            parse_fdinfo(&fdinfo).unwrap()
-        };
-        let intel = |render: u64| parse_fdinfo(&format!("drm-driver:\ti915\ndrm-client-id:\t5\ndrm-engine-render:\t{render} ns\n")).unwrap();
-        let xe = |cycles: u64, total: u64| parse_fdinfo(&format!("drm-driver:\txe\ndrm-client-id:\t5\ndrm-cycles-rcs:\t{cycles}\ndrm-total-cycles-rcs:\t{total}\n")).unwrap();
-        // Process 10 has two clients of AMD's; 20 and 30 share one of Intel's; 40 is on xe.
-        let clients = |at: u64| -> Clients {
-            let of = |pid: i32, (driver, client, engines): (String, String, Vec<Engine>)| ((pid, client), (driver, engines));
-            HashMap::from([
-                of(10, amd(1, at * 500_000_000, at * 100_000_000)),
-                of(10, amd(2, at * 250_000_000, at * 1_600_000_000)),
-                of(20, intel(at * 400_000_000)),
-                of(30, intel(at * 400_000_000)),
-                of(40, xe(at * 300, at * 1000)),
-            ])
-        };
-        let (usage, mut busy) = drm_busy(&engine_readings(&clients(1)), &clients(2), 2.0);
-        busy.sort_by_key(|(pid, _)| *pid);
-        let near = |share: f64, wanted: f64| (share - wanted).abs() < 1e-9;
-        // The client two processes share is counted once for the GPU, and for each of them.
-        assert!(near(usage.unwrap(), 0.2));
-        assert_eq!(busy.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(), vec![10, 20, 30, 40]);
-        // Decoding is the busiest of 10's: 0.05 and 0.8 of the time.
-        assert!(near(busy[0].1, 0.85) && near(busy[1].1, 0.2) && near(busy[2].1, 0.2) && near(busy[3].1, 0.3));
-        // A client not read before has nothing to count from, and no Intel means no figure.
-        let (none, new) = drm_busy(&Engines::new(), &HashMap::from([((10, "a 1".to_string()), ("amdgpu".to_string(), amd(1, 5, 5).2))]), 2.0);
-        assert_eq!((none, new), (None, Vec::new()));
     }
 
     #[test]
