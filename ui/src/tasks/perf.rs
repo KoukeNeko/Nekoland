@@ -487,7 +487,7 @@ impl Performance {
             .into_iter()
             .zip(DEVICES)
             .map(|((history, full), (_, name))| {
-                let graph = curve(&history, full, 36);
+                let graph = curve(&history, full, 36, true);
                 graph.set_content_width(64);
                 let title = gtk::Label::builder()
                     .label(name)
@@ -643,7 +643,7 @@ impl Performance {
                 .build();
             page.append(&heading);
             page.append(&axis);
-            let graph = curve(&device.history, device.full, GRAPH_HEIGHT);
+            let graph = curve(&device.history, device.full, GRAPH_HEIGHT, true);
             page.append(&framed(&graph));
             if index == CPU {
                 page.append(&self.core_bars);

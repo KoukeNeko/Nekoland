@@ -308,24 +308,37 @@ fn amount_text(resource: Resource, amount: f64) -> String {
 }
 
 /// A curve of `history`, the newest at the right. `full` is the amount at its top; None for
-/// the largest it holds.
-fn curve(history: &History, full: Option<f64>, height: i32) -> gtk::DrawingArea {
+/// the largest it holds. Drawn as the menu bar's panels draw theirs: the curve over a fill that
+/// fades down from it, and, where no frame marks the top, a dotted line there.
+fn curve(history: &History, full: Option<f64>, height: i32, framed: bool) -> gtk::DrawingArea {
+    const LINE: f64 = 1.5;
     let graph = gtk::DrawingArea::builder().content_height(height).build();
     let points = history.clone();
     graph.set_draw_func(move |graph, cr, width, height| {
         let points = points.borrow();
         let top = full.unwrap_or_else(|| points.iter().copied().fold(1.0, f64::max));
         let (width, height) = (width as f64, height as f64);
+        let ink = graph.color();
+        let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
+        let alpha: f64 = ink.alpha().into();
+        if !framed {
+            cr.set_source_rgba(red, green, blue, alpha * 0.2);
+            cr.set_line_width(1.0);
+            cr.set_dash(&[2.0, 3.0], 0.0);
+            cr.move_to(0.0, 0.5);
+            cr.line_to(width, 0.5);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+        let (floor, height) = (height, if framed { height } else { height - 2.0 });
         let step = width / (HISTORY - 1) as f64;
         let start = width - step * (points.len().max(1) - 1) as f64;
         let at = |index: usize, amount: f64| {
             (
                 start + step * index as f64,
-                0.5 + (height - 1.0) * (1.0 - (amount / top).min(1.0)),
+                floor - LINE / 2.0 - (height - LINE) * (amount / top).clamp(0.0, 1.0),
             )
         };
-        let ink = graph.color();
-        let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
         for (index, amount) in points.iter().enumerate() {
             let (x, y) = at(index, *amount);
             if index == 0 {
@@ -338,17 +351,21 @@ fn curve(history: &History, full: Option<f64>, height: i32) -> gtk::DrawingArea 
             return;
         }
         let path = cr.copy_path();
-        cr.line_to(width, height);
-        cr.line_to(start, height);
+        cr.line_to(width, floor);
+        cr.line_to(start, floor);
         cr.close_path();
-        cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * 0.18);
+        let fade = gtk::cairo::LinearGradient::new(0.0, floor - height, 0.0, floor);
+        fade.add_color_stop_rgba(0.0, red, green, blue, alpha * 0.3);
+        fade.add_color_stop_rgba(1.0, red, green, blue, alpha * 0.02);
         // A failed fill or stroke leaves the curve blank, with nothing better to show.
+        let _ = cr.set_source(&fade);
         let _ = cr.fill();
         if let Ok(path) = path {
             cr.append_path(&path);
         }
-        cr.set_source_rgba(red, green, blue, ink.alpha().into());
-        cr.set_line_width(1.0);
+        cr.set_source_rgba(red, green, blue, alpha);
+        cr.set_line_width(LINE);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
         let _ = cr.stroke();
     });
     graph
@@ -400,7 +417,7 @@ impl Meter {
             .css_classes(["title-3", "numeric"])
             .build();
         let history: History = Rc::new(RefCell::new(VecDeque::with_capacity(HISTORY)));
-        let graph = curve(&history, full, 28);
+        let graph = curve(&history, full, 28, false);
         graph.set_margin_top(4);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
         content.append(&title);
