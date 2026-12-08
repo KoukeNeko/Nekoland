@@ -79,7 +79,7 @@ pub struct SnapAssist {
 }
 
 /// The parts of the layout `command` is of, but its own, in the order they are filled.
-fn rest_of_layout(command: &str, layout: Option<&[&'static str]>) -> Vec<&'static str> {
+pub(crate) fn rest_of_layout(command: &str, layout: Option<&[&'static str]>) -> Vec<&'static str> {
     let layout = layout.or_else(|| LAYOUTS.iter().copied().find(|layout| layout.contains(&command)));
     layout
         .unwrap_or_default()

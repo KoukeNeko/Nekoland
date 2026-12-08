@@ -195,6 +195,9 @@ pub struct SnapPreview {
     pub id: Id,
     /// The menus' sheet and edge at the target's size, and whether it was drawn dark.
     pub picture: Option<(Size<i32, Logical>, bool, crate::text::Picture)>,
+    /// The part the window being dragged came out of, offered to the others when it is let
+    /// go of anywhere else.
+    pub vacated: Option<(Output, Part)>,
 }
 
 pub struct SnapTarget {
@@ -209,6 +212,7 @@ impl Default for SnapPreview {
             target: None,
             id: Id::new(),
             picture: None,
+            vacated: None,
         }
     }
 }
@@ -1004,8 +1008,36 @@ impl Nekoland {
         let Some(rect) = data(window).restore.borrow_mut().take() else {
             return;
         };
+        let vacated = self.vacated_by(window);
         self.put_window(window, rect, &[]);
         mark(window, None, false);
+        if let Some((output, part)) = vacated {
+            self.offer_vacated(&output, part);
+        }
+    }
+
+    /// The display and part `window` fills, as it leaves it.
+    fn vacated_by(&self, window: &Window) -> Option<(Output, Part)> {
+        Some((self.output_of(window)?, self.arranged_part(window)?))
+    }
+
+    /// Offers the windows for `part` of `output`, as Windows does once a window comes out of
+    /// a layout: beside the window still in a part of the same layout, if one is.
+    fn offer_vacated(&mut self, output: &Output, part: Part) {
+        let beside = self
+            .space
+            .elements()
+            .filter(|other| self.output_of(other).as_ref() == Some(output) && self.arranged_part(other).is_some())
+            .filter_map(|other| Some((other.clone(), data(other).arranged.borrow().as_ref()?.command.clone())))
+            .filter(|(_, command)| {
+                crate::snap_assist::rest_of_layout(command, None)
+                    .into_iter()
+                    .any(|rest| matches!(arrange::arrangement(rest), Some(Arrangement::Part(other)) if other == part))
+            })
+            .last();
+        if let Some((window, command)) = beside {
+            self.offer_snap_assist(&window, &command, None);
+        }
     }
 
     /// Takes a window out of a part of the display or the whole of it, as its program asks
@@ -1046,6 +1078,7 @@ impl Nekoland {
         }
         let frame = self.frame(window)?;
         let earlier = (*data(window).restore.borrow())?;
+        self.snap.vacated = self.vacated_by(window);
         let lifted = Rectangle::new(arrange::lifted(frame, grabbed, earlier.size), earlier.size);
         self.put_window(window, lifted, &[]);
         // Kept as where it goes back to, since the client takes a while to draw it at that
@@ -1097,8 +1130,11 @@ impl Nekoland {
 
     /// Puts a dragged window where its preview showed, when it was let go of over one.
     pub fn drop_dragged(&mut self, window: &Window) {
+        let vacated = self.snap.vacated.take();
         if let Some(target) = self.snap.target.take().filter(|target| &target.window == window) {
             self.arrange_window(window, target.command, false);
+        } else if let Some((output, part)) = vacated {
+            self.offer_vacated(&output, part);
         }
     }
 
