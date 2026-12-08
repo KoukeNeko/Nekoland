@@ -142,8 +142,10 @@ fn devices_in_use() -> (InUse, Vec<User>) {
 }
 
 /// The programs a camera's or a shared screen's pictures run to through PipeWire, from
-/// what `pw-dump` says: each running video stream in, a camera's when what it is linked
-/// from is one, else the screen's; one not linked yet is the screen's while it is shared.
+/// what `pw-dump` says: each running stream in that is video, or is linked from a video
+/// source, as one that did not say its kind is; a camera's when what it is linked from is
+/// one, else the screen's; one not linked yet is the screen's while it is shared. What the
+/// program is, its process above all, its client tells where the stream does not.
 fn video_users(dump: &str, sharing: bool) -> Vec<User> {
     use serde_json::Value;
     let objects: Vec<Value> = serde_json::from_str(dump).unwrap_or_default();
@@ -151,18 +153,29 @@ fn video_users(dump: &str, sharing: bool) -> Vec<User> {
     let mut users: Vec<User> = Vec::new();
     for stream in nodes() {
         let props = &stream["info"]["props"];
-        if props["media.class"] != "Stream/Input/Video" || stream["info"]["state"] != "running" {
+        let class = props["media.class"].as_str().unwrap_or_default();
+        if !class.starts_with("Stream/Input/") || stream["info"]["state"] != "running" {
             continue;
         }
-        let said = |key: &str| match &props[key] {
-            Value::String(said) if !said.is_empty() => Some(said.clone()),
-            Value::Number(said) => Some(said.to_string()),
-            _ => None,
-        };
         let source = objects
             .iter()
             .filter(|link| link["type"] == "PipeWire:Interface:Link" && link["info"]["input-node-id"] == stream["id"])
             .find_map(|link| nodes().find(|node| node["id"] == link["info"]["output-node-id"]));
+        let from_video = source.is_some_and(|source| source["info"]["props"]["media.class"] == "Video/Source");
+        if class != "Stream/Input/Video" && !from_video {
+            continue;
+        }
+        let client = objects
+            .iter()
+            .find(|client| client["type"] == "PipeWire:Interface:Client" && client["id"] == props["client.id"]);
+        let said = |key: &str| {
+            let from = |props: &Value| match &props[key] {
+                Value::String(said) if !said.is_empty() => Some(said.clone()),
+                Value::Number(said) => Some(said.to_string()),
+                _ => None,
+            };
+            from(props).or_else(|| client.and_then(|client| from(&client["info"]["props"])))
+        };
         let camera = source.map_or(!sharing, |source| {
             let props = &source["info"]["props"];
             let name = props["node.name"].as_str().unwrap_or_default();
@@ -261,11 +274,22 @@ mod tests {
                           "application.process.binary": "obs", "application.process.id": "77"}}},
             {"id": 52, "type": "PipeWire:Interface:Node", "info": {"state": "suspended",
                 "props": {"media.class": "Stream/Input/Video", "application.name": "Idle"}}},
+            {"id": 53, "type": "PipeWire:Interface:Node", "info": {"state": "running",
+                "props": {"media.class": "Stream/Input/Unknown", "application.name": "FakeMeet", "client.id": 36}}},
+            {"id": 54, "type": "PipeWire:Interface:Node", "info": {"state": "running",
+                "props": {"media.class": "Stream/Input/Audio", "application.name": "Recorder"}}},
+            {"id": 36, "type": "PipeWire:Interface:Client", "info": {
+                "props": {"application.process.id": "999", "application.process.binary": "gst-launch-1.0"}}},
             {"id": 60, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 50}},
-            {"id": 61, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 41, "input-node-id": 51}}
+            {"id": 61, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 41, "input-node-id": 51}},
+            {"id": 62, "type": "PipeWire:Interface:Link", "info": {"output-node-id": 40, "input-node-id": 53}}
         ]"#;
         let users = video_users(dump, true);
-        assert_eq!(users.len(), 2);
+        // A stream that did not say it is video is one when linked from a video source, and
+        // its client tells its process; a stream of sound is not one.
+        assert_eq!(users.len(), 3);
+        assert_eq!((users[2].name.as_str(), users[2].pid, users[2].uses.camera), ("FakeMeet", Some(999), true));
+        assert_eq!(users[2].ids, ["gst-launch-1.0", "FakeMeet"]);
         assert_eq!((users[0].name.as_str(), users[0].pid, users[0].uses.camera), ("Zoom", Some(1234), true));
         assert_eq!((users[1].name.as_str(), users[1].pid, users[1].uses.screen), ("OBS", Some(77), true));
         assert_eq!(users[1].ids, ["obs", "OBS"]);
