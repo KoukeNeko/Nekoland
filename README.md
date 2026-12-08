@@ -73,13 +73,14 @@ sudo apt-get install -y --no-install-recommends libseat1 libinput10 libgbm1 libe
     libgdk-pixbuf-2.0-0 libxkbcommon0 fonts-noto-cjk adwaita-icon-theme xwayland foot
 ```
 
-That system has no udev, and so no logind or seatd to ask for the devices, nor anything
+That system has no udev, and so no logind to ask for the devices, nor anything
 libinput would take: where `/run/udev/control` is missing Nekoland opens `/dev/dri/card0`
 itself, as a user in the groups video and input may, reads the keyboard, mouse and tablet
 straight from `/dev/input`, and hears of the display's size changing from the kernel. There
-are no VTs to switch to there. Mesa draws on the guest's emulated CPU, where a frame with glass
-takes most of a second; as on any computer that slow, after a few such frames Nekoland draws
-without glass, so that a key let go is seen when it is, and does not repeat.
+are no VTs to switch to there. Where the browser has a GPU to give, Mesa draws through it and a
+frame takes some 11 ms; where it has none, Mesa draws on the guest's emulated CPU, where a frame
+with glass takes most of a second, and, as on any computer that slow, after a few such frames
+Nekoland draws without glass, so that a key let go is seen when it is, and does not repeat.
 
 ## Configuration
 
