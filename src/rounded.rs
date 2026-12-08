@@ -4,7 +4,10 @@
 //! shader that draws the window's surface within a rounded rectangle. Nor can it have the
 //! soft shadow GTK's windows draw around themselves, so that is drawn here too.
 
-use std::cell::{OnceCell, RefCell};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+};
 
 use smithay::{
     backend::renderer::{
@@ -307,6 +310,56 @@ pub fn shadow(
     focused: bool,
 ) -> Option<SceneElement> {
     let program = shadow_program(renderer)?;
+    let mut states = window
+        .user_data()
+        .get_or_insert(|| RefCell::new(Vec::<ShadowState>::new()))
+        .borrow_mut();
+    shadow_in(&mut states, program, output_loc, body, (radius, strength, focused))
+}
+
+thread_local! {
+    /// The shadows of the compositor's menus and panels, as a window keeps its own.
+    static OVERLAY_SHADOWS: RefCell<HashMap<Id, Vec<ShadowState>>> = RefCell::new(HashMap::new());
+}
+
+/// The shadow of the compositor's menu or panel `id`, as the Mac's menus have, drawn as a
+/// window with the focus has its own, which is about as dark and as wide: Big Sur's measure
+/// 14px at 27%.
+pub fn overlay_shadow(
+    renderer: &mut GlesRenderer,
+    id: &Id,
+    output_loc: Point<i32, Logical>,
+    body: Rectangle<i32, Logical>,
+    radius: i32,
+    strength: f32,
+) -> Option<SceneElement> {
+    let program = shadow_program(renderer)?;
+    OVERLAY_SHADOWS.with_borrow_mut(|shadows| {
+        let states = shadows.entry(id.clone()).or_default();
+        shadow_in(states, program, output_loc, body, (radius, strength, true))
+    })
+}
+
+/// Lets go of the shadows of the menus and panels on the output at `output_loc` that are no
+/// longer among `shown`.
+pub fn keep_overlay_shadows(output_loc: Point<i32, Logical>, shown: impl Fn(&Id) -> bool) {
+    OVERLAY_SHADOWS.with_borrow_mut(|shadows| {
+        shadows.retain(|id, states| {
+            if !shown(id) {
+                states.retain(|state| state.output_loc != output_loc);
+            }
+            !states.is_empty()
+        });
+    });
+}
+
+fn shadow_in(
+    states: &mut Vec<ShadowState>,
+    program: GlesPixelProgram,
+    output_loc: Point<i32, Logical>,
+    body: Rectangle<i32, Logical>,
+    (radius, strength, focused): (i32, f32, bool),
+) -> Option<SceneElement> {
     let area = Rectangle::new(
         body.loc - Point::from((SHADOW_MARGIN, SHADOW_MARGIN)),
         body.size + Size::from((2 * SHADOW_MARGIN, 2 * SHADOW_MARGIN)),
@@ -323,10 +376,6 @@ pub fn shadow(
     // every frame with two.
     // shortcut: those of outputs moved or gone stay with the window; drop them if outputs
     // are ever rearranged often.
-    let mut states = window
-        .user_data()
-        .get_or_insert(|| RefCell::new(Vec::<ShadowState>::new()))
-        .borrow_mut();
     let state = match states.iter().position(|state| state.output_loc == output_loc) {
         Some(index) => {
             let state = &mut states[index];

@@ -1100,7 +1100,14 @@ fn floating_elements(
                 })
                 .map(|pane| SceneElement::Glass(pane.faded(overlay.fade))),
         );
+        // Menus and panels cast a shadow, as the Mac's do; what zooms in is not one.
+        if let (None, Some((Tier::Menu, radius))) = (zoom, overlay.glass) {
+            let body = Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size);
+            let strength = overlay.alpha * overlay.fade;
+            elements.extend(crate::rounded::overlay_shadow(renderer, overlay.id, output_loc, body, radius, strength));
+        }
     }
+    crate::rounded::keep_overlay_shadows(output_loc, |id| overlays.iter().any(|overlay| overlay.id == id));
     if let Some(backdrop) = backdrop {
         let rect = Rectangle::new(backdrop.rect.loc - output_loc, backdrop.rect.size);
         elements.push(SceneElement::Solid(SolidColorRenderElement::from_buffer(

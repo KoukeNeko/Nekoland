@@ -70,12 +70,17 @@ pub fn set_look(tier: Tier, opacity: f64, blur: f64) -> bool {
     opacity || blur
 }
 
+/// How much of the configured tint dark glass keeps. The Mac's dark menus let about half of
+/// what is behind them through (measured at 0.47 on Monterey to Tahoe) where light ones let
+/// about a fifth (0.78), and its dark bar is lighter still than its light one.
+const DARK_SHARE: f64 = 0.6;
+
 /// The tint drawn over the blur, the design language's sheet, as solid as the configuration
-/// says for the tier.
+/// says for the tier, and lighter in the dark, as the Mac's.
 pub fn tint(dark: bool, tier: Tier) -> (f64, f64, f64, f64) {
     let alpha = f64::from(OPACITY[tier as usize].load(Ordering::Relaxed)) / 1000.0;
     if dark {
-        (0.133, 0.133, 0.149, alpha)
+        (0.133, 0.133, 0.149, alpha * DARK_SHARE)
     } else {
         (0.984, 0.980, 0.973, alpha)
     }
@@ -182,7 +187,8 @@ void main() {
         // shows on a dark background as the shadow does on a light one.
         color = vec3(grey + (1.0 - grey) * 0.12);
     } else {
-        color = mix(vec3(grey), color, 1.4);
+        // Saturated as Apple's own macOS kits give the bar's glass, 180%.
+        color = mix(vec3(grey), color, 1.8);
         float light = exp(-local.y / 1.5) * 0.22 * edge + (1.0 - local.y / size.y) * 0.04;
         color = min(color + light, 1.0);
     }

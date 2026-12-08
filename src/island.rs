@@ -84,29 +84,20 @@ pub(crate) fn pill(right: i32, width: f64) -> Rectangle<i32, Logical> {
     rect(right - PILL_MARGIN - width, 0, width + PILL_MARGIN, MENU_BAR_HEIGHT)
 }
 
-/// The capsule: the system's glass, as its menus and panels are, with their edge, and a
-/// touch of ink while its list is open. Its icons keep to its right end, so that one coming
-/// in shows as it widens.
+/// The capsule: the bar's own glass, a little lighter on a dark bar and darker on a light
+/// one, as the capsule Tahoe puts behind a chosen item of its bar (8% of white or black,
+/// blended to add or take away), and more so while its list is open, as the Mac lights an
+/// item whose panel is open (15%). Its icons keep to its right end, so that one coming in
+/// shows as it widens.
 pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse, (open, dark): (bool, bool)) {
     let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
     let (x, width) = (f64::from(area.loc.x), f64::from(area.size.w - PILL_MARGIN));
-    let colors = colors(dark);
+    let ink = colors(dark).ink;
     cr.save().ok();
     let (top, radius) = (center - PILL_HEIGHT / 2.0, (PILL_HEIGHT / 2.0).min(width / 2.0));
     text::rounded_rectangle(cr, x, top, width, PILL_HEIGHT, radius);
-    cr.clip_preserve();
-    let (r, g, b, a) = crate::glass::tint(dark, Tier::Menu);
-    cr.set_source_rgba(r, g, b, a);
-    let _ = cr.fill_preserve();
-    if open {
-        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.12);
-        let _ = cr.fill_preserve();
-    }
-    cr.new_path();
-    text::rounded_rectangle(cr, x + 0.5, top + 0.5, width - 1.0, PILL_HEIGHT - 1.0, radius - 0.5);
-    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    cr.set_source_rgba(ink.0, ink.1, ink.2, if open { 0.2 } else { 0.1 });
+    let _ = cr.fill();
     let mut at = x + width - f64::from(PILL_PAD + PILL_ICON);
     let shown: Vec<_> = kinds(uses).collect();
     for (_, icon, color) in shown.into_iter().rev() {

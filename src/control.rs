@@ -825,23 +825,23 @@ impl ControlCenter {
     }
 }
 
-/// A panel's glass, its corners and its edge, on a surface of its own size to draw into.
-pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, colors: &Colors) -> Option<(ImageSurface, Context)> {
+/// A panel's glass, its corners and its edge, on a surface of its own size to draw into. The
+/// edge is the Mac's menus' since Big Sur, measured on its screenshots: a dark line outside
+/// and a light one inside it, near black and white at a fifth in the dark, faint in the light.
+pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, _colors: &Colors) -> Option<(ImageSurface, Context)> {
     let surface = text::canvas(width, height).ok()?;
     let cr = Context::new(&surface).ok()?;
-    text::rounded_rectangle(
-        &cr,
-        0.5,
-        0.5,
-        f64::from(width) - 1.0,
-        f64::from(height) - 1.0,
-        f64::from(MENU_RADIUS),
-    );
+    let (w, h, radius) = (f64::from(width), f64::from(height), f64::from(MENU_RADIUS));
+    text::rounded_rectangle(&cr, 0.5, 0.5, w - 1.0, h - 1.0, radius);
     let (r, g, b, a) = crate::glass::tint(dark, Tier::Menu);
     cr.set_source_rgba(r, g, b, a);
     let _ = cr.fill_preserve();
-    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3);
+    let (outer, inner) = if dark { (0.85, 0.2) } else { (0.15, 0.1) };
+    cr.set_source_rgba(0.0, 0.0, 0.0, outer);
     cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    text::rounded_rectangle(&cr, 1.5, 1.5, w - 3.0, h - 3.0, radius - 1.0);
+    cr.set_source_rgba(1.0, 1.0, 1.0, inner);
     let _ = cr.stroke();
     Some((surface, cr))
 }

@@ -520,13 +520,17 @@ GNOME's `enable-animations` for what GTK moves itself, puts everything where it 
 ## Glass
 
 Nekoland's glass is called Catseye（貓眼）. The menu bar and its menus, the Dock,
-notifications, the overview's desktops and what `glass` names are drawn over a blur of what is behind it, a little more saturated,
-with a thin line of light just inside its top edge, like the band of light across a
-cat's-eye stone. What `glass` names draws its own colour on top, so it has to be
-translucent for the glass to show; the styles in `shell/` are. Nekoland's own surfaces
-take a tint, the same light and dark. The menu bar and the Dock have a tint and blur of
-their own; all other glass, GTK's menus and sidebars among it, shares one, and Settings'
-外觀 page sets both. Glass behind a bar that spans the whole output has square corners.
+notifications, the overview's desktops and what `glass` names are drawn over a blur of what is behind it,
+saturated to 180% as Apple's macOS design kits have the menu bar's glass, with a thin line
+of light just inside its top edge, like the band of light across a cat's-eye stone. What
+`glass` names draws its own colour on top, so it has to be translucent for the glass to
+show; the styles in `shell/` are. Nekoland's own surfaces take a tint. The menu bar and the
+Dock have a tint and blur of their own; all other glass, GTK's menus and sidebars among it,
+shares one, and Settings' 外觀 page sets both. In the dark, Nekoland's own glass keeps 60%
+of its tint, as the Mac's dark menus let about half of what is behind them through, measured
+on its screenshots from Monterey to Tahoe, where its light ones let about a fifth. Nekoland's
+menus and panels have the Mac's edge since Big Sur, a dark line with a light one inside it,
+and cast a shadow as a window with the focus does. Glass behind a bar that spans the whole output has square corners.
 An input method's candidates that ask for a blur through `ext-background-effect-v1`, as
 Project Key's do, get the same glass, with the corners its region gives.
 
@@ -590,8 +594,10 @@ are told apart by `ext-foreign-toplevel-list`. Copy and paste works
 between X11 and Wayland programs.
 
 While a program uses the hardware, an island shows left of the clock, as the Mac's Dynamic
-Island and the menu bar's indicators in macOS 27 do. It is a capsule of the same
-translucent glass as the menus, holding an icon for each thing in use, in that thing's colour:
+Island and the menu bar's indicators in macOS 27 do. It is a capsule on the bar's
+glass, a little lighter on a dark bar and darker on a light one, as the capsule macOS 26
+puts behind a chosen item of its bar, holding an icon for each thing in use, in that thing's
+colour:
 
 - green for a camera
 - orange for a microphone
