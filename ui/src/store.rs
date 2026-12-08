@@ -21,6 +21,7 @@ mod selfupdate;
 #[path = "store/sources.rs"]
 mod sources;
 mod removal;
+mod split;
 // Where the Dock finds an app's icon.
 #[allow(dead_code)]
 #[path = "launcher/apps.rs"]
@@ -330,6 +331,7 @@ fn build(app: &adw::Application) -> Rc<Store> {
                 .build(),
         )
         .build();
+    split::sidebar(&split, "store");
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Market")

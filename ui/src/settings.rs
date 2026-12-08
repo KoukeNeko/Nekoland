@@ -20,6 +20,7 @@ mod printers;
 mod region;
 mod secrets;
 mod selfupdate;
+mod split;
 mod themes;
 mod users;
 mod web;
@@ -782,9 +783,9 @@ fn build(app: &adw::Application) {
                 .build(),
         )
         .content(&content)
-        .min_sidebar_width(280.0)
-        .max_sidebar_width(340.0)
-        .sidebar_width_fraction(0.3)
+        // As wide as every program's sidebar starts, and fixed, as the Mac's System Settings.
+        .min_sidebar_width(split::WIDTH)
+        .max_sidebar_width(split::WIDTH)
         .build();
 
     let names: Vec<&str> = pages.iter().map(|(name, ..)| *name).collect();

@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib, pango};
 use serde::{Deserialize, Serialize};
 
 mod alert;
+mod split;
 #[path = "disk/chart.rs"]
 mod chart;
 #[path = "disk/scan.rs"]
@@ -253,6 +254,7 @@ impl Window {
         content_view.set_content(Some(&stack));
         let content = adw::NavigationPage::builder().title("磁碟用量").child(&content_view).build();
         let split = adw::NavigationSplitView::builder().sidebar(&sidebar).content(&content).build();
+        split::sidebar(&split, "disk");
         window.set_content(Some(&split));
 
         let item_menu = gio::Menu::new();

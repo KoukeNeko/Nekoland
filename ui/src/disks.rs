@@ -18,6 +18,7 @@ use gtk::{gdk, gio, glib};
 
 mod alert;
 mod program;
+mod split;
 #[path = "disks/map.rs"]
 mod map;
 #[path = "disks/model.rs"]
@@ -269,7 +270,8 @@ impl Window {
         content_view.set_content(Some(&stack));
         let content = adw::NavigationPage::builder().title("磁碟").child(&content_view).build();
 
-        let split = adw::NavigationSplitView::builder().sidebar(&sidebar).content(&content).min_sidebar_width(240.0).max_sidebar_width(300.0).build();
+        let split = adw::NavigationSplitView::builder().sidebar(&sidebar).content(&content).build();
+        split::sidebar(&split, "disks");
         window.set_content(Some(&split));
 
         let win = Rc::new(Window {

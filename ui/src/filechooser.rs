@@ -27,6 +27,7 @@ mod mount;
 #[path = "files/search.rs"]
 mod search;
 mod secrets;
+mod split;
 #[allow(dead_code)]
 #[path = "files/tags.rs"]
 mod tags;
@@ -55,7 +56,6 @@ const RULE_MIME: u32 = 1;
 const ATTRIBUTES: &str = "standard::name,standard::display-name,standard::type,standard::icon,\
 standard::is-hidden,standard::is-backup,standard::content-type,standard::size,time::modified,thumbnail::path";
 
-const SIDEBAR_WIDTH: i32 = 188;
 /// The save window with only the name and the folder.
 const COLLAPSED_WIDTH: i32 = 520;
 /// The name a new folder is offered, as the desktop names one.
@@ -694,7 +694,6 @@ impl Dialog {
             .build();
         let sidebar = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .width_request(SIDEBAR_WIDTH)
             .css_classes(["fc-sidebar"])
             .child(&places)
             .build();
@@ -702,6 +701,18 @@ impl Dialog {
         split.append(&sidebar);
         split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         split.append(&main);
+        split::resizable(
+            &split,
+            {
+                let sidebar = sidebar.clone();
+                move || Some(sidebar.clone().upcast())
+            },
+            "file-chooser",
+            {
+                let sidebar = sidebar.clone();
+                move |width| sidebar.set_width_request(width as i32)
+            },
+        );
         let browser_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if save {
             browser_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));

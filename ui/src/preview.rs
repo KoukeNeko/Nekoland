@@ -22,6 +22,7 @@ mod alert;
 #[path = "preview/annots.rs"]
 mod annots;
 mod browse;
+mod split;
 #[path = "preview/document.rs"]
 mod document;
 #[path = "preview/edit.rs"]
@@ -950,11 +951,9 @@ impl Win {
         let split = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_stack)
             .content(&content)
-            .min_sidebar_width(160.0)
-            .max_sidebar_width(260.0)
-            .sidebar_width_fraction(0.2)
             .show_sidebar(false)
             .build();
+        split::sidebar(&split, "preview");
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("預覽程式")

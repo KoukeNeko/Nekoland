@@ -31,6 +31,7 @@ mod alert;
 mod program;
 mod rest;
 mod secrets;
+mod split;
 mod browse;
 mod focus;
 #[path = "files/mount.rs"]
@@ -788,10 +789,9 @@ impl Window {
         let split = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_view)
             .content(&content)
-            .min_sidebar_width(180.0)
-            .max_sidebar_width(240.0)
             .show_sidebar(prefs.sidebar)
             .build();
+        split::sidebar(&split, "files");
         show_sidebar
             .bind_property("active", &split, "show-sidebar")
             .bidirectional()
