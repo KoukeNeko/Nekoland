@@ -19,6 +19,7 @@ use gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
 use gtk::{gdk, gio, glib, pango};
 
 mod alert;
+mod atomic_write;
 #[path = "preview/annots.rs"]
 mod annots;
 mod browse;
@@ -579,14 +580,19 @@ fn export_with_encoder(pixbuf: &Pixbuf, path: &Path, quality: i32) -> Result<(),
     std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let png = dir.join("export.png");
     pixbuf.savev(&png, "png", &[]).map_err(|err| err.to_string())?;
+    // Written beside it first, so the file is replaced whole or not at all; the encoders tell
+    // the format by the extension, so the name keeps it.
+    let path = &pdfdoc::real_path(path);
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let new = &path.with_file_name(format!("{stem}.pv-new.{extension}"));
     let mut missing = Vec::new();
     let mut outcome = Err(String::new());
     for program in programs.iter() {
         let mut command = Command::new(program);
         match *program {
-            "heif-enc" => command.arg("-q").arg(quality.to_string()).arg("-o").arg(path).arg(&png),
-            "opj_compress" => command.arg("-i").arg(&png).arg("-o").arg(path),
-            _ => command.arg(&png).arg(path),
+            "heif-enc" => command.arg("-q").arg(quality.to_string()).arg("-o").arg(new).arg(&png),
+            "opj_compress" => command.arg("-i").arg(&png).arg("-o").arg(new),
+            _ => command.arg(&png).arg(new),
         };
         match command.output() {
             Ok(output) if output.status.success() => {
@@ -602,7 +608,11 @@ fn export_with_encoder(pixbuf: &Pixbuf, path: &Path, quality: i32) -> Result<(),
     }
     let _ = std::fs::remove_file(&png);
     if outcome == Err(String::new()) && !missing.is_empty() {
-        return Err(format!("找不到 {}", missing.join("、")));
+        outcome = Err(format!("找不到 {}", missing.join("、")));
+    }
+    let outcome = outcome.and_then(|()| pdfdoc::put_in_place(new, path));
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(new);
     }
     outcome
 }
@@ -655,7 +665,7 @@ fn rebuild_pdf(path: &Path, plan: &[(PathBuf, u32)]) -> Result<(), String> {
         run("pdfunite", args)?;
         let kept = path.with_extension("pdf.new");
         std::fs::copy(&joined, &kept).map_err(|err| format!("{}: {err}", kept.display()))?;
-        std::fs::rename(&kept, path).map_err(|err| format!("{}: {err}", path.display()))
+        pdfdoc::put_in_place(&kept, path)
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result

@@ -81,33 +81,19 @@ impl Copied {
 }
 
 fn read<T: for<'a> Deserialize<'a> + Default>(name: &str) -> T {
-    let Some(path) = data_dir().map(|dir| dir.join(name)) else {
-        return T::default();
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|err| {
-            eprintln!("{}: {err}", path.display());
-            T::default()
-        }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => T::default(),
-        Err(err) => {
-            eprintln!("{}: {err}", path.display());
-            T::default()
-        }
-    }
+    data_dir()
+        .and_then(|dir| crate::atomic_write::read_json(&dir.join(name)))
+        .unwrap_or_default()
 }
 
-/// Writes beside the file and renames it into place, so a crash leaves the old one whole.
 fn write<T: Serialize>(name: &str, value: &T) {
     let Some(dir) = data_dir() else {
         return;
     };
     let path = dir.join(name);
-    let partial = dir.join(format!("{name}.partial"));
-    let written = std::fs::create_dir_all(&dir)
-        .and_then(|()| serde_json::to_vec_pretty(value).map_err(std::io::Error::other))
-        .and_then(|bytes| std::fs::write(&partial, bytes))
-        .and_then(|()| std::fs::rename(&partial, &path));
+    let written = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| crate::atomic_write::write_atomic(&path, bytes));
     if let Err(err) = written {
         eprintln!("{}: {err}", path.display());
     }

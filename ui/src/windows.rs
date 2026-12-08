@@ -1001,7 +1001,8 @@ fn runner_url(release: &str) -> Option<String> {
 /// release gives for it, and unpacks it. Returns its name.
 fn download_runner() -> Result<String, String> {
     let failed = |err: std::io::Error| err.to_string();
-    let release = said(Command::new("curl").args(["-fsSL", RUNNER_RELEASES]))?;
+    let text = |url: &str| crate::sources::download(url, 0, 20_000_000).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let release = text(RUNNER_RELEASES)?;
     let url = runner_url(&release).ok_or("the release has no build of Wine")?;
     let (from, file) = url.rsplit_once('/').ok_or("the release has no build of Wine")?;
     let name = file.trim_end_matches(".tar.xz").to_string();
@@ -1011,14 +1012,9 @@ fn download_runner() -> Result<String, String> {
     }
     std::fs::create_dir_all(&dir).map_err(failed)?;
     let archive = dir.join(file);
-    said(
-        Command::new("curl")
-            .args(["-fsSL", "--output"])
-            .arg(&archive)
-            .arg(&url),
-    )?;
+    crate::sources::download_to(&url, &archive, 0, 2_000_000_000)?;
     let unpacked = (|| {
-        let sums = said(Command::new("curl").args(["-fsSL", &format!("{from}/sha256sums.txt")]))?;
+        let sums = text(&format!("{from}/sha256sums.txt"))?;
         let sum = said(Command::new("sha256sum").arg(&archive))?;
         let is_listed = sums.lines().any(|line| {
             line.split_whitespace()
@@ -1129,7 +1125,7 @@ fn failure(
             let lines = || said.lines().map(str::trim).filter(|line| !line.is_empty());
             lines()
                 .rfind(|line| line.starts_with("warning: Note: command"))
-                .or_else(|| lines().last())
+                .or_else(|| lines().next_back())
                 .map(str::to_string)
                 .or_else(|| Some(out.status.to_string()))
         }

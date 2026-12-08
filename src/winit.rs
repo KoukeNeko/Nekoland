@@ -347,7 +347,7 @@ pub fn init_winit(
 /// The scale chosen for this display or for all in the configuration, else the host's own
 /// for its windows.
 fn chosen_scale(config: &crate::config::Config, host: f64) -> f64 {
-    config.display_scales.get(OUTPUT_NAME).copied().or(config.scale).unwrap_or(host)
+    config.scale_of(OUTPUT_NAME).unwrap_or(host)
 }
 
 /// Gives the display a new size or scale, and fits what is on it: the bars are drawn again

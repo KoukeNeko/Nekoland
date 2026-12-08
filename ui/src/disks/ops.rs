@@ -202,10 +202,8 @@ fn part_at(listing: &str, start: u64) -> Option<String> {
 
 fn run_step(step: &Step, reason: &str, cancel: &Cancel, events: &async_channel::Sender<Event>) -> Result<String, String> {
     let mut command = if step.root {
-        let mut command = Command::new("sudo");
-        command.args(["-A", "--"]).args(&step.argv);
-        command.env("SUDO_ASKPASS", crate::program::path("nekoland-askpass"));
-        command.env("NEKOLAND_ASKPASS_REASON", reason);
+        let mut command = crate::program::sudo(reason);
+        command.args(&step.argv);
         command
     } else {
         let mut command = Command::new(&step.argv[0]);
@@ -302,8 +300,8 @@ pub fn users_of(point: &str) -> Vec<String> {
         let using = std::fs::read_link(pid.join("cwd")).is_ok_and(|path| inside(&path))
             || std::fs::read_dir(pid.join("fd")).is_ok_and(|fds| fds.flatten().any(|fd| std::fs::read_link(fd.path()).is_ok_and(|path| inside(&path))));
         if using {
-            if let Ok(name) = std::fs::read_to_string(pid.join("comm")) {
-                let name = name.trim().to_string();
+            if let Ok(name) = std::fs::read(pid.join("comm")) {
+                let name = String::from_utf8_lossy(&name).trim().to_string();
                 if !names.contains(&name) {
                     names.push(name);
                 }
@@ -682,7 +680,7 @@ fn group(number: u64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -749,6 +747,7 @@ mod tests {
             name: "t".into(),
             fstype: fstype.into(),
             uuid: String::new(),
+            partuuid: String::new(),
             mounts: Vec::new(),
             size: disk.size,
             start: 0,

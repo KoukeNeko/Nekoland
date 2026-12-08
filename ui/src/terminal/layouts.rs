@@ -54,7 +54,7 @@ fn parse(text: &str) -> Layouts {
 
 fn write(layouts: Layouts) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&Document { version: VERSION, layouts }).map_err(io::Error::other)?;
-    fs::write(path(), format!("{text}\n"))
+    crate::atomic_write::write_atomic(&path(), format!("{text}\n"))
 }
 
 /// Keeps `tabs` under `name`, in place of a layout of that name.

@@ -141,7 +141,7 @@ pub fn folder_arrival(opened: Instant, closed: Option<Instant>) -> Option<f64> {
         return Some(FOLDER.at(opened));
     };
     let left = 1.0 - seconds_since(closed) / FOLDER_CLOSE;
-    (left > 0.0).then(|| left * left * (3.0 - 2.0 * left))
+    (left > 0.0).then_some(left * left * (3.0 - 2.0 * left))
 }
 
 fn seconds_since(started: Instant) -> f64 {
@@ -859,6 +859,11 @@ impl Nekoland {
     }
 }
 
+/// Whether a window is 截圖's choosing of what to take, which shows the screen as it was.
+fn is_shot_overlay(window: &Window) -> bool {
+    crate::windows::window_names(window).0 == crate::windows::SHOT_OVERLAY_TITLE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1038,9 +1043,4 @@ mod tests {
         }
         .is_still());
     }
-}
-
-/// Whether a window is 截圖's choosing of what to take, which shows the screen as it was.
-fn is_shot_overlay(window: &Window) -> bool {
-    crate::windows::window_names(window).0 == crate::windows::SHOT_OVERLAY_TITLE
 }

@@ -19,6 +19,7 @@ use browse::{
 use gtk::{gdk, gio, glib};
 
 mod alert;
+mod atomic_write;
 mod browse;
 #[allow(dead_code)]
 #[path = "files/mount.rs"]

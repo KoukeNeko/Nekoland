@@ -54,7 +54,7 @@ const UNITS: &[Unit] = &[
     unit("area", &["m2", "m²", "平方公尺"], 1.0),
     unit("area", &["km2", "km²", "平方公里"], 1e6),
     unit("area", &["ha", "公頃"], 1e4),
-    unit("area", &["acre", "acres", "英畝"], 4046.856_422_4),
+    unit("area", &["acre", "acres", "英畝"], 4_046.856_422_4),
     unit("area", &["坪"], 3.305_785),
     unit("speed", &["km/h", "kmh", "kph"], 1.0 / 3.6),
     unit("speed", &["m/s"], 1.0),

@@ -289,8 +289,8 @@ fn free_space(path: &Path) -> Option<(u64, u64)> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
         return None;
     }
-    let unit = stats.f_frsize as u64;
-    Some((stats.f_bavail as u64 * unit, stats.f_blocks as u64 * unit))
+    let unit = stats.f_frsize;
+    Some((stats.f_bavail * unit, stats.f_blocks * unit))
 }
 
 pub fn now() -> i64 {

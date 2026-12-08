@@ -573,6 +573,8 @@ fn curl(mut args: Vec<String>) -> Result<Option<String>, Missing> {
         agent.into(),
         "--max-time".into(),
         "6".into(),
+        "--max-filesize".into(),
+        "5000000".into(),
         "-w".into(),
         "\n%{http_code}".into(),
     ];

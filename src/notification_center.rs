@@ -14,7 +14,7 @@ use smithay::{
 };
 
 use crate::{
-    control::{draw_panel, draw_well, show_line, to_f64},
+    control::{draw_panel, draw_well, rect, show_line, to_f64},
     glass::Tier,
     menubar::{
         colors, font, show_text, text_size, Colors, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT,
@@ -157,10 +157,6 @@ pub struct NotificationCenter {
     shown: Option<Shown>,
     picture: Option<Picture>,
     id: Id,
-}
-
-fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
-    Rectangle::new((x, y).into(), (w, h).into())
 }
 
 /// The kept notifications by program, as places among them: each program's together,

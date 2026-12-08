@@ -27,7 +27,7 @@ fn path() -> PathBuf {
 pub fn save(windows: &[SavedWindow]) {
     let write = || -> io::Result<()> {
         let text = serde_json::to_string_pretty(windows).map_err(io::Error::other)?;
-        fs::write(path(), text)
+        crate::atomic_write::write_atomic(&path(), text)
     };
     if let Err(error) = write() {
         eprintln!("nekoland-terminal: could not save the session to {}: {error}", path().display());

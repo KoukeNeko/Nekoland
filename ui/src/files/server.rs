@@ -39,11 +39,7 @@ fn remember(used: &str) {
         .iter()
         .map(|s| format!("{s}\n"))
         .collect();
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&path, text));
-    if let Err(err) = written {
+    if let Err(err) = crate::atomic_write::write_atomic(&path, text) {
         eprintln!("nekoland-files: cannot save {}: {err}", path.display());
     }
 }

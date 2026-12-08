@@ -368,7 +368,7 @@ fn relative_day_at(chars: &[char], at: usize, today: Date) -> Option<(Token, usi
     if chars.get(end) == Some(&' ') {
         end += 1;
     }
-    let units: [(&str, i64); 6] = [("天", 1), ("日", 1), ("週", 7), ("周", 7), ("days", 7 / 7), ("weeks", 7)];
+    let units: [(&str, i64); 6] = [("天", 1), ("日", 1), ("週", 7), ("周", 7), ("days", 1), ("weeks", 7)];
     let (unit, factor) = units.iter().find(|(unit, _)| word_at(chars, end, unit).is_some())?;
     end += unit.chars().count();
     if english.is_none() {

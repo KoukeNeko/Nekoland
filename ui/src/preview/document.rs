@@ -28,6 +28,12 @@ fn can_write(path: &Path) -> bool {
     save_format(path).is_some() || is_pdf(path)
 }
 
+/// Whether the file at `path` has pages or frames after its first, which the picture saved
+/// over it would leave out.
+fn has_more_frames(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| crate::browse::is_animated_png(&bytes) || crate::browse::is_multipage_tiff(&bytes))
+}
+
 /// The formats 輸出 writes, with their extensions.
 const FORMATS: [(&str, &str); 8] = [
     ("HEIC", "heic"),
@@ -204,24 +210,25 @@ impl Win {
         });
     }
 
-    /// Keeps the file at `path` as it is now among its versions, before it is written over.
-    pub fn keep_version(&self, path: &Path) {
+    /// Keeps the file at `path` as it is now among its versions, before it is written over; when
+    /// it cannot be kept, it is not to be written over.
+    pub fn keep_version(&self, path: &Path) -> Result<(), String> {
         if !path.is_file() {
-            return;
+            return Ok(());
         }
         let dir = versions_dir(path);
-        let stamp = glib::DateTime::now_local().ok().and_then(|now| now.format("%Y%m%d-%H%M%S").ok()).map(|stamp| stamp.to_string()).unwrap_or_default();
+        // To the microsecond, so two saves in a second keep two versions.
+        let stamp = glib::DateTime::now_local().ok().and_then(|now| now.format("%Y%m%d-%H%M%S-%f").ok()).map(|stamp| stamp.to_string()).unwrap_or_default();
         let extension = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| String::from("bin"));
         let kept = dir.join(format!("{stamp}.{extension}"));
-        let written = std::fs::create_dir_all(&dir)
+        std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(dir.join("path.txt"), path.to_string_lossy().as_bytes()))
-            .and_then(|()| std::fs::copy(path, &kept).map(drop));
-        if let Err(err) = written {
-            eprintln!("{}: {err}", kept.display());
-        }
+            .and_then(|()| std::fs::copy(path, &kept).map(drop))
+            .map_err(|err| format!("無法保留目前的版本：{}: {err}", kept.display()))?;
         for old in versions(path).into_iter().skip(VERSIONS) {
             let _ = std::fs::remove_file(old);
         }
+        Ok(())
     }
 
     /// The changes to the PDF shown written into its file, when it has any.
@@ -268,7 +275,10 @@ impl Win {
         }
         let redacting_in_place = !redactions.is_empty() && to == pdf.path;
         if !redacting_in_place {
-            self.keep_version(to);
+            if let Err(err) = self.keep_version(to) {
+                let _ = std::fs::remove_file(&new);
+                return Err(err);
+            }
         }
         pdfdoc::put_in_place(&new, &real)?;
         if to == pdf.path {
@@ -304,7 +314,7 @@ impl Win {
     /// Writes the picture to `path`, kept first among the file's versions; written to its own
     /// file, it counts as saved.
     fn write(self: &Rc<Self>, item: &Rc<Item>, pixbuf: &Pixbuf, path: &Path) -> Result<(), String> {
-        self.keep_version(path);
+        self.keep_version(path)?;
         let export = Export { quality: 90, alpha: true, compression: "5", dpi: item.dpi.get(), profile: item.profile.borrow().clone() };
         write_picture(pixbuf, path, &export)?;
         if path == item.target() && !item.untitled {
@@ -370,6 +380,8 @@ impl Win {
                 }
                 self.save_pdf(&pdf, &pdf.path)
             }
+            // Its other pages or frames are kept by saving elsewhere.
+            _ if has_more_frames(&item.target()) => return self.save_as(),
             _ => match self.pixbuf_of(&item) {
                 Some(pixbuf) => self.write(&item, &pixbuf, &item.target()),
                 None => Ok(()),
@@ -522,8 +534,8 @@ impl Win {
             if to.exists() {
                 return alert::notice(&win.window, "無法搬移", Some(&format!("「{}」已經有同名的檔案。", dir.display())));
             }
-            // Across disks a rename fails, and the file is copied and the first taken away.
-            let moved = std::fs::rename(&item.path, &to).or_else(|_| std::fs::copy(&item.path, &to).and_then(|_| std::fs::remove_file(&item.path)));
+            // Across disks it is copied, with its tags, times and permissions, and the first taken away.
+            let moved = gio::File::for_path(&item.path).move_(&gio::File::for_path(&to), gio::FileCopyFlags::ALL_METADATA, gio::Cancellable::NONE, None);
             match moved {
                 Ok(()) => win.replace_path(&item.path, &to),
                 Err(err) => alert::notice(&win.window, "無法搬移", Some(&err.to_string())),
@@ -591,7 +603,9 @@ impl Win {
                 let win_weak = Rc::downgrade(&win);
                 alert::confirm(&win.window, "回復到這個版本？", Some("目前的版本會保留在所有版本中。"), "回復", move || {
                     let Some(win) = win_weak.upgrade() else { return };
-                    win.keep_version(&item.path);
+                    if let Err(err) = win.keep_version(&item.path) {
+                        return alert::notice(&win.window, "無法回復", Some(&err));
+                    }
                     match std::fs::copy(&path, &item.path) {
                         Ok(_) => {
                             item.edited.take();
@@ -1090,7 +1104,7 @@ impl Win {
                     }
                 }
                 None if item.edited.borrow().is_some() || item.untitled => {
-                    let written = can_write(&item.target()) && !item.untitled && self.pixbuf_of(item).is_some_and(|pixbuf| self.write(item, &pixbuf, &item.target()).is_ok());
+                    let written = can_write(&item.target()) && !item.untitled && !has_more_frames(&item.target()) && self.pixbuf_of(item).is_some_and(|pixbuf| self.write(item, &pixbuf, &item.target()).is_ok());
                     if !written {
                         unsaved.push(item.name());
                     }

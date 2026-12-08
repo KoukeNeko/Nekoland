@@ -2,7 +2,11 @@
 //!
 //! A program that leaves its decoration to us gets a title bar and grips; see `frame`.
 
-use std::{os::fd::OwnedFd, process::Stdio};
+use std::{
+    os::fd::OwnedFd,
+    process::Stdio,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use smithay::{
     delegate_xwayland_shell,
@@ -57,25 +61,37 @@ fn make_socket_directory() -> std::io::Result<()> {
     }
 }
 
-/// Starts XWayland, and calls `then` once programs can be told where it is, or once
-/// it is clear that it will not come up.
+/// How many times in a session XWayland is started again after it dies: one that dies each
+/// time it starts is then left dead.
+const RESTARTS: u32 = 5;
+static RESTARTED: AtomicU32 = AtomicU32::new(0);
+
+/// Starts XWayland, on `display` if it is free, and calls `then` once programs can be told
+/// where it is, or once it is clear that it will not come up.
 pub fn start(
     handle: &LoopHandle<'static, Nekoland>,
     data: &mut Nekoland,
+    display: Option<u32>,
     then: impl FnOnce(&mut Nekoland) + 'static,
 ) {
     if let Err(err) = make_socket_directory() {
         tracing::warn!("{X11_SOCKET_DIRECTORY}: {err}");
     }
-    let spawned = XWayland::spawn(
-        &data.display_handle,
-        None,
-        std::iter::empty::<(String, String)>(),
-        true,
-        Stdio::null(),
-        Stdio::null(),
-        |_| (),
-    );
+    let spawn = |display: Option<u32>| {
+        XWayland::spawn(
+            &data.display_handle,
+            display,
+            std::iter::empty::<(String, String)>(),
+            true,
+            Stdio::null(),
+            Stdio::null(),
+            |_| (),
+        )
+    };
+    let spawned = match display {
+        Some(display) => spawn(Some(display)).or_else(|_| spawn(None)),
+        None => spawn(None),
+    };
     let (xwayland, client) = match spawned {
         Ok(spawned) => spawned,
         Err(err) => {
@@ -85,6 +101,7 @@ pub fn start(
     };
 
     data.xwayland_client = Some(client.clone());
+    let display_number = xwayland.display_number();
     let mut then = Some(then);
     let wm_handle = handle.clone();
     let inserted = handle.insert_source(xwayland, move |event, _, data| {
@@ -115,8 +132,9 @@ pub fn start(
             then(data);
         }
     });
-    if let Err(err) = inserted {
-        tracing::warn!("XWayland: {err}");
+    match inserted {
+        Ok(token) => data.xwayland = Some((token, display_number)),
+        Err(err) => tracing::warn!("XWayland: {err}"),
     }
 }
 
@@ -182,6 +200,30 @@ delegate_xwayland_shell!(Nekoland);
 impl XwmHandler for Nekoland {
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         self.xwm.as_mut().expect("X11 events without a window manager")
+    }
+
+    /// XWayland died: its windows go with the window manager, and it is started again on
+    /// the display programs and D-Bus were told.
+    fn disconnected(&mut self, _xwm: XwmId) {
+        let gone: Vec<Window> = self.all_windows().filter(|window| window.x11_surface().is_some()).cloned().collect();
+        for window in gone {
+            self.forget_window(&window);
+        }
+        // The dead window manager stays until the next replaces it: a paste from or a drop onto
+        // what X11 offered still asks it, and failing beats having no window manager to ask.
+        self.xwayland_client = None;
+        let Some((token, display)) = self.xwayland.take() else {
+            return;
+        };
+        // Dropped, it lets the display's lock and sockets go for the next one to take.
+        self.loop_handle.remove(token);
+        if RESTARTED.fetch_add(1, Ordering::Relaxed) >= RESTARTS {
+            tracing::warn!("XWayland died again, X11 programs will not run");
+            return;
+        }
+        tracing::warn!("XWayland died, started again");
+        let handle = self.loop_handle.clone();
+        start(&handle, self, Some(display), |_| ());
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}

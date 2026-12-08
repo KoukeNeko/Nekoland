@@ -670,7 +670,8 @@ pub struct Dock {
     poof: Option<(Picture, Point<i32, Logical>, Instant)>,
     tag: Option<(bool, Picture)>,
     pub(crate) icons: Vec<(String, i32, bool, Option<ImageSurface>)>,
-    badges: Vec<(Option<String>, bool, Option<Picture>)>,
+    /// By icon, theme and picture scale.
+    pub(crate) badges: Vec<(Option<String>, (bool, i32), Option<Picture>)>,
     pub(crate) drawn: Option<Drawn>,
     drawn_tiles: Vec<Tile>,
     /// What the pane was drawn for: width, theme, glass, side, height and radius, so that
@@ -692,10 +693,10 @@ pub struct Dock {
     /// The applications shown as running, in the order they started: raising a window does
     /// not move its icon, as on the Mac.
     started: Vec<String>,
-    /// Pictures of files and folders, by path.
-    file_icons: Vec<(PathBuf, bool, Option<ImageSurface>)>,
+    /// Pictures of files and folders, by path, theme and picture scale.
+    pub(crate) file_icons: Vec<(PathBuf, (bool, i32), Option<ImageSurface>)>,
     /// The pictures being read for them on a thread, as a large photo would hold the screen.
-    file_icon_reads: Vec<(PathBuf, bool, stacks::Reading)>,
+    file_icon_reads: Vec<(PathBuf, (bool, i32), stacks::Reading)>,
     /// What a file manager is dragging, once it has said: the paths of the files.
     dnd: Option<Arc<Mutex<Option<Vec<PathBuf>>>>>,
     /// Where the pointer last moved to.
@@ -1156,11 +1157,12 @@ impl Nekoland {
 
     /// A file's or folder's picture, kept for the next frame.
     fn file_icon(&mut self, item: &Item, dark: bool) -> Option<ImageSurface> {
+        let look = (dark, text::picture_scale());
         if let Some((.., icon)) = self
             .dock
             .file_icons
             .iter()
-            .find(|(path, cached_dark, _)| *path == item.path && *cached_dark == dark)
+            .find(|(path, cached_look, _)| *path == item.path && *cached_look == look)
         {
             return icon.clone();
         }
@@ -1175,11 +1177,11 @@ impl Nekoland {
         if picture.is_none() && text::icon_waits() != waits {
             return icon;
         }
-        self.dock.file_icons.push((item.path.clone(), dark, icon.clone()));
+        self.dock.file_icons.push((item.path.clone(), look, icon.clone()));
         if let Some(picture) = picture {
-            let size = 64 * text::picture_scale();
+            let size = 64 * look.1;
             let read = stacks::read_on_a_thread(picture, Size::from((size, size)));
-            self.dock.file_icon_reads.push((item.path.clone(), dark, read));
+            self.dock.file_icon_reads.push((item.path.clone(), look, read));
         }
         icon
     }
@@ -2608,6 +2610,7 @@ impl Nekoland {
     /// its picture.
     pub fn dock_badges(&mut self) {
         let dark = self.menu_bar_dark();
+        let look = (dark, text::picture_scale());
         let wanted: Vec<Option<String>> = self
             .dock
             .tiles
@@ -2622,7 +2625,7 @@ impl Nekoland {
                 .dock
                 .badges
                 .iter()
-                .any(|(cached, cached_dark, _)| *cached == icon && *cached_dark == dark)
+                .any(|(cached, cached_look, _)| *cached == icon && *cached_look == look)
             {
                 continue;
             }
@@ -2634,7 +2637,7 @@ impl Nekoland {
                 .and_then(|icon| self.dock_icon(icon, BADGE, dark))
                 .and_then(|icon| text::picture(text::copy_of(&icon)?));
             if text::icon_waits() == waits {
-                self.dock.badges.push((icon, dark, picture));
+                self.dock.badges.push((icon, look, picture));
             }
         }
     }
@@ -2644,7 +2647,7 @@ impl Nekoland {
         if !self.dock_shown() {
             return Vec::new();
         }
-        let dark = self.menu_bar_dark();
+        let look = (self.menu_bar_dark(), text::picture_scale());
         self.dock
             .tiles
             .iter()
@@ -2658,7 +2661,7 @@ impl Nekoland {
                     .dock
                     .badges
                     .iter()
-                    .find(|(cached, cached_dark, _)| cached == icon && *cached_dark == dark)?
+                    .find(|(cached, cached_look, _)| cached == icon && *cached_look == look)?
                     .2
                     .as_ref()?;
                 Some((
@@ -3003,10 +3006,8 @@ impl Nekoland {
                 if let Some(index) = self.dock_hit(pos) {
                     self.open_tile_menu(index, entries);
                 }
-            } else {
-                if let Some(frame) = self.dock_frame() {
-                    self.dock.resizing = Some((frame.point(pos).y, self.dock_sizes().art));
-                }
+            } else if let Some(frame) = self.dock_frame() {
+                self.dock.resizing = Some((frame.point(pos).y, self.dock_sizes().art));
             }
             return true;
         }
@@ -3418,7 +3419,7 @@ impl Nekoland {
     /// Option pressed or let go while an application's menu is open: 結束 and 強制結束
     /// trade places, as on the Mac.
     pub fn dock_menu_alt(&mut self, alt: bool) {
-        if !self.menu_bar.menu().is_some_and(|open| open.title.is_none()) {
+        if self.menu_bar.menu().is_none_or(|open| open.title.is_some()) {
             return;
         }
         self.change_open_menu(|command| match command {

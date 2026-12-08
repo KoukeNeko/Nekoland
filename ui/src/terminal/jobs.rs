@@ -15,7 +15,7 @@ pub fn foreground_job(group: i32, shell: i32) -> Option<Job> {
     if group == shell {
         return None;
     }
-    let stat = std::fs::read_to_string(format!("/proc/{group}/stat")).ok()?;
+    let stat = proc::read_lossy(format!("/proc/{group}/stat"))?;
     let (comm, _) = proc::parse_stat(&stat)?;
     let cmdline = std::fs::read(format!("/proc/{group}/cmdline")).unwrap_or_default();
     let program = proc::full_name(&comm, &cmdline);

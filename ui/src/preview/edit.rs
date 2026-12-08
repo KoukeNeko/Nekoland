@@ -409,13 +409,10 @@ impl Win {
             }
         });
         resample.connect_active_notify({
-            let (show, pixels, across, down) = (show.clone(), pixels.clone(), across.clone(), down.clone());
+            let (show, pixels) = (show.clone(), pixels.clone());
             move |resample| {
                 if !resample.is_active() {
                     pixels.set((width, height));
-                }
-                for field in [&across, &down] {
-                    field.set_sensitive(resample.is_active() || true);
                 }
                 show();
             }
@@ -517,7 +514,9 @@ impl Win {
         let weak = Rc::downgrade(self);
         alert::prompt(&self.window, "影像描述", &now, -1, "儲存", move |text| {
             let Some(win) = weak.upgrade() else { return };
-            win.keep_version(&item.path);
+            if let Err(err) = win.keep_version(&item.path) {
+                return alert::notice(&win.window, "無法儲存", Some(&err));
+            }
             let written = Command::new("exiftool")
                 .args(["-overwrite_original", "-q"])
                 .arg(format!("-XMP-dc:Description={text}"))
@@ -549,7 +548,9 @@ impl Win {
         if let Err(err) = self.flush_pdf() {
             return alert::notice(&self.window, "無法儲存", Some(&err));
         }
-        self.keep_version(&item.path);
+        if let Err(err) = self.keep_version(&item.path) {
+            return alert::notice(&self.window, "無法儲存", Some(&err));
+        }
         let path = item.path.clone();
         let password = self.passwords.borrow().get(&path).cloned();
         let page = then.or(item.page).unwrap_or(1);
@@ -633,7 +634,9 @@ impl Win {
             if let Err(err) = self.flush_pdf() {
                 return alert::notice(&self.window, "無法儲存", Some(&err));
             }
-            self.keep_version(&path);
+            if let Err(err) = self.keep_version(&path) {
+                return alert::notice(&self.window, "無法儲存", Some(&err));
+            }
             let simple: Vec<(PathBuf, u32)> = plan.into_iter().map(|(file, _, page)| (file, page)).collect();
             return match rebuild_pdf(&path, &simple) {
                 Ok(()) => self.reload(&path, then),

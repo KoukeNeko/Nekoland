@@ -22,11 +22,10 @@ use crate::{
 };
 
 pub(crate) const WIDTH: i32 = 360;
-const PADDING: i32 = 12;
+const PADDING: i32 = crate::radius::NOTICE_GAP;
 const ICON: i32 = 32;
 const GAP: i32 = 8;
-/// Around a picture, at the padding from its corner.
-pub(crate) const RADIUS: i32 = crate::radius::around(crate::radius::INNER, PADDING);
+pub(crate) const RADIUS: i32 = crate::radius::NOTICE;
 /// How far the banners, and the Notification Center where they are, stay from the screen's
 /// edges.
 pub(crate) const MARGIN: i32 = 12;

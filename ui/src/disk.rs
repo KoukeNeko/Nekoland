@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib, pango};
 use serde::{Deserialize, Serialize};
 
 mod alert;
+mod atomic_write;
 mod split;
 #[path = "disk/chart.rs"]
 mod chart;
@@ -52,16 +53,14 @@ fn prefs_path() -> PathBuf {
 
 impl Prefs {
     fn load() -> Prefs {
-        std::fs::read(prefs_path())
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default()
+        atomic_write::read_json(&prefs_path()).unwrap_or_default()
     }
 
     fn save(&self) {
         let path = prefs_path();
-        let written = std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))
-            .and_then(|()| std::fs::write(&path, serde_json::to_vec_pretty(self).unwrap_or_default()));
+        let written = serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| atomic_write::write_atomic(&path, bytes));
         if let Err(err) = written {
             eprintln!("{}: {err}", path.display());
         }
@@ -533,7 +532,7 @@ impl Window {
         add("compare", Box::new(|win| win.compare()));
         add("excluded", Box::new(|win| win.show_excluded()));
         add("quick-look", Box::new(|win| win.quick_look()));
-        add("reveal", Box::new(|win| win.with_chosen(|path| show_in_files(path))));
+        add("reveal", Box::new(|win| win.with_chosen(show_in_files)));
         add(
             "copy-path",
             Box::new(|win| {

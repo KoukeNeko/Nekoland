@@ -141,7 +141,7 @@ pub fn init_headless(
         },
     );
     let _global = output.create_global::<Nekoland>(&state.display_handle);
-    let scale = state.config.display_scales.get(OUTPUT_NAME).copied().or(state.config.scale).unwrap_or(1.0);
+    let scale = state.config.scale_of(OUTPUT_NAME).unwrap_or(1.0);
     crate::text::set_picture_scale(scale);
     output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
     output.set_preferred(mode);

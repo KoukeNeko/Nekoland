@@ -86,26 +86,30 @@ pub(crate) fn design_css(dark: bool) -> String {
     scoped(&format!("{before}{after}"), ".nk-design") + DESIGN_CSS + &corners_css()
 }
 
-/// The page's corners, by radius.rs: what holds something round is rounder by the gap
-/// between them.
+/// The page's corners and menu, by radius.rs and menu_size.rs: what holds something round is
+/// rounder by the gap between them, and a menu is drawn as the compositor's are.
 fn corners_css() -> String {
-    use crate::radius::{around, CONTROL, INNER, WINDOW};
-    // The toast's button, the menu's rows and the scrim's alert are this far in.
+    use crate::menu_size::{POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT};
+    use crate::radius::{around, CONTROL, INNER, MENU, MENU_GAP, NOTICE, NOTICE_GAP, WINDOW};
+    // The toast's button and the scrim's alert are this far in.
     const TOAST_GAP: i32 = 10;
-    const MENU_GAP: i32 = 6;
     const SCRIM_GAP: i32 = 32;
+    let line = SEPARATOR_HEIGHT / 2;
     format!(
-        ".nk-card, .nk-stage, .nk-notice, .nk-window, .nk-dialog {{ border-radius: {WINDOW}px; }}
+        ".nk-card, .nk-stage, .nk-window, .nk-dialog {{ border-radius: {WINDOW}px; }}
 .nk-swatch, .nk-menu-item {{ border-radius: {INNER}px; }}
 .nk-design button.nk-large, .nk-tip {{ border-radius: {CONTROL}px; }}
 .nk-toast {{ padding: {TOAST_GAP}px {TOAST_GAP}px {TOAST_GAP}px 16px; border-radius: {toast}px; }}
 .nk-bar {{ border-radius: {WINDOW}px {WINDOW}px 0 0; }}
-.nk-menu {{ padding: {MENU_GAP}px; border-radius: {menu}px; }}
+.nk-menu {{ padding: {MENU_GAP}px; border-radius: {MENU}px; font-size: {POINTS}pt; font-weight: 500; }}
+.nk-menu-item {{ min-height: {ROW_HEIGHT}px; padding: 0 10px 0 0; }}
+.nk-menu-line {{ min-height: 1px; margin: {line}px 4px {below}px; }}
+.nk-notice {{ padding: {NOTICE_GAP}px; border-radius: {NOTICE}px; }}
 .nk-window-body {{ border-radius: 0 0 {WINDOW}px {WINDOW}px; }}
 .nk-scrim {{ padding: {SCRIM_GAP}px; border-radius: {scrim}px; }}
 ",
         toast = around(CONTROL, TOAST_GAP),
-        menu = around(INNER, MENU_GAP),
+        below = SEPARATOR_HEIGHT - line - 1,
         scrim = around(WINDOW, SCRIM_GAP),
     )
 }
@@ -122,7 +126,8 @@ pub(crate) const DESIGN_CSS: &str = r#"
 .nk-mono { font-family: "Ubuntu Sans Mono", monospace; }
 /* The cards are laid out in a grid of cells; a cell is not something to point at or choose. */
 .nk-design flowbox.nk-cards > flowboxchild, .nk-design flowbox.nk-cards > flowboxchild:hover, .nk-design flowbox.nk-cards > flowboxchild:active, .nk-design flowbox.nk-cards > flowboxchild:selected { padding: 0; background: none; box-shadow: none; outline: none; }
-.nk-card { padding: 20px; background-color: var(--nekoland-sheet); box-shadow: 0 0 0 1px var(--nekoland-line); }
+/* The line inside the card's edge, so its corner stays the card's. */
+.nk-card { padding: 20px; background-color: var(--nekoland-sheet); box-shadow: inset 0 0 0 1px var(--nekoland-line); }
 .nk-rule { padding: 16px; }
 .nk-rule-body { font-size: 13px; color: var(--nekoland-ink-2); }
 .nk-swatch { min-height: 64px; box-shadow: inset 0 0 0 1px var(--nekoland-line); }
@@ -146,13 +151,13 @@ pub(crate) const DESIGN_CSS: &str = r#"
 .nk-glass { background-color: color-mix(in srgb, var(--nekoland-sheet) 50%, transparent); color: var(--nekoland-ink); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 20%), 0 10px 30px -10px rgb(0 0 0 / 45%); }
 .nk-bar { min-height: 30px; padding: 0 10px; box-shadow: none; font-size: 13px; }
 .nk-bar .title { font-weight: 600; }
-.nk-menu { font-size: 13px; }
-.nk-menu-item { min-height: 24px; padding: 0 10px; }
 .nk-menu-item.lit { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); }
 .nk-menu-item.danger { color: var(--nekoland-danger); }
-.nk-keys { font-family: "Ubuntu Sans Mono", monospace; font-size: 11px; opacity: 0.6; }
-.nk-menu-line { min-height: 1px; margin: 5px 4px; background-color: color-mix(in srgb, var(--nekoland-ink) 12%, transparent); }
-.nk-notice { padding: 12px; }
+.nk-menu-item.dim { color: var(--nekoland-ink-3); }
+/* As GTK's look sets a shortcut and a submenu's arrow: in the ink's third tone. */
+.nk-keys { color: var(--nekoland-ink-3); }
+.nk-menu-item.lit .nk-keys { color: var(--nekoland-on-ink); }
+.nk-menu-line { background-color: color-mix(in srgb, var(--nekoland-ink) 12%, transparent); }
 .nk-notice-title { font-weight: 600; }
 .nk-notice-body { font-size: 13px; color: var(--nekoland-ink-2); }
 .nk-dock { padding: 12px 12px 4px 12px; border-radius: 20px; }
@@ -538,9 +543,9 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             "<span size='15pt' weight='600'>顯示器</span>",
         ),
         ("視窗標題 14 / 600", "<span weight='600'>設定</span>"),
-        ("正文 14 / 400", "拖到螢幕邊緣時，視窗會貼齊到那一半。"),
+        ("正文 14 / 500", "拖到螢幕邊緣時，視窗會貼齊到那一半。"),
         (
-            "說明 12 / 400",
+            "說明 12 / 500",
             "<span size='9pt' alpha='70%'>重新登入後生效</span>",
         ),
         (
@@ -588,14 +593,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         steps.append(&column(6, &[square.upcast_ref(), number.upcast_ref()]));
     }
     let corners = gtk::Box::builder().spacing(12).build();
-    use crate::radius::{CONTROL, INNER, MENU, PANEL, WELL, WINDOW};
+    use crate::radius::{CONTROL, INNER, MENU, MENU_GAP, NOTICE, NOTICE_GAP, PANEL, PANEL_GAP, WELL, WELL_GAP, WINDOW};
     for (radius, used) in [
         (INNER, format!("{INNER} · 列、選取、標籤")),
         (CONTROL, format!("{CONTROL} · 按鈕、輸入框")),
-        (WELL, format!("{WELL} · 一組列")),
-        (MENU, format!("{MENU} · 選單")),
+        (WELL, format!("{WELL} = {INNER} + {WELL_GAP} · 一組列")),
+        (MENU, format!("{MENU} = {INNER} + {MENU_GAP} · 選單")),
         (WINDOW, format!("{WINDOW} · 視窗、卡片、對話框")),
-        (PANEL, format!("{PANEL} · 控制中心")),
+        (NOTICE, format!("{NOTICE} = {INNER} + {NOTICE_GAP} · 通知")),
+        (PANEL, format!("{PANEL} = {WELL} + {PANEL_GAP} · 控制中心")),
         (99, "全圓 · 開關、標籤".to_owned()),
     ] {
         let corner = shape(&["nk-corner"]);
@@ -618,11 +624,44 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
     }
     page.append(&section(
         "間距與圓角",
-        "間距以 4 為單位；裡面的小東西都是同一個圓角，裝著它們的，圓角是裡面的加上間距。",
+        "間距以 4 為單位；裡面的小東西都是同一個圓角，裝著它們的，圓角是裡面的加上間距。邊線畫在形狀裡面，圓角不因邊線變大；線本身的圓角是形狀的減去半條線寬。",
         &[
             cards(240, 4, &[card("間距", &steps).upcast_ref()]).upcast_ref(),
             card("圓角", &corners).upcast_ref(),
         ],
+    ));
+
+    let menu_specs = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    {
+        use crate::menu_size::{CHECK_COLUMN, CHECK_MARK, MIN_WIDTH, POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT, SUBMENU_OVERLAP};
+        use crate::radius::{INNER, MENU, MENU_GAP};
+        for (index, (spec, value)) in [
+            ("四周", format!("{MENU_GAP}，圓角 {MENU} = {INNER} + {MENU_GAP}")),
+            ("列", format!("高 {ROW_HEIGHT}，選取時整列填滿，圓角 {INNER}")),
+            ("文字", format!("{POINTS} 點、粗細 500；快速鍵與子選單箭頭用第三層墨色")),
+            ("勾選欄", format!("每個選單都留左邊 {CHECK_COLUMN}，勾號 {CHECK_MARK}，離列邊 6")),
+            ("分隔線", format!("一列高 {SEPARATOR_HEIGHT}，線 1，左右各縮 4")),
+            ("寬度", format!("至少 {MIN_WIDTH}")),
+            ("子選單", format!("開在旁邊，第一列對齊打開它的那一列，邊緣疊進 {SUBMENU_OVERLAP}")),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let spec = text(spec, &["nk-spec"]);
+            spec.set_size_request(120, -1);
+            let value = text(value, &[]);
+            value.set_wrap(true);
+            let row = line(16, &[spec.upcast_ref(), value.upcast_ref()]);
+            row.set_css_classes(if index == 0 { &["nk-type-row"] } else { &["nk-type-row", "next"] });
+            menu_specs.append(&row);
+        }
+    }
+    page.append(&section(
+        "選單",
+        "選單列、右鍵選單和 GTK 程式的選單都是同一個尺寸，數值與合成器畫選單時用的相同。",
+        &[card("", &menu_specs).upcast_ref()],
     ));
 
     let button = |label: &str, names: &[&str]| {
@@ -1098,25 +1137,45 @@ pub(crate) fn desktop_glass() -> gtk::Box {
     stage.append(&bar);
 
     // Under the bar: a menu where it opens from its title, a notification at the right.
-    let item = |label: &str, keys: &str, names: &[&str]| {
+    // An entry: room for a check mark kept in every menu, its words, then a shortcut or a
+    // submenu's arrow, as the compositor and GTK's look lay one out.
+    let item = |label: &str, checked: bool, keys: &str, names: &[&str]| {
+        use crate::menu_size::{CHECK_COLUMN, CHECK_MARK};
+        let check = gtk::Box::builder().width_request(CHECK_COLUMN).valign(gtk::Align::Center).build();
+        if checked {
+            check.append(
+                &gtk::Image::builder()
+                    .icon_name("nekoland-check-symbolic")
+                    .pixel_size(CHECK_MARK)
+                    .margin_start(6)
+                    .build(),
+            );
+        }
         let name = text(label, &[]);
         name.set_hexpand(true);
-        let row = line(16, &[name.upcast_ref(), text(keys, &["nk-keys"]).upcast_ref()]);
+        let after: gtk::Widget = if keys == ">" {
+            gtk::Image::builder().icon_name("nekoland-submenu-symbolic").css_classes(["nk-keys"]).build().upcast()
+        } else {
+            text(keys, &["nk-keys"]).upcast()
+        };
+        let row = line(0, &[check.upcast_ref(), name.upcast_ref(), &after]);
+        after.set_margin_start(16);
         row.set_css_classes(&[&["nk-menu-item"], names].concat());
         row
     };
     let menu = column(
         0,
         &[
-            item("開新視窗", "Ctrl N", &[]).upcast_ref(),
-            item("釘選到 Dock", "", &["lit"]).upcast_ref(),
-            item("移到桌面 2", "", &[]).upcast_ref(),
+            item("開新視窗", false, "Ctrl+N", &[]).upcast_ref(),
+            item("釘選到 Dock", true, "", &["lit"]).upcast_ref(),
+            item("移到桌面", false, ">", &[]).upcast_ref(),
+            item("全螢幕", false, "Ctrl+Super+F", &["dim"]).upcast_ref(),
             shape(&["nk-menu-line"]).upcast_ref(),
-            item("結束", "Ctrl Q", &["danger"]).upcast_ref(),
+            item("結束", false, "Ctrl+Q", &["danger"]).upcast_ref(),
         ],
     );
     menu.set_css_classes(&["nk-glass", "nk-menu"]);
-    menu.set_size_request(220, -1);
+    menu.set_size_request(crate::menu_size::MIN_WIDTH, -1);
     menu.set_valign(gtk::Align::Start);
     // As wide as it is, though what is in it would spread.
     menu.set_hexpand(false);

@@ -242,12 +242,13 @@ pub fn keep(entry: &Path, doc: &Doc) {
         step_start: doc.step_start,
     };
     let write = || -> std::io::Result<()> {
-        std::fs::write(entry.join("base.png"), doc.base.png_fast())?;
+        use crate::atomic_write::write_atomic;
+        write_atomic(&entry.join("base.png"), doc.base.png_fast())?;
         for (name, picture) in &doc.pictures {
-            std::fs::write(entry.join(format!("picture-{name}.png")), picture.png_fast())?;
+            write_atomic(&entry.join(format!("picture-{name}.png")), picture.png_fast())?;
         }
         let json = serde_json::to_string(&saved).map_err(std::io::Error::other)?;
-        std::fs::write(entry.join("doc.json"), json)
+        write_atomic(&entry.join("doc.json"), json)
     };
     if let Err(err) = write() {
         eprintln!("{}: {err}", entry.display());

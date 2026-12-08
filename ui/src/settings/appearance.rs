@@ -408,14 +408,7 @@ pub(crate) fn gtk_look_on() -> bool {
     })
 }
 
-/// Writes a file whole or not at all, so a crash midway leaves the one there before.
-pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    // A stylesheet linked from a dotfiles folder is written there, the link kept.
-    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let partial = path.with_extension("css.partial");
-    std::fs::write(&partial, text)?;
-    std::fs::rename(&partial, path)
-}
+pub(crate) use crate::atomic_write::write_atomic;
 
 /// Imports Nekoland's look into GTK's user stylesheet, or takes it out again, keeping
 /// whatever else is there; GTK 3's has the look's window buttons, when they are not its own.

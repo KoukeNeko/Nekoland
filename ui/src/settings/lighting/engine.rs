@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 
+// Settings and the compositor both hold this file, so it brings the writer along.
+#[path = "../../atomic_write.rs"]
+mod atomic_write;
+
 /// The profile the server is told to load as it starts, which every change is kept in.
 pub const KEPT: &str = "Nekoland";
 
@@ -386,14 +390,8 @@ impl Lights {
 
     /// Written whole and then moved into place, so the compositor never reads half of it.
     pub fn save(&self) -> io::Result<()> {
-        let path = path();
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         let text = toml::to_string(self).map_err(io::Error::other)?;
-        let fresh = path.with_extension("toml.new");
-        std::fs::write(&fresh, text)?;
-        std::fs::rename(fresh, path)
+        atomic_write::write_atomic(&path(), text)
     }
 
     pub fn follows(&self, controller: &Controller) -> bool {

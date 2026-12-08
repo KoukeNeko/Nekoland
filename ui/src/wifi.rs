@@ -774,7 +774,7 @@ fn show_wifi_page(
 
         // The network joined, as the radio's group has it on the Mac.
         if let Some(active) = kept.iter().find(|kept| kept.device.is_some()) {
-            let row = adw::ActionRow::builder().title(&active.ssid).subtitle("已連線").build();
+            let row = adw::ActionRow::builder().title(&active.ssid).use_markup(false).subtitle("已連線").build();
             row.add_suffix(&details_button(active, done.clone()));
             groups[0].add(&row);
         }
@@ -785,6 +785,7 @@ fn show_wifi_page(
             let in_range = heard.iter().find(|heard| heard.ssid == network.ssid);
             let row = adw::ActionRow::builder()
                 .title(&network.ssid)
+                .use_markup(false)
                 .activatable(in_range.is_some())
                 .build();
             if joining.as_deref() == Some(&network.ssid) {
@@ -832,6 +833,7 @@ fn show_wifi_page(
         {
             let row = adw::ActionRow::builder()
                 .title(&network.ssid)
+                .use_markup(false)
                 .activatable(true)
                 .build();
             if joining.as_deref() == Some(&network.ssid) {

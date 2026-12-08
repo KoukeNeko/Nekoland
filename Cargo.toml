@@ -49,6 +49,20 @@ features = [
 members = ["ui", "menus", "lock", "calendar-data", "shortcuts"]
 exclude = ["third_party"]
 
+# CI fails on any other clippy warning. These go against how the code is written: modules
+# shared by several programs are each included with `mod`, GTK callbacks hold nested Rc types,
+# and a few drawing and FFI functions take many plain values.
+[workspace.lints.clippy]
+duplicate_mod = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+needless_range_loop = "allow"
+nonminimal_bool = "allow"
+
+[lints]
+workspace = true
+
 # Smithay 0.7.0 with its DRM compositor's damage clips turned with the output: upstream
 # reports a rotated output's damage unturned, and displays that update only what is
 # damaged, as virtual machines' and panels with self refresh, then show part of the frame.

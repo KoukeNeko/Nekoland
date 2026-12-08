@@ -207,7 +207,7 @@ fn clock_text(seconds: u64) -> String {
 fn speed_text(mbps: u64) -> String {
     match mbps {
         0..=999 => format!("{mbps} Mbps"),
-        _ if mbps % 1000 == 0 => format!("{} Gbps", mbps / 1000),
+        _ if mbps.is_multiple_of(1000) => format!("{} Gbps", mbps / 1000),
         _ => format!("{:.1} Gbps", mbps as f64 / 1000.0),
     }
 }

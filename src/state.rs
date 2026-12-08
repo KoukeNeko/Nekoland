@@ -213,6 +213,8 @@ pub struct Nekoland {
     pub xwm: Option<X11Wm>,
     /// XWayland's connection, which is given the display's scale.
     pub xwayland_client: Option<smithay::reexports::wayland_server::Client>,
+    /// XWayland's event source, and the display it took, to start it again on if it dies.
+    pub xwayland: Option<(smithay::reexports::calloop::RegistrationToken, u32)>,
     /// The cursor the client under the pointer asked for.
     pub cursor_status: CursorImageStatus,
     /// What a client drags, drawn under the pointer, and where from the pointer it is.
@@ -250,7 +252,10 @@ impl Nekoland {
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
 
-        let config = Config::load();
+        let config = Config::load().unwrap_or_else(|err| {
+            tracing::warn!("configuration not read, the defaults taken: {err}");
+            Config::default()
+        });
         crate::text::set_family(&config.font);
         crate::text::set_icon_theme(&config.icon_theme);
         config.set_glass_look();
@@ -369,6 +374,7 @@ impl Nekoland {
             xwayland_shell_state,
             xwm: None,
             xwayland_client: None,
+            xwayland: None,
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             seat,
@@ -638,11 +644,18 @@ impl Nekoland {
     }
 
     pub fn reload_config(&mut self) {
+        let config = match Config::load() {
+            Ok(config) => config,
+            Err(err) => {
+                tracing::warn!("configuration not read, the one in effect kept: {err}");
+                return;
+            }
+        };
         let old_wallpaper = (self.desktop_wallpaper(self.workspaces.active), self.config.wallpaper_mode);
         let old_keyboard = self.config.keyboard();
         let old_font = std::mem::take(&mut self.config.font);
         let old_icon_theme = std::mem::take(&mut self.config.icon_theme);
-        self.config = Config::load();
+        self.config = config;
         self.shortcut_bindings = shortcuts::bindings(&self.config.shortcuts);
         self.turn_with_orientation();
         // What the bar and the Dock show may have changed with it.
@@ -685,6 +698,9 @@ impl Nekoland {
     /// Draws icons anew from the theme, whose files may have changed, as the next ones shown.
     pub fn forget_icons(&mut self) {
         self.dock.icons.clear();
+        self.dock.badges.clear();
+        self.dock.file_icons.clear();
+        self.menu_bar.icons.clear();
         self.app_stock.clear();
         crate::text::set_icon_theme(&self.config.icon_theme);
     }

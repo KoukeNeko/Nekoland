@@ -5,7 +5,7 @@ use std::{collections::HashMap, process::Command};
 
 use serde_json::Value;
 
-const COLUMNS: &str = "NAME,KNAME,PATH,SIZE,TYPE,FSTYPE,LABEL,UUID,MOUNTPOINTS,MODEL,VENDOR,TRAN,RM,RO,\
+const COLUMNS: &str = "NAME,KNAME,PATH,SIZE,TYPE,FSTYPE,LABEL,UUID,PARTUUID,MOUNTPOINTS,MODEL,VENDOR,TRAN,RM,RO,\
                        HOTPLUG,PTTYPE,PARTN,PARTLABEL,START,FSUSED,LOG-SEC";
 /// Free space smaller than this is not shown: it is what alignment leaves.
 const MIN_FREE: u64 = 8 << 20;
@@ -28,6 +28,9 @@ pub struct Part {
     pub name: String,
     pub fstype: String,
     pub uuid: String,
+    /// The partition table's own name for it, which a blank partition has too; empty for a
+    /// filesystem with no table.
+    pub partuuid: String,
     /// The device, and where it is mounted, of this partition and what is in it.
     pub mounts: Vec<(String, String)>,
     pub size: u64,
@@ -211,6 +214,7 @@ fn part_of(node: &Value) -> Part {
         name,
         fstype,
         uuid: text(node, "uuid"),
+        partuuid: text(node, "partuuid"),
         mounts,
         size: number(node, "size").unwrap_or(0),
         // lsblk counts START in sectors of 512 bytes, whatever the disk's own sectors are.
@@ -289,7 +293,7 @@ fn backing_files() -> HashMap<String, String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|device| Some((text(device, "name"), text(device, "back-file"))))
+        .map(|device| (text(device, "name"), text(device, "back-file")))
         .filter(|(_, file)| !file.is_empty())
         .collect()
 }

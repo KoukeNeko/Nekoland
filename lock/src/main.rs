@@ -1760,59 +1760,6 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, wl_surface::WlSurface
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{next_event, parse_weather, read_count, write_count, Event};
-
-    #[test]
-    fn the_weather_is_the_first_hours_not_the_units() {
-        let answer = r#"{"properties":{"meta":{"units":{"air_temperature":"celsius"}},"timeseries":[{"time":"2026-11-18T09:00:00Z","data":{"instant":{"details":{"air_pressure_at_sea_level":1021.3,"air_temperature":-3.4}},"next_12_hours":{"summary":{"symbol_code":"lightrain"}},"next_1_hours":{"summary":{"symbol_code":"lightsnowshowers_night"}}}}]}}"#;
-        assert_eq!(parse_weather(answer), Some((-3.4, "lightrain".to_string())));
-        assert_eq!(parse_weather(r#"{"error":true}"#), None);
-        assert_eq!(parse_weather(r#"{"timeseries":[{"air_temperature":"x","symbol_code":"rain"}]}"#), None);
-    }
-
-    #[test]
-    fn a_count_kept_is_read_back_and_one_unreadable_counts_as_all() {
-        let file = std::env::temp_dir().join(format!("nekoland-lock-count-{}", std::process::id()));
-        let _ = std::fs::remove_file(&file);
-        assert_eq!(read_count(Some(file.clone()), 5), 0);
-        write_count(Some(file.clone()), 3);
-        assert_eq!(read_count(Some(file.clone()), 5), 3);
-        std::fs::write(&file, "x").unwrap();
-        assert_eq!(read_count(Some(file.clone()), 5), 5);
-        std::fs::remove_file(&file).unwrap();
-    }
-
-    #[test]
-    fn the_next_event_is_todays_soonest_still_to_come_then_one_all_day() {
-        // SAFETY: an all-zero tm is a valid value to fill in.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min) = (126, 10, 18, 12, 0);
-        let events: Vec<Event> = [
-            "2026-11-18\t09:00\t1\t早會\tid=a",
-            "2026-11-18\t-\t0\t生日\tid=b",
-            "2026-11-18\t18:30\t0\t晚餐\tid=c",
-            "2026-11-11\t13:00\t1\t開會\tid=d\trepeat=weekly",
-            "2026-11-18\t12:30\t0\t繳費\tid=e\tkind=reminder",
-            "2026-11-18\t12:40\t0\t已辦\tid=f\tdone=1",
-            "2026-11-17\t12:50\t0\t跳過\tid=g\trepeat=daily\tskip=2026-11-18",
-            "2026-11-18\t12:55\t2\t藏起\tid=h",
-            "2026-11-19\t08:00\t1\t明天\tid=i",
-        ]
-        .into_iter()
-        .filter_map(Event::parse)
-        .collect();
-        let mut shown = calendar_data::calendars::defaults();
-        shown[2].shown = false;
-        assert_eq!(next_event(&events, &shown, tm).as_deref(), Some("13:00 開會"));
-        tm.tm_hour = 20;
-        assert_eq!(next_event(&events, &shown, tm).as_deref(), Some("整天 生日"));
-        tm.tm_mday = 20;
-        assert_eq!(next_event(&events, &shown, tm), None);
-    }
-}
-
 /// How many unknown fingers the lock takes before it wants the password.
 const FINGER_TRIES: u32 = 5;
 
@@ -1895,4 +1842,57 @@ fn verify_finger(user: &str, sender: &channel::Sender<Finger>) -> zbus::Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_event, parse_weather, read_count, write_count, Event};
+
+    #[test]
+    fn the_weather_is_the_first_hours_not_the_units() {
+        let answer = r#"{"properties":{"meta":{"units":{"air_temperature":"celsius"}},"timeseries":[{"time":"2026-11-18T09:00:00Z","data":{"instant":{"details":{"air_pressure_at_sea_level":1021.3,"air_temperature":-3.4}},"next_12_hours":{"summary":{"symbol_code":"lightrain"}},"next_1_hours":{"summary":{"symbol_code":"lightsnowshowers_night"}}}}]}}"#;
+        assert_eq!(parse_weather(answer), Some((-3.4, "lightrain".to_string())));
+        assert_eq!(parse_weather(r#"{"error":true}"#), None);
+        assert_eq!(parse_weather(r#"{"timeseries":[{"air_temperature":"x","symbol_code":"rain"}]}"#), None);
+    }
+
+    #[test]
+    fn a_count_kept_is_read_back_and_one_unreadable_counts_as_all() {
+        let file = std::env::temp_dir().join(format!("nekoland-lock-count-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(read_count(Some(file.clone()), 5), 0);
+        write_count(Some(file.clone()), 3);
+        assert_eq!(read_count(Some(file.clone()), 5), 3);
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(read_count(Some(file.clone()), 5), 5);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_next_event_is_todays_soonest_still_to_come_then_one_all_day() {
+        // SAFETY: an all-zero tm is a valid value to fill in.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min) = (126, 10, 18, 12, 0);
+        let events: Vec<Event> = [
+            "2026-11-18\t09:00\t1\t早會\tid=a",
+            "2026-11-18\t-\t0\t生日\tid=b",
+            "2026-11-18\t18:30\t0\t晚餐\tid=c",
+            "2026-11-11\t13:00\t1\t開會\tid=d\trepeat=weekly",
+            "2026-11-18\t12:30\t0\t繳費\tid=e\tkind=reminder",
+            "2026-11-18\t12:40\t0\t已辦\tid=f\tdone=1",
+            "2026-11-17\t12:50\t0\t跳過\tid=g\trepeat=daily\tskip=2026-11-18",
+            "2026-11-18\t12:55\t2\t藏起\tid=h",
+            "2026-11-19\t08:00\t1\t明天\tid=i",
+        ]
+        .into_iter()
+        .filter_map(Event::parse)
+        .collect();
+        let mut shown = calendar_data::calendars::defaults();
+        shown[2].shown = false;
+        assert_eq!(next_event(&events, &shown, tm).as_deref(), Some("13:00 開會"));
+        tm.tm_hour = 20;
+        assert_eq!(next_event(&events, &shown, tm).as_deref(), Some("整天 生日"));
+        tm.tm_mday = 20;
+        assert_eq!(next_event(&events, &shown, tm), None);
+    }
 }

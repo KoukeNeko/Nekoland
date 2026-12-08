@@ -178,7 +178,7 @@ impl Month {
 /// Seconds since the epoch.
 pub fn now() -> i64 {
     // SAFETY: time writes nowhere when it is given a null pointer.
-    i64::from(unsafe { libc::time(std::ptr::null_mut()) })
+    unsafe { libc::time(std::ptr::null_mut()) }
 }
 
 /// The local time of `seconds` since the epoch, as the day (in days since the epoch) and the
@@ -206,7 +206,7 @@ pub fn local_seconds(date: Date, hour: u32, minute: u32) -> i64 {
         tm.tm_hour = hour as i32;
         tm.tm_min = minute as i32;
         tm.tm_isdst = -1;
-        i64::from(libc::mktime(&mut tm))
+        libc::mktime(&mut tm)
     }
 }
 

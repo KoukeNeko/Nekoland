@@ -267,7 +267,7 @@ fn open_files(store: &Rc<Store>, files: &[gio::File]) {
             Some(path) => store.nav.push(&deb_page(store, path)),
             None => store
                 .toasts
-                .add_toast(adw::Toast::new(&format!("無法讀取 {}", file.uri()))),
+                .add_toast(adw::Toast::builder().title(format!("無法讀取 {}", file.uri())).use_markup(false).build()),
         }
     }
 }
@@ -1731,6 +1731,7 @@ fn show_hero(detail: &Rc<ThemeDetail>) {
 fn say_failed(store: &Rc<Store>, err: &str, retry: impl Fn() + 'static) {
     let toast = adw::Toast::builder()
         .title(err)
+        .use_markup(false)
         .button_label("重試")
         .timeout(0)
         .build();
@@ -2120,7 +2121,7 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
                                         store.sidebar.select_row(store.sidebar.row_at_index(0).as_ref());
                                     }
                                     Err(err) if err.is_empty() => {}
-                                    Err(err) => store.toasts.add_toast(adw::Toast::new(&err)),
+                                    Err(err) => store.toasts.add_toast(adw::Toast::builder().title(err).use_markup(false).build()),
                                 }
                             ),
                         );
@@ -2321,7 +2322,7 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                                 move |result: Result<(), String>| {
                                     match &result {
                                         Err(err) if !err.is_empty() => {
-                                            store.toasts.add_toast(adw::Toast::new(err))
+                                            store.toasts.add_toast(adw::Toast::builder().title(err.as_str()).use_markup(false).build())
                                         }
                                         _ => {}
                                     }
@@ -2346,7 +2347,7 @@ fn package_list(items: &[(String, String, String)]) -> gtk::ListBox {
     for (name, from, versions) in items {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(name))
-            .subtitle(from.as_str())
+            .subtitle(glib::markup_escape_text(from))
             .build();
         if !versions.is_empty() {
             row.add_suffix(

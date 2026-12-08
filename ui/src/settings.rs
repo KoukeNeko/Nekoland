@@ -5,6 +5,7 @@
 
 mod alert;
 mod apt;
+mod atomic_write;
 mod program;
 mod rest;
 mod backup;
@@ -59,6 +60,9 @@ mod lighting;
 #[allow(dead_code)]
 #[path = "../../src/radius.rs"]
 mod radius;
+#[allow(dead_code)]
+#[path = "../../src/menu_size.rs"]
+mod menu_size;
 // Market's: what is installed and how it is removed.
 #[allow(dead_code)]
 #[path = "store/sources.rs"]
@@ -2714,15 +2718,20 @@ fn gb(bytes: u64) -> String {
 /// Runs `args` as root through `sudo -A`, whose password Nekoland's askpass asks for,
 /// saying `reason`; `flags` as STDERR_PIPE keep what sudo and `args` say to show it.
 fn sudo(reason: &str, args: &[&str], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, glib::Error> {
-    let askpass = program::path("nekoland-askpass");
+    let mut command = program::sudo(reason);
+    command.args(args);
     let launcher = gio::SubprocessLauncher::new(flags);
+    // The scripts run here keep the person's locale: only the messages are C's, and only
+    // when what is said is read.
     if flags.contains(gio::SubprocessFlags::STDERR_PIPE) {
-        // What is said is read for why it failed, so it is said in the words looked for.
         launcher.setenv("LC_MESSAGES", "C", true);
     }
-    launcher.setenv("SUDO_ASKPASS", askpass, true);
-    launcher.setenv("NEKOLAND_ASKPASS_REASON", reason, true);
-    let argv: Vec<&std::ffi::OsStr> = ["sudo", "-A", "--"].iter().chain(args).map(std::ffi::OsStr::new).collect();
+    for (name, value) in command.get_envs().filter(|(name, _)| *name != "LC_ALL") {
+        if let Some(value) = value {
+            launcher.setenv(name, value, true);
+        }
+    }
+    let argv: Vec<&std::ffi::OsStr> = std::iter::once(command.get_program()).chain(command.get_args()).collect();
     launcher.spawn(&argv)
 }
 
@@ -3113,7 +3122,7 @@ fn set_xsession(nekoland: bool) -> std::io::Result<()> {
         std::fs::rename(&path, &saved)?;
     }
     let program = nekoland_program().to_string_lossy().replace('\'', "'\\''");
-    write_atomic(&path, &format!("{XSESSION_HEAD}exec '{program}'\n"))
+    write_atomic(&path, format!("{XSESSION_HEAD}exec '{program}'\n"))
 }
 
 /// The compositor's program: the one that started Settings put itself first on the PATH.

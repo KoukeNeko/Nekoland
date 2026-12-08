@@ -305,7 +305,7 @@ mod tests {
         std::fs::write(home.join("kept.txt"), "kept").unwrap();
         // Unreadable to anyone but root, it makes rsync end with 23.
         std::fs::write(home.join("secret"), "secret").unwrap();
-        std::fs::set_permissions(home.join("secret"), std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(home.join("secret"), std::fs::Permissions::from_mode(0o0)).unwrap();
         back_up(&home, &to).unwrap();
         let latest = to.join(LATEST);
         assert!(latest.join("kept.txt").exists());

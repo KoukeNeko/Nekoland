@@ -43,11 +43,15 @@ const CHANGED: &str = "磁碟已拔除或已變更";
 /// The drive as it is now, if it is still the one asked about: one plugged in meanwhile can
 /// take an unplugged one's device name. What is mounted is as it is now.
 fn disk_now(disk: &Disk) -> Option<Disk> {
-    let layout = |disk: &Disk| -> Vec<(String, String, u64)> {
-        disk.parts.iter().map(|part| (part.kname.clone(), part.uuid.clone(), part.size)).collect()
-    };
-    let now = model::read().ok()?.into_iter().find(|now| now.kname == disk.kname)?;
-    (now.size == disk.size && now.name == disk.name && layout(&now) == layout(disk)).then_some(now)
+    model::read().ok()?.into_iter().find(|now| same_disk(disk, now))
+}
+
+fn same_disk(was: &Disk, now: &Disk) -> bool {
+    now.kname == was.kname
+        && now.size == was.size
+        && now.name == was.name
+        && now.parts.len() == was.parts.len()
+        && was.parts.iter().zip(&now.parts).all(|(was, now)| same_part(was, now))
 }
 
 /// The partition as it is now, if it is still the one asked about.
@@ -56,7 +60,13 @@ fn part_now(part: &Part) -> Option<Part> {
         .ok()?
         .into_iter()
         .flat_map(|disk| disk.parts)
-        .find(|now| now.kname == part.kname && now.uuid == part.uuid && now.size == part.size)
+        .find(|now| same_part(part, now))
+}
+
+/// A blank partition has no UUID, and another drive's of the same size may take its name: the
+/// table's PARTUUID tells them apart.
+fn same_part(was: &Part, now: &Part) -> bool {
+    now.kname == was.kname && now.uuid == was.uuid && now.partuuid == was.partuuid && now.size == was.size
 }
 /// How wide the columns of amounts are.
 const COLUMN_WIDTHS: [i32; 4] = [110, 170, 90, 100];
@@ -1272,4 +1282,26 @@ fn main() -> glib::ExitCode {
         }
     });
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stick of one blank partition, its table's id `id`.
+    fn stick(id: &str) -> Disk {
+        let listing = format!(
+            r#"{{"blockdevices":[{{"kname":"sdb","path":"/dev/sdb","size":16000000000,"type":"disk","model":"Flash","vendor":"Acme","rm":true,"pttype":"gpt","children":[
+                {{"kname":"sdb1","path":"/dev/sdb1","size":15000000000,"type":"part","uuid":null,"partuuid":"{id}","partn":1,"start":2048}}]}}]}}"#
+        );
+        model::parse(&listing, &HashMap::new()).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_drive_swapped_under_the_same_name_is_not_changed() {
+        let (was, again, other) = (stick("1111"), stick("1111"), stick("2222"));
+        assert!(same_disk(&was, &again) && same_part(&was.parts[0], &again.parts[0]));
+        assert!(!same_disk(&was, &other));
+        assert!(!same_part(&was.parts[0], &other.parts[0]));
+    }
 }

@@ -885,7 +885,7 @@ impl Sidebar {
 /// Opens a file kept in the sidebar, or starts the application it is.
 fn open_item(win: &Rc<Window>, file: &gio::File) {
     let context = gtk::prelude::WidgetExt::display(&win.window).app_launch_context();
-    let app = file.path().and_then(gio::DesktopAppInfo::from_filename);
+    let app = file.path().as_deref().and_then(crate::browse::kept_app);
     let opened = match &app {
         Some(app) => app.launch(&[], Some(&context)),
         None => {

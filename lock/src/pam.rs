@@ -135,23 +135,65 @@ fn run(user: &str, password: &CString, authenticate: bool) -> Result<(), Failure
             })
         };
         let mut status = if authenticate { pam_authenticate(handle, 0) } else { PAM_SUCCESS };
-        let result = match status {
-            PAM_SUCCESS => {
-                // The right password of an account that has expired or been locked does not
-                // unlock, as it would not log in; one only due to be changed does.
-                status = pam_acct_mgmt(handle, 0);
-                if matches!(status, PAM_SUCCESS | PAM_NEW_AUTHTOK_REQD) {
-                    // Renews Kerberos tickets and the like; failing to is no reason to stay locked.
-                    pam_setcred(handle, PAM_REFRESH_CRED);
-                    Ok(())
-                } else {
-                    Err(said(status))
-                }
+        let mut passed = verdict(status, false);
+        if passed == Verdict::Pass {
+            status = pam_acct_mgmt(handle, 0);
+            passed = verdict(status, true);
+            if passed == Verdict::Pass {
+                // Renews Kerberos tickets and the like; failing to is no reason to stay locked.
+                pam_setcred(handle, PAM_REFRESH_CRED);
             }
-            PAM_AUTH_ERR => Err(Failure::Wrong),
-            _ => Err(said(status)),
+        }
+        let result = match passed {
+            Verdict::Pass => Ok(()),
+            Verdict::Wrong => Err(Failure::Wrong),
+            Verdict::Unable => Err(said(status)),
         };
         pam_end(handle, status);
         result
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Pass,
+    Wrong,
+    Unable,
+}
+
+/// What a status from pam_authenticate, or from pam_acct_mgmt when `account`, comes to.
+fn verdict(status: c_int, account: bool) -> Verdict {
+    match status {
+        PAM_SUCCESS => Verdict::Pass,
+        // The right password of an account that has expired or been locked does not unlock, as
+        // it would not log in; one only due to be changed does.
+        PAM_NEW_AUTHTOK_REQD if account => Verdict::Pass,
+        PAM_AUTH_ERR if !account => Verdict::Wrong,
+        _ => Verdict::Unable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_right_password_of_an_account_that_may_log_in_unlocks() {
+        const PAM_ACCT_EXPIRED: c_int = 13;
+        const PAM_PERM_DENIED: c_int = 6;
+        const PAM_USER_UNKNOWN: c_int = 10;
+        for (status, account, expected) in [
+            (PAM_SUCCESS, false, Verdict::Pass),
+            (PAM_AUTH_ERR, false, Verdict::Wrong),
+            (PAM_NEW_AUTHTOK_REQD, false, Verdict::Unable),
+            (PAM_USER_UNKNOWN, false, Verdict::Unable),
+            (PAM_SUCCESS, true, Verdict::Pass),
+            (PAM_NEW_AUTHTOK_REQD, true, Verdict::Pass),
+            (PAM_ACCT_EXPIRED, true, Verdict::Unable),
+            (PAM_PERM_DENIED, true, Verdict::Unable),
+            (PAM_AUTH_ERR, true, Verdict::Unable),
+        ] {
+            assert_eq!(verdict(status, account), expected, "status {status}, account {account}");
+        }
     }
 }

@@ -259,7 +259,7 @@ impl Lighting {
         self.paused = rules.games_own && now.app_id.is_some_and(engine::is_game);
         if !power.night {
             self.night = Some(false);
-        } else if self.night.is_none() || now.minute % 5 == 0 {
+        } else if self.night.is_none() || now.minute.is_multiple_of(5) {
             self.night = Some(crate::night::is_dark_now());
         }
         self.send_over();

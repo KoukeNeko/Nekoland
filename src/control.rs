@@ -217,6 +217,15 @@ pub(crate) fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+/// How far along a slider's `track` the pointer at `x` is, from 0 to 1; 0 on one with no
+/// width.
+pub(crate) fn slider_level(x: i32, track: Rectangle<i32, Logical>) -> f64 {
+    if track.size.w <= 0 {
+        return 0.0;
+    }
+    (f64::from(x - track.loc.x) / f64::from(track.size.w)).clamp(0.0, 1.0)
+}
+
 pub(crate) fn ease_out(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -1263,7 +1272,7 @@ impl Nekoland {
         let Some(track) = control.layout().find(slider) else {
             return;
         };
-        let level = (f64::from(at.x - track.loc.x) / f64::from(track.size.w)).clamp(0.0, 1.0);
+        let level = slider_level(at.x, track);
         let percent = (level * 100.0).round() as u32;
         let tell = last || told.elapsed() >= SET_EVERY;
         if tell {

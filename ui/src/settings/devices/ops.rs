@@ -2,22 +2,16 @@
 //! the password, as 磁碟 does: what is written to sysfs, and the rules that keep a device
 //! disabled.
 
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{path::Path, process::Stdio};
 
 use super::model::{self, Device};
 
 /// Runs `script` as root, with `args` as its `$1`, `$2`…, so that nothing in them is read as
 /// the shell's.
 fn root(script: &str, args: &[&str], reason: &str) -> Result<(), String> {
-    let out = Command::new("sudo")
-        .args(["-A", "--", "sh", "-c", script, "sh"])
+    let out = crate::program::sudo(reason)
+        .args(["sh", "-c", script, "sh"])
         .args(args)
-        .env("SUDO_ASKPASS", crate::program::path("nekoland-askpass"))
-        .env("NEKOLAND_ASKPASS_REASON", reason)
-        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
         .map_err(|err| format!("sudo: {err}"))?;
@@ -141,7 +135,7 @@ mod tests {
     use super::*;
 
     fn sh(script: &str, args: &[&str]) {
-        let status = Command::new("sh")
+        let status = std::process::Command::new("sh")
             .args(["-c", script, "sh"])
             .args(args)
             .status()

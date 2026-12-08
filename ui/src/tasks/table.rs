@@ -256,7 +256,7 @@ impl<T: Clone + 'static, K: PartialEq + 'static> Table<T, K> {
             if sorter.is_some_and(|sorter| sorter.primary_sort_order() == gtk::SortType::Descending) {
                 rows.sort_by(|a, b| order(b, a));
             } else {
-                rows.sort_by(|a, b| order(a, b));
+                rows.sort_by(order);
             }
         }
         let place = selected.and_then(|selected| rows.iter().position(|row| (self.key)(row) == selected));

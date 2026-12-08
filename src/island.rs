@@ -517,7 +517,7 @@ impl Nekoland {
             Part::Button(_) => self.run_menu_command(MenuCommand::SettingsPage("隱私")),
             Part::Row(_) => {
                 let window = self.all_windows().find(|window| user.pid.is_some() && self.window_pid(window) == user.pid);
-                if let Some(window) = window.map(|window| window.clone()) {
+                if let Some(window) = window.cloned() {
                     self.focus_window(&window);
                 }
             }

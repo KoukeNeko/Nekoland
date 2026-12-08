@@ -278,7 +278,7 @@ pub fn show(window: &gtk::Window, source: Source) {
     let marks: Vec<gtk::Image> = printers
         .iter()
         .map(|printer| {
-            let row = adw::ActionRow::builder().title(&printer.title).subtitle(&printer.detail).activatable(true).build();
+            let row = adw::ActionRow::builder().title(&printer.title).subtitle(&printer.detail).use_markup(false).activatable(true).build();
             row.add_prefix(&gtk::Image::from_icon_name(if printer.to_file { "document-save-symbolic" } else { "printer-symbolic" }));
             let mark = gtk::Image::from_icon_name("object-select-symbolic");
             row.add_suffix(&mark);

@@ -2123,7 +2123,8 @@ fn value_of<'a>(attributes: &'a [(String, String)], name: &str) -> Option<&'a st
 }
 
 fn html_block(text: &str, _encoding: &str) -> Option<Block> {
-    let lower = text.to_lowercase();
+    // ASCII alone, so that its offsets are the text's: `İ` lowercases to three bytes.
+    let lower = text.to_ascii_lowercase();
     let title = lower.find("<title").and_then(|open| {
         let start = open + lower[open..].find('>')? + 1;
         let end = start + lower[start..].find("</title")?;
@@ -2646,6 +2647,15 @@ mod tests {
         let found = attributes(r#" name="description" content='a "b"' data=x>"#);
         assert_eq!(value_of(&found, "content"), Some("a \"b\""));
         assert_eq!(value_of(&found, "data"), Some("x"));
+    }
+
+    #[test]
+    fn html_whose_lowercase_is_longer_keeps_its_title() {
+        let block = html_block("<p>İ</p><TITLE>中</TITLE>", "UTF-8").unwrap();
+        let Part::Fields(fields, _) = &block.parts[0] else {
+            panic!("fields");
+        };
+        assert!(fields.iter().any(|field| field.value == "中"));
     }
 
     #[test]

@@ -161,7 +161,7 @@ pub fn merge(apps: impl IntoIterator<Item = App>) -> Vec<App> {
         .into_iter()
         .filter_map(|key| merged.remove(&key))
         .map(|mut app| {
-            app.offers.sort_by_key(|offer| rank(offer));
+            app.offers.sort_by_key(rank);
             app
         })
         .collect()
@@ -1596,11 +1596,8 @@ fn run_admin(admin: &[Vec<String>], reason: &str, watch: &Watch) -> Result<(), S
         })
         .collect::<Vec<_>>()
         .join(" && ");
-    let askpass = crate::program::path("nekoland-askpass");
-    let mut sudo = Command::new("sudo");
-    sudo.env("SUDO_ASKPASS", askpass)
-        .env("NEKOLAND_ASKPASS_REASON", reason)
-        .args(["-A", "--", "sh", "-c", &script]);
+    let mut sudo = crate::program::sudo(reason);
+    sudo.args(["sh", "-c", &script]);
     let shown = words(&["sudo", "sh", "-c", &script]);
     let installs_snap = admin.iter().any(|command| command.starts_with(&words(&["snap", "install"])));
     if !installs_snap {
@@ -1735,11 +1732,34 @@ pub fn commands(offer: &Offer) -> Vec<String> {
 
 /// A screenshot's bytes, fetched by curl, which also follows the site's redirects.
 pub fn fetch(url: &str) -> Option<Vec<u8>> {
-    let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "20", "--max-filesize", "20000000", url])
-        .output()
-        .ok()?;
-    out.status.success().then_some(out.stdout)
+    download(url, 20, 20_000_000).ok()
+}
+
+/// What `url` holds, or what curl said when it could not get it; given up on after `secs`
+/// seconds or past `bytes` bytes, 0 for no limit.
+pub fn download(url: &str, secs: u32, bytes: u64) -> Result<Vec<u8>, String> {
+    curl(url, None, secs, bytes)
+}
+
+/// `url` saved at `file`, as `download` gets it.
+pub fn download_to(url: &str, file: &Path, secs: u32, bytes: u64) -> Result<(), String> {
+    curl(url, Some(file), secs, bytes).map(drop)
+}
+
+/// Every download, over https alone, redirects too; `--url`, as a URL from elsewhere could
+/// start as an option does.
+fn curl(url: &str, file: Option<&Path>, secs: u32, bytes: u64) -> Result<Vec<u8>, String> {
+    let mut curl = Command::new("curl");
+    curl.args(["-fsSL", "--proto", "=https", "--max-time", &secs.to_string(), "--max-filesize", &bytes.to_string()]);
+    if let Some(file) = file {
+        curl.arg("--output").arg(file);
+    }
+    let out = curl.arg("--url").arg(url).output().map_err(|err| format!("curl: {err}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
 }
 
 /// Every source's search at once, put together.

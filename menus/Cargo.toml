@@ -7,3 +7,6 @@ description = "Loaded into the programs Nekoland starts, so GTK 4's submenus ope
 [lib]
 name = "nekoland_menus"
 crate-type = ["cdylib"]
+
+[lints]
+workspace = true

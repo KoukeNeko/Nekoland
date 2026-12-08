@@ -135,10 +135,8 @@ fn acting(user: bool, verb: &str, unit: &str, reason: &str) -> Command {
         command.args(["--user", verb, unit]);
         return command;
     }
-    let mut command = Command::new("sudo");
-    command.args(["-A", "--", "systemctl", verb, unit]);
-    command.env("SUDO_ASKPASS", crate::program::path("nekoland-askpass"));
-    command.env("NEKOLAND_ASKPASS_REASON", reason);
+    let mut command = crate::program::sudo(reason);
+    command.args(["systemctl", verb, unit]);
     command
 }
 

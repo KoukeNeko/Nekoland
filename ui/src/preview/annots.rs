@@ -61,6 +61,8 @@ fn ink_functions() -> Option<&'static InkFunctions> {
     FUNCTIONS.get_or_init(load_ink_functions).as_ref()
 }
 
+// The types are InkFunctions' fields.
+#[allow(clippy::missing_transmute_annotations)]
 fn load_ink_functions() -> Option<InkFunctions> {
     // Safety: each name is looked up in the poppler-glib this program links to, and has there
     // the signature given for it in poppler-annot.h.

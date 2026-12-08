@@ -7,7 +7,8 @@ use std::ffi::{CStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gtk::glib;
+use gtk::gio::prelude::FileExt;
+use gtk::{gio, glib};
 use gtk::glib::translate::{from_glib_none, ToGlibPtr};
 use poppler::ffi;
 
@@ -238,11 +239,22 @@ pub fn real_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// Puts `new`, written beside `path`, in its place with the permissions the file had: only
-/// those who could read it can read it written again.
+/// Puts `new`, written beside `path`, in its place with the permissions the file had, so only
+/// those who could read it can read it written again, and its extended attributes, its tags
+/// among them.
 pub fn put_in_place(new: &Path, path: &Path) -> Result<(), String> {
     let failed = |err: std::io::Error| format!("{}: {err}", path.display());
     if let Ok(meta) = std::fs::metadata(path) {
+        // The attributes before the permissions, which may take away the right to set them.
+        let kept = gio::File::for_path(path).copy_attributes(
+            &gio::File::for_path(new),
+            gio::FileCopyFlags::TARGET_DEFAULT_PERMS,
+            gio::Cancellable::NONE,
+        );
+        if let Err(err) = kept {
+            // As GIO's own copy does, a file is not refused for what of them could not be kept.
+            eprintln!("{}: {err}", path.display());
+        }
         std::fs::set_permissions(new, meta.permissions()).map_err(failed)?;
     }
     std::fs::rename(new, path).map_err(failed)

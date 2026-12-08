@@ -17,6 +17,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 mod alert;
+mod atomic_write;
 // For the glass's look; the rest is the launcher's.
 #[allow(dead_code)]
 #[path = "launcher/apps.rs"]
@@ -128,7 +129,7 @@ fn add_app_actions(app: &adw::Application) {
         a.connect_activate(move |_, _| f(&app2));
         app.add_action(&a);
     };
-    action("history", |app| history_window(app));
+    action("history", history_window);
     action("prefs", |app| {
         prefs_dialog(app.active_window().as_ref().map(|w| w.upcast_ref()), None);
     });

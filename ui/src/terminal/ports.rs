@@ -39,7 +39,7 @@ fn parents() -> Vec<(i32, i32)> {
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
         .filter_map(|pid: i32| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let stat = proc::read_lossy(format!("/proc/{pid}/stat"))?;
             Some((pid, proc::parse_stat(&stat)?.1.get(1)?.parse().ok()?))
         })
         .collect()

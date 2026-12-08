@@ -94,16 +94,17 @@ fn package_url(release: &str, os_release: &str, arch: &str) -> Option<(String, S
 /// it. Returns where it is.
 fn download_package() -> Result<PathBuf, String> {
     // GitHub answers an address that asked too often this hour with 403 or 429.
-    let release = said(Command::new("curl").args(["-fsSL", RELEASES])).map_err(|err| {
+    let release = sources::download(RELEASES, 0, 20_000_000).map_err(|err| {
         if err.ends_with("error: 403") || err.ends_with("error: 429") { "GitHub 暫時拒絕查詢版本，請稍後再試。".to_string() } else { err }
     })?;
+    let release = String::from_utf8_lossy(&release);
     let os_release = std::fs::read_to_string("/etc/os-release").map_err(|err| err.to_string())?;
     let arch = said(Command::new("dpkg").arg("--print-architecture"))?;
     let (url, sum) = package_url(&release, &os_release, arch.trim()).ok_or("Sunshine 沒有這個系統版本的套件")?;
     let dir = glib::user_cache_dir().join("nekoland");
     std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let file = dir.join("sunshine.deb");
-    said(Command::new("curl").args(["-fsSL", "--output"]).arg(&file).arg(&url))?;
+    sources::download_to(&url, &file, 0, 2_000_000_000)?;
     let got = said(Command::new("sha256sum").arg(&file))?;
     if got.split_whitespace().next() != Some(sum.as_str()) {
         let _ = std::fs::remove_file(&file);
@@ -146,15 +147,16 @@ udevadm trigger --property-match=DEVNAME=/dev/uinput --property-match=DEVNAME=/d
     )
 }
 
-/// The ports Sunshine listens on, as its documentation has them: offsets from its `port`
-/// setting, 47989 unless set.
+/// The ports Moonlight streams through, as Sunshine's documentation has them: offsets from
+/// its `port` setting, 47989 unless set. Not its web interface's, `port` + 1, which only
+/// Settings, on this computer, asks.
 pub(crate) fn firewall_ports(conf: &str) -> Vec<String> {
     let base = conf_entries(conf)
         .into_iter()
         .find_map(|(key, value)| (key == "port").then(|| value.parse::<u32>().ok()).flatten())
         .unwrap_or(DEFAULT_PORT);
     vec![
-        format!("{},{},{},{}/tcp", base - 5, base, base + 1, base + 21),
+        format!("{},{},{}/tcp", base - 5, base, base + 21),
         format!("{}:{},{},{}/udp", base + 9, base + 11, base + 13, base + 21),
     ]
 }
@@ -205,10 +207,10 @@ fn write_units() -> std::io::Result<()> {
     };
     // Started with the user's services, before the desktop; the compositor restarts it once
     // it has told them where its display is.
-    write_atomic(&dir.join(DESKTOP_UNIT), &unit("Sunshine, streaming the desktop at the computer", PROGRAM))?;
+    write_atomic(&dir.join(DESKTOP_UNIT), unit("Sunshine, streaming the desktop at the computer", PROGRAM))?;
     let nekoland = nekoland_program();
     let session = format!("\"{}\" --headless -c {PROGRAM}", nekoland.display());
-    write_atomic(&dir.join(SESSION_UNIT), &unit("Sunshine, streaming a Nekoland session of its own", &session))
+    write_atomic(&dir.join(SESSION_UNIT), unit("Sunshine, streaming a Nekoland session of its own", &session))
 }
 
 /// Turns Sunshine to stream `mode`, or off.
@@ -296,7 +298,7 @@ fn set_conf_value(key: &str, value: Option<&str>) -> std::io::Result<()> {
     let path = conf_path();
     let conf = std::fs::read_to_string(&path).unwrap_or_default();
     std::fs::create_dir_all(sunshine_dir())?;
-    write_atomic(&path, &with_conf_value(&conf, key, value))?;
+    write_atomic(&path, with_conf_value(&conf, key, value))?;
     restart();
     Ok(())
 }
@@ -337,16 +339,67 @@ fn api(path: &str, body: Option<&str>, login: &Login) -> Result<serde_json::Valu
 
 const NOT_RUNNING: &str = "Sunshine 未執行";
 
+/// Sunshine's certificate: `cert` of sunshine.conf, from its folder, else where it makes it.
+fn cert_path() -> PathBuf {
+    let conf = std::fs::read_to_string(conf_path()).unwrap_or_default();
+    let cert = conf_entries(&conf).into_iter().find_map(|(key, value)| (key == "cert" && !value.is_empty()).then_some(value));
+    sunshine_dir().join(cert.as_deref().unwrap_or("credentials/cacert.pem"))
+}
+
+/// One DER element at the start of `data`: all of it, what it holds, and what follows it.
+fn der(data: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
+    let first = *data.get(1)? as usize;
+    let (len, start) = match first {
+        0..=0x7f => (first, 2),
+        0x81..=0x84 => {
+            let size = first & 0x7f;
+            (data.get(2..2 + size)?.iter().fold(0, |len, byte| len << 8 | *byte as usize), 2 + size)
+        }
+        _ => return None,
+    };
+    let end = start.checked_add(len)?;
+    Some((data.get(..end)?, data.get(start..end)?, data.get(end..)?))
+}
+
+/// The pin curl takes for the key of the PEM certificate `pem`: the sha256 of its
+/// SubjectPublicKeyInfo.
+fn key_pin(pem: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::Digest;
+    let body: String = pem.lines().skip_while(|line| !line.starts_with("-----BEGIN CERTIFICATE")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
+    let cert = STANDARD.decode(body.trim()).ok()?;
+    let (_, mut tbs, _) = der(der(&cert)?.1)?;
+    // The version, when given, then the serial, signature, issuer, validity and subject.
+    if tbs.first() == Some(&0xa0) {
+        tbs = der(tbs)?.2;
+    }
+    for _ in 0..5 {
+        tbs = der(tbs)?.2;
+    }
+    let key = der(tbs)?.0;
+    Some(format!("sha256//{}", STANDARD.encode(sha2::Sha256::digest(key))))
+}
+
 fn api_once(path: &str, body: Option<&str>, (user, password): &Login) -> Result<serde_json::Value, ApiError> {
+    // Only Sunshine's own key is trusted with the login; until it has run there is none, nor
+    // a Sunshine to answer.
+    let Some(pin) = std::fs::read_to_string(cert_path()).ok().and_then(|pem| key_pin(&pem)) else {
+        return Err(ApiError::Failed(NOT_RUNNING.into()));
+    };
     let mut command = Command::new("curl");
-    // The login goes in on stdin, where other programs cannot read it as they can arguments.
-    command.args(["-sk", "--config", "-", "-w", "\n%{http_code}"]);
-    if let Some(body) = body {
-        command.args(["-H", "Content-Type: application/json", "--data-binary", body]);
+    // -k, as its certificate is signed by itself, for no name: its key is what is checked.
+    command.args(["-sk", "--pinnedpubkey", &pin, "--config", "-", "-w", "\n%{http_code}"]);
+    if body.is_some() {
+        command.args(["-H", "Content-Type: application/json"]);
     }
     command.arg(format!("{WEB_UI}{path}"));
+    // The login and what is posted, a PIN or a password, go in on stdin, where other programs
+    // cannot read them as they can arguments.
     let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
-    let login = format!("user = \"{}:{}\"\n", quoted(user), quoted(password));
+    let mut login = format!("user = \"{}:{}\"\n", quoted(user), quoted(password));
+    if let Some(body) = body {
+        login.push_str(&format!("data-binary = \"{}\"\n", quoted(body)));
+    }
     let child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -359,6 +412,10 @@ fn api_once(path: &str, body: Option<&str>, (user, password): &Login) -> Result<
             child.wait_with_output()
         })
         .map_err(|err| ApiError::Failed(err.to_string()))?;
+    // curl's exit for a key other than the one pinned.
+    if out.status.code() == Some(90) {
+        return Err(ApiError::Failed("回應的不是這部電腦的 Sunshine".into()));
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
     match code.trim() {
@@ -407,15 +464,18 @@ fn with_login(page: &adw::PreferencesPage, then: impl FnOnce(Option<Login>) + 's
                 };
                 glib::spawn_future_local(async move {
                     let login = (user.clone(), password.clone());
-                    let made = gio::spawn_blocking(move || said(Command::new(PROGRAM).args(["--creds", &user, &password]))).await;
+                    // Sunshine with no login yet takes one through its API, posted on stdin as
+                    // the rest, not `sunshine --creds`, whose arguments other users can read.
+                    let body = serde_json::json!({ "newUsername": user, "newPassword": password, "confirmNewPassword": password }).to_string();
+                    let sent = login.clone();
+                    let made = gio::spawn_blocking(move || api("/api/password", Some(&body), &sent)).await;
                     match made {
                         Ok(Ok(_)) => {
                             remember(&login).await;
-                            restart();
                             return then(Some(login));
                         }
-                        Ok(Err(err)) => alert::notice(&page, "無法設定 Sunshine 密碼", Some(&err)),
-                        Err(_) => alert::notice(&page, "無法設定 Sunshine 密碼", None),
+                        Ok(Err(ApiError::Failed(err))) => alert::notice(&page, "無法設定 Sunshine 密碼", Some(&err)),
+                        Ok(Err(ApiError::Refused)) | Err(_) => alert::notice(&page, "無法設定 Sunshine 密碼", None),
                     }
                     then(None);
                 });
@@ -1040,8 +1100,37 @@ mod tests {
 
     #[test]
     fn sunshines_ports_follow_its_port_setting() {
-        assert_eq!(firewall_ports(""), ["47984,47989,47990,48010/tcp", "47998:48000,48002,48010/udp"]);
-        assert_eq!(firewall_ports("port = 50000\n"), ["49995,50000,50001,50021/tcp", "50009:50011,50013,50021/udp"]);
+        assert_eq!(firewall_ports(""), ["47984,47989,48010/tcp", "47998:48000,48002,48010/udp"]);
+        assert_eq!(firewall_ports("port = 50000\n"), ["49995,50000,50021/tcp", "50009:50011,50013,50021/udp"]);
+    }
+
+    #[test]
+    fn the_pin_is_the_certificates_key() {
+        // Self-signed RSA, as Sunshine's own; the pin as openssl x509 -pubkey | openssl pkey
+        // -pubin -outform der | openssl dgst -sha256 -binary | base64 has it.
+        let pem = "-----BEGIN CERTIFICATE-----
+MIIDJzCCAg+gAwIBAgIUKHqlTx+86JI/JEdcs8wRl6HTKEMwDQYJKoZIhvcNAQEL
+BQAwIzEhMB8GA1UEAwwYU3Vuc2hpbmUgR2FtZXN0cmVhbSBIb3N0MB4XDTI2MTIw
+ODE2MzY0NloXDTQ2MTIwMzE2MzY0NlowIzEhMB8GA1UEAwwYU3Vuc2hpbmUgR2Ft
+ZXN0cmVhbSBIb3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxBG5
+rc8DtPxyuh7ioxpwJA34LZpqP3KLrGDqrf1F9Pf9/FQqB/mBAxxsXDnsSqD2YBSX
+R0PFC95b5mynKTgqtO3uaKnpm9qKCa8AUhoskF7VBh4OFPlLUFEd4pPVGqL1L37q
+PLmmrBj+Yg3t0cvn96mv2JZa3SpcwSYqegbKAePhYlwgk7z/ihQZx4emSD7jr6R7
+eO4R45OR2XMuiMXQEE5HtvmVdX1ud7S3Sbky9ZZbbz2l7eMs0xMnnlOIkW4Jg/La
+YrnYwbZDVU6hMQmLjxga55ZD/zaPrNcehWPUDqKDifneIv80Y9uEoB1imHWArT8v
+l246KUVSp+kt23fX9QIDAQABo1MwUTAdBgNVHQ4EFgQUIgWEDbQy7yDfkqVs+0ws
+N9UqmzAwHwYDVR0jBBgwFoAUIgWEDbQy7yDfkqVs+0wsN9UqmzAwDwYDVR0TAQH/
+BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAvRE3+JJPRysMVt9b+MyYcxXWfuMm
+vXgPK8woaqeHSBuUYd8e6siesmxomzvwoxMvlZ8umLSlr6Q6hTwHtW7qIX38+VXm
+34oZm1RIrlGgK6T8+PlQCu1VEw1DDFzR3LZY+aQyBEP40HRiW/EQNVae/EkRLCWK
+3d/ga2KxpYWg4B52ifahoMYijT4RjvNmN3Q9X6Bzv+vq7GAbatjITe33oSKzES+q
+ysdLCzfHjwNB9yuMwfwD1Xha6zYR3z1AUMm9zoM+ld0XwvhH75g+Zr3HFcOenBv9
+dcRPnZtAJHSCbkfIa2SH7EazULcHKijBvAZ1FdU76Bnwl+xH4LR+cCbLJw==
+-----END CERTIFICATE-----
+";
+        assert_eq!(key_pin(pem).as_deref(), Some("sha256//3kRK7i/NguysilMY6wRuIrFDQdhhlO6fwOP9mQr8Bxo="));
+        assert_eq!(key_pin("-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n"), None);
+        assert_eq!(key_pin(""), None);
     }
 
     #[test]

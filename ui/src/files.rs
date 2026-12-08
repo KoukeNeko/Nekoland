@@ -28,6 +28,7 @@ macro_rules! on {
 }
 
 mod alert;
+mod atomic_write;
 mod program;
 mod rest;
 mod secrets;

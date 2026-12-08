@@ -170,7 +170,7 @@ fn unlock(data: &[u8]) -> Vec<u8> {
 /// The XML a QRC's hex holds.
 pub fn decode(hex: &str) -> Option<String> {
     let hex = hex.trim();
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     let bytes: Option<Vec<u8>> = (0..hex.len())
@@ -178,7 +178,9 @@ pub fn decode(hex: &str) -> Option<String> {
         .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
         .collect();
     let mut text = String::new();
+    // No song's lyrics come near 2 MB; a reply that inflates past it is cut there.
     flate2::read::ZlibDecoder::new(unlock(&bytes?).as_slice())
+        .take(2 << 20)
         .read_to_string(&mut text)
         .ok()?;
     Some(text)

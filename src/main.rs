@@ -12,6 +12,8 @@ mod control;
 mod corners;
 /// The corners of what Nekoland draws.
 mod radius;
+/// The measures of a menu.
+mod menu_size;
 mod cursor;
 mod dbus;
 mod desktop;
@@ -307,7 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // X11 programs find XWayland through the environment, so everything else starts after it.
-    x11::start(&event_loop.handle(), &mut data, move |data| {
+    x11::start(&event_loop.handle(), &mut data, None, move |data| {
         let mut portal_restart = None;
         // Services D-Bus starts, such as the portal that tells programs whether to be dark,
         // have to find this display, and the screen-share picker the portal runs, Nekoland's

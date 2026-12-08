@@ -404,7 +404,7 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             if text.is_empty() {
                 state.stream_mode = None;
             } else {
-                match crate::config::parse_mode(text).filter(|((width, height), _)| *width > 0 && *height > 0) {
+                match crate::config::parse_mode(text) {
                     Some(mode) => state.stream_mode = Some(mode),
                     None => return Some(format!("not a mode: {text}\n")),
                 }
@@ -552,4 +552,26 @@ pub fn send(message: &str) -> std::io::Result<()> {
     stream.read_to_string(&mut reply)?;
     print!("{reply}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::argument;
+
+    #[test]
+    fn a_command_takes_its_own_name_alone_or_with_an_argument() {
+        for (message, command, taken) in [
+            ("display", "display", Some("")),
+            ("display DP-1", "display", Some("DP-1")),
+            ("displays", "display", None),
+            ("keyring-caller", "key", None),
+            ("key super+a", "key", Some("super+a")),
+            ("stream-mode 1920x1080@60", "stream-mode", Some("1920x1080@60")),
+            ("stream-mode", "stream-mode", Some("")),
+            ("scalesx", "scales", None),
+            ("mode", "modes", None),
+        ] {
+            assert_eq!(argument(message, command), taken, "{message:?} as {command:?}");
+        }
+    }
 }

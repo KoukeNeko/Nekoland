@@ -18,8 +18,8 @@ use gtk::{gdk, gio, glib};
 
 use crate::{
     browse::{
-        bookmarks_path, bookmarks_text, free_name, info_file, is_dir, parse_bookmarks, save_bookmarks,
-        size_of,
+        bookmarks_path, bookmarks_text, free_name, info_file, is_animated_png, is_dir, parse_bookmarks,
+        save_bookmarks, size_of,
     },
     pane::{Pane, Where},
     rename, tags,
@@ -1448,7 +1448,7 @@ pub fn edit_tags(win: &Rc<Window>, chosen: Vec<gio::FileInfo>) {
 /// Uses a picture as the desktop's, as Settings does.
 pub fn set_wallpaper(win: &Rc<Window>, file: &gio::File) {
     let Some(path) = file.path() else { return };
-    let command = format!("set wallpaper = {}", toml::Value::from(path.to_string_lossy().as_ref()).to_string());
+    let command = format!("set wallpaper = {}", toml::Value::from(path.to_string_lossy().as_ref()));
     match std::process::Command::new("nekoland")
         .args(["msg", &command])
         .output()
@@ -1495,22 +1495,6 @@ pub fn rotatable(info: &gio::FileInfo) -> bool {
     matches!(info.content_type().as_deref(), Some("image/jpeg" | "image/png"))
 }
 
-/// Whether a PNG has frames after its first, which gdk-pixbuf would leave out: an animated
-/// one says so in an acTL chunk before its picture.
-fn is_animated_png(bytes: &[u8]) -> bool {
-    let mut rest = bytes.get(8..).unwrap_or_default();
-    while let (Some(length), Some(kind)) = (rest.get(..4), rest.get(4..8)) {
-        match kind {
-            b"acTL" => return true,
-            b"IDAT" => return false,
-            _ => {}
-        }
-        let length = u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
-        rest = rest.get(12 + length..).unwrap_or_default();
-    }
-    false
-}
-
 fn rotate(path: &Path) -> Result<(), glib::Error> {
     let failed = |err: std::io::Error| glib::Error::new(gio::IOErrorEnum::Failed, &err.to_string());
     // A link stays a link, to the picture turned.
@@ -1544,6 +1528,16 @@ fn rotate(path: &Path) -> Result<(), glib::Error> {
     // shortcut: gdk-pixbuf writes no EXIF, so the date taken and the like are not kept; a
     // lossless JPEG rotation (jpegtran) if they are missed.
     let written = turned.savev(&temporary, &kind, options).and_then(|()| {
+        // Its tags and other extended attributes kept, before the permissions, which may take
+        // away the right to set them; as GIO's own copy does, not refused for what is not kept.
+        let kept = gio::File::for_path(path).copy_attributes(
+            &gio::File::for_path(&temporary),
+            gio::FileCopyFlags::TARGET_DEFAULT_PERMS,
+            gio::Cancellable::NONE,
+        );
+        if let Err(err) = kept {
+            eprintln!("{}: {err}", path.display());
+        }
         // Only those who could read the picture can read it turned.
         let permissions = std::fs::metadata(path).map_err(failed)?.permissions();
         std::fs::set_permissions(&temporary, permissions).map_err(failed)?;
@@ -1706,20 +1700,24 @@ mod tests {
     }
 
     #[test]
-    fn an_animated_png_is_told_by_its_actl_chunk() {
-        let chunk = |kind: &[u8], data: &[u8]| {
-            let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
-            bytes.extend_from_slice(kind);
-            bytes.extend_from_slice(data);
-            bytes.extend_from_slice(&[0; 4]);
-            bytes
-        };
-        let png = |chunks: &[Vec<u8>]| [b"\x89PNG\r\n\x1a\n".to_vec(), chunks.concat()].concat();
-        let header = chunk(b"IHDR", &[0; 13]);
-        assert!(is_animated_png(&png(&[header.clone(), chunk(b"acTL", &[0; 8]), chunk(b"IDAT", &[])])));
-        assert!(!is_animated_png(&png(&[header.clone(), chunk(b"IDAT", &[]), chunk(b"acTL", &[0; 8])])));
-        assert!(!is_animated_png(&png(&[header])));
-        assert!(!is_animated_png(b"\x89PNG"));
+    fn a_picture_turned_keeps_its_tags() {
+        let path = std::env::temp_dir().join(format!("nekoland-rotate-tags-{}.png", std::process::id()));
+        let pixbuf = Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 4, 2).unwrap();
+        pixbuf.savev(&path, "png", &[]).unwrap();
+        let file = gio::File::for_path(&path);
+        let tagged = file.set_attribute_string(
+            "xattr::xdg.tags",
+            "red",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        );
+        // A temporary folder without extended attributes has nothing to keep.
+        if tagged.is_ok() {
+            rotate(&path).unwrap();
+            let info = file.query_info("xattr::xdg.tags", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).unwrap();
+            assert_eq!(info.attribute_string("xattr::xdg.tags").as_deref(), Some("red"));
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

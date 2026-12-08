@@ -424,7 +424,7 @@ mod tests {
         let mut events = vec![event.clone()];
         take_away(&mut events, &id, date(2026, 11, 8), true);
         restore(&mut events, event.clone());
-        assert_eq!(events, [event.clone()]);
+        assert_eq!(events, std::slice::from_ref(&event));
         events.clear();
         restore(&mut events, event.clone());
         assert_eq!(events, [event]);

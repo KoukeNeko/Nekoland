@@ -4,8 +4,10 @@ use std::{collections::HashMap, path::PathBuf, process::Command};
 
 use serde::{Deserialize, Serialize};
 
+// Not `deny_unknown_fields`: a setting an update takes out would leave the whole file unread;
+// `unknown_keys` says which are passed over.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     /// The display mode to ask for, as `WIDTHxHEIGHT`, at its fastest rate, or as
     /// `WIDTHxHEIGHT@HZ`; the display's preferred one otherwise.
@@ -501,7 +503,7 @@ impl TryFrom<u16> for Rotation {
     type Error = String;
 
     fn try_from(degrees: u16) -> Result<Self, String> {
-        (degrees % QUARTER_TURN == 0 && degrees < FULL_TURN)
+        (degrees.is_multiple_of(QUARTER_TURN) && degrees < FULL_TURN)
             .then_some(Rotation(degrees))
             .ok_or(format!("{degrees} is not 0, 90, 180 or 270"))
     }
@@ -1233,22 +1235,27 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load() -> Self {
+    /// The configuration file read, the defaults where there is none; an error for one that
+    /// cannot be read or has a setting it cannot take.
+    pub fn load() -> Result<Self, String> {
         let Some(path) = config_path() else {
-            return Self::default();
+            return Ok(Self::default());
         };
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Self::default(),
-            Err(err) => {
-                tracing::warn!("{}: {err}", path.display());
-                return Self::default();
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(format!("{}: {err}", path.display())),
         };
-        toml::from_str(&text).unwrap_or_else(|err| {
-            tracing::warn!("{}: {err}", path.display());
-            Self::default()
-        })
+        let config: Self = toml::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+        for key in unknown_keys(&text, &config) {
+            tracing::warn!("{}: no setting {key}, passed over", path.display());
+        }
+        Ok(config)
+    }
+
+    /// The scale the display named `display` is set to, if it is one it can be drawn at.
+    pub fn scale_of(&self, display: &str) -> Option<f64> {
+        self.display_scales.get(display).copied().or(self.scale).filter(|scale| usable_scale(*scale))
     }
 
     /// Gives each glass the look the configuration says, and says whether any changed.
@@ -1296,14 +1303,30 @@ impl Config {
     }
 }
 
-/// `WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`: the size, and the rate in hertz if one is named.
+/// Whether a display can be drawn at `scale`: a 0, a negative or a NaN one leaves it no size.
+pub fn usable_scale(scale: f64) -> bool {
+    (0.5..=4.0).contains(&scale)
+}
+
+/// The top-level keys of `text` that are no setting of `config`, which was read from it: a
+/// setting it has, even an optional one, is written back once read.
+fn unknown_keys(text: &str, config: &Config) -> Vec<String> {
+    let (Ok(table), Ok(toml::Value::Table(known))) = (text.parse::<toml::Table>(), toml::Value::try_from(config)) else {
+        return Vec::new();
+    };
+    table.into_iter().map(|(key, _)| key).filter(|key| !known.contains_key(key)).collect()
+}
+
+/// `WIDTHxHEIGHT` or `WIDTHxHEIGHT@HZ`: the size, and the rate in hertz if one is named;
+/// none for a size or rate of 0, which no display has.
 pub fn parse_mode(mode: &str) -> Option<((u16, u16), Option<u32>)> {
     let (size, rate) = match mode.split_once('@') {
-        Some((size, rate)) => (size, Some(rate.trim().parse().ok()?)),
+        Some((size, rate)) => (size, Some(rate.trim().parse().ok().filter(|rate| *rate > 0)?)),
         None => (mode, None),
     };
     let (width, height) = size.split_once('x')?;
-    Some(((width.trim().parse().ok()?, height.trim().parse().ok()?), rate))
+    let size: (u16, u16) = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+    (size.0 > 0 && size.1 > 0).then_some((size, rate))
 }
 
 pub fn xkb([layout, variant, options]: &[String; 3]) -> smithay::input::keyboard::XkbConfig<'_> {
@@ -1378,7 +1401,13 @@ fn stacks_line(stacks: &[Stack]) -> String {
 pub fn set(line: &str) -> Result<(), String> {
     let table: toml::Table = toml::from_str(line).map_err(|err| err.to_string())?;
     match table.keys().collect::<Vec<_>>()[..] {
-        [key] => save_setting(key, line),
+        [key] => {
+            let Config { scale, display_scales, .. } = toml::from_str(line).map_err(|err| format!("{line}: {err}"))?;
+            if !scale.into_iter().chain(display_scales.into_values()).all(usable_scale) {
+                return Err(format!("{line}: a scale is from 0.5 to 4"));
+            }
+            save_setting(key, line)
+        }
         _ => Err(format!("not one setting: {line}")),
     }
 }
@@ -1412,7 +1441,10 @@ fn save_setting(key: &str, line: &str) -> Result<(), String> {
         Err(err) => return Err(failed(err)),
     };
     let changed = with_setting(&text, key, line);
-    toml::from_str::<Config>(&changed).map_err(|err| format!("{line}: {err}"))?;
+    let config = toml::from_str::<Config>(&changed).map_err(|err| format!("{line}: {err}"))?;
+    if !line.is_empty() && unknown_keys(&changed, &config).iter().any(|unknown| unknown == key) {
+        return Err(format!("{line}: no such setting"));
+    }
     if !changes_only(&text, &changed, key, line) {
         return Err(format!("{line}: the configuration file could not be changed for it alone"));
     }
@@ -1807,7 +1839,43 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_rejected() {
-        assert!(toml::from_str::<Config>("moed = \"1x1\"").is_err());
+    fn modes_are_read_with_or_without_a_rate() {
+        for (mode, read) in [
+            ("1920x1080", Some(((1920, 1080), None))),
+            (" 2560 x 1440 @ 144 ", Some(((2560, 1440), Some(144)))),
+            ("1920x1080@", None),
+            ("0x1080", None),
+            ("1920x0@60", None),
+            ("1920x1080@0", None),
+            ("1920x1080x60", None),
+            ("", None),
+            ("big", None),
+        ] {
+            assert_eq!(parse_mode(mode), read, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_is_passed_over_and_a_bad_value_refused() {
+        let text = "moed = \"1x1\"\nscale = 2.0\nterminal = \"foot\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.scale, Some(2.0));
+        assert_eq!(unknown_keys(text, &config), ["moed"]);
+        assert!(toml::from_str::<Config>("scale = \"big\"\nterminal = \"foot\"\n").is_err());
+    }
+
+    #[test]
+    fn a_scale_a_display_cannot_be_drawn_at_is_not_used() {
+        for (scale, used) in [(1.5, Some(1.5)), (0.0, None), (-1.0, None), (f64::NAN, None), (1e9, None)] {
+            let config = Config { scale: Some(scale), ..Config::default() };
+            assert_eq!(config.scale_of("DP-1"), used, "{scale}");
+        }
+        let config = Config {
+            scale: Some(2.0),
+            display_scales: [("DP-1".to_string(), 0.0)].into(),
+            ..Config::default()
+        };
+        assert_eq!(config.scale_of("DP-1"), None);
+        assert_eq!(config.scale_of("HDMI-A-1"), Some(2.0));
     }
 }

@@ -24,6 +24,10 @@ pub const MENU: i32 = around(INNER, MENU_GAP);
 pub const PANEL_GAP: i32 = 12;
 /// A panel of wells, as the control center.
 pub const PANEL: i32 = around(WELL, PANEL_GAP);
+/// Between a notification's edge and its picture and words.
+pub const NOTICE_GAP: i32 = 12;
+/// A notification, round about its picture.
+pub const NOTICE: i32 = around(INNER, NOTICE_GAP);
 
 /// The corners of what holds pieces with corners `inner` at `gap` from its edge.
 pub const fn around(inner: i32, gap: i32) -> i32 {

@@ -654,9 +654,7 @@ impl Nekoland {
         if self.cuts_corners(window) {
             return Some(radius);
         }
-        if window.toplevel().is_none() {
-            return None;
-        }
+        window.toplevel()?;
         let id = app_id(window);
         if [CONFIRM_APP_ID, LAUNCHER_APP_ID].contains(&id.as_str()) {
             return Some(radius);

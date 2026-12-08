@@ -88,6 +88,9 @@ path = "src/security.rs"
 name = "nekoland-keyboard"
 path = "src/keyboard.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 aes = "0.8"
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }

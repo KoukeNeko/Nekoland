@@ -293,7 +293,7 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
     ));
     password.add_suffix(&change);
     mine.add(&password);
-    mine.add(&pin_row(&page, refresh.clone()));
+    mine.add(&pin_row(page, refresh.clone()));
 
     let automatic = adw::SwitchRow::builder()
         .title("自動登入")
@@ -358,7 +358,7 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
         others.add(&adw::ActionRow::builder().title("沒有其他使用者").css_classes(["dim-label"]).build());
     }
     for person in rest {
-        others.add(&other_row(&page, person, refresh.clone()));
+        others.add(&other_row(page, person, refresh.clone()));
     }
     page.add(&others);
     shown.groups.replace(vec![mine, others]);
@@ -443,7 +443,7 @@ fn lock_pin(command: &'static str, pin: Option<String>, then: impl FnOnce(bool) 
     };
     let waited = child.clone();
     child.communicate_utf8_async(pin.map(|pin| format!("{pin}\n")), gio::Cancellable::NONE, move |result| {
-        let worked = matches!(&result, Ok(_)) && waited.is_successful();
+        let worked = result.is_ok() && waited.is_successful();
         if let Ok((_, Some(said))) = &result {
             if !said.is_empty() {
                 eprintln!("nekoland-lock {command}: {}", said.trim());

@@ -305,8 +305,9 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
         tracing::warn!("notifications are shown elsewhere: {err}");
     }
 
+    let menu_windows = Arc::new(Mutex::new(HashMap::new()));
     let registrar = Registrar {
-        windows: Arc::new(Mutex::new(HashMap::new())),
+        windows: menu_windows.clone(),
         events: events.clone(),
     };
     connection.object_server().at(REGISTRAR_PATH, registrar)?;
@@ -319,7 +320,7 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
     let thread_connection = connection.clone();
     std::thread::Builder::new()
         .name("nekoland-dbus".into())
-        .spawn(move || serve(thread_connection, receiver, registered, events))
+        .spawn(move || serve(thread_connection, receiver, registered, menu_windows, events))
         .map_err(|err| zbus::Error::Failure(err.to_string()))?;
     let keyring_caller = Arc::new(Mutex::new(None));
     if let Err(err) = watch_keyring_callers(&connection, keyring_caller.clone()) {
@@ -778,6 +779,7 @@ fn serve(
     connection: Connection,
     requests: mpsc::Receiver<Request>,
     registered: Arc<Mutex<Vec<String>>>,
+    menu_windows: Arc<Mutex<HashMap<u32, (String, String)>>>,
     events: Sender<Event>,
 ) {
     if let Some(dark) = read_dark(&connection) {
@@ -927,6 +929,14 @@ fn serve(
                     registered.lock().unwrap().retain(|known| *known != key);
                     let _ = events.send(Event::ItemGone(key));
                 }
+                // The menus of an X11 program that quit without unregistering its windows.
+                menu_windows.lock().unwrap().retain(|&window, (bus, _)| {
+                    let kept = *bus != name;
+                    if !kept {
+                        let _ = events.send(Event::X11Menu { window, address: None });
+                    }
+                    kept
+                });
             }
         }
     }

@@ -424,7 +424,7 @@ fn watch_seat(
     handle.insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, data| {
         if let InputEvent::DeviceAdded { device } = &event {
             // Sunshine's mouse and keyboard belong to the session it streams.
-            if crate::headless::is_sunshine_device(&device.name()) && crate::headless::streams_own_session() {
+            if crate::headless::is_sunshine_device(device.name()) && crate::headless::streams_own_session() {
                 if let Err(err) = device.clone().config_send_events_set_mode(SendEventsMode::DISABLED) {
                     warn!("could not leave {} to the remote session: {err:?}", device.name());
                 }
@@ -970,12 +970,7 @@ fn preferred_mode(modes: &[DrmMode]) -> Option<DrmMode> {
 }
 
 fn chosen_scale(config: &Config, name: &str, mode: Mode, (width_mm, height_mm): (u32, u32)) -> f64 {
-    config
-        .display_scales
-        .get(name)
-        .copied()
-        .or(config.scale)
-        .unwrap_or_else(|| density_scale(mode.size.w, mode.size.h, width_mm, height_mm))
+    config.scale_of(name).unwrap_or_else(|| density_scale(mode.size.w, mode.size.h, width_mm, height_mm))
 }
 
 type Matrix = [[f64; 3]; 3];

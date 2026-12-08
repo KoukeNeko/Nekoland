@@ -123,15 +123,7 @@ pub fn watch(app: &adw::Application) {
 fn save_records(records: &[Map<String, Value>]) -> Result<(), String> {
     let path = browse::hamasen_servers_path();
     let text = serde_json::to_string_pretty(records).map_err(|e| e.to_string())?;
-    // Written beside it and moved over it, so a failure leaves the list as it was; over the
-    // file a link there points to.
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    let partial = path.with_extension("json.partial");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&partial, text))
-        .and_then(|()| std::fs::rename(&partial, &path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    crate::atomic_write::write_atomic(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Puts the record in the list, in its place when it is there already.

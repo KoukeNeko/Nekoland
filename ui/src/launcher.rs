@@ -21,6 +21,7 @@ mod emoji;
 mod files;
 #[path = "launcher/store.rs"]
 mod store;
+mod atomic_write;
 mod ipc;
 
 use std::{
@@ -1171,9 +1172,15 @@ impl State {
         match target {
             Target::App(index) => {
                 self.count(target);
-                let exec = self.apps[*index].exec.clone();
-                if let Err(err) = std::process::Command::new("sh").arg("-c").arg(&exec).spawn() {
-                    eprintln!("{exec}: {err}");
+                // As the app grid starts it: field codes, quoting and Terminal=true are GIO's.
+                let id = &self.apps[*index].id;
+                match gio::DesktopAppInfo::new(id) {
+                    Some(app) => {
+                        if let Err(err) = app.launch(&[], gio::AppLaunchContext::NONE) {
+                            eprintln!("{id}: {err}");
+                        }
+                    }
+                    None => eprintln!("{id}: no desktop entry"),
                 }
                 self.quit();
             }

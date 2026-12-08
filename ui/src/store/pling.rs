@@ -331,13 +331,7 @@ pub fn fetch(theme: &Theme, file: &File) -> Result<Vec<PathBuf>, String> {
     if found.is_empty() {
         let archive = cache.join(file.name.replace('/', "_"));
         std::fs::create_dir_all(&cache).map_err(|err| err.to_string())?;
-        let ok = Command::new("curl")
-            .args(["-fsSL", "--max-time", "600", "--max-filesize", "500000000", "-o"])
-            .arg(&archive)
-            .arg(&file.url)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
+        if sources::download_to(&file.url, &archive, 600, 500_000_000).is_err() {
             return Err(format!("無法下載 {}", file.name));
         }
         let _ = std::fs::remove_dir_all(&unpacked);

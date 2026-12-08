@@ -373,11 +373,7 @@ mod tests {
         let config = Config::default();
         let moment = Moment { year: 2026, month: 11, day: 8, hour: 15, minute: 4, second: 5, weekday: 0 };
         assert_eq!(usual_text(&config, moment), "11月8日 週日 15:04");
-        let mut twelve = Config::default();
-        twelve.clock_24h = false;
-        twelve.clock_date = false;
-        twelve.clock_weekday = false;
-        twelve.clock_seconds = true;
+        let twelve = Config { clock_24h: false, clock_date: false, clock_weekday: false, clock_seconds: true, ..Config::default() };
         assert_eq!(usual_text(&twelve, moment), "下午 3:04:05");
     }
 

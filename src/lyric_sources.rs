@@ -624,7 +624,9 @@ fn unlock_krc(bytes: &[u8]) -> Option<String> {
         .map(|(index, byte)| byte ^ KRC_KEY[index % KRC_KEY.len()])
         .collect();
     let mut text = String::new();
+    // No song's lyrics come near 2 MB; a reply that inflates past it is cut there.
     flate2::read::ZlibDecoder::new(masked.as_slice())
+        .take(2 << 20)
         .read_to_string(&mut text)
         .ok()?;
     Some(text)

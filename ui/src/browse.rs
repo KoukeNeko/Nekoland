@@ -88,14 +88,7 @@ pub fn bookmarks_text(path: &Path) -> std::io::Result<String> {
 }
 
 pub fn save_bookmarks(path: &Path, text: &str) -> std::io::Result<()> {
-    // Written beside it and moved over it, so a failure leaves the bookmarks as they were;
-    // over the file a link there points to, as one from a dotfiles folder.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let temporary = target.with_file_name(".bookmarks.partial");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&temporary, text))
-        .and_then(|()| std::fs::rename(&temporary, &target))
+    crate::atomic_write::write_atomic(path, text)
 }
 
 /// Where the servers GVfs has no backend for are mounted, each a FUSE folder rclone serves.
@@ -279,6 +272,52 @@ pub fn free_name(path: &Path) -> PathBuf {
         .expect("some number is free")
 }
 
+/// Whether a PNG has frames after its first, which gdk-pixbuf would leave out: an animated
+/// one says so in an acTL chunk before its picture.
+pub fn is_animated_png(bytes: &[u8]) -> bool {
+    let mut rest = bytes.get(8..).unwrap_or_default();
+    while let (Some(length), Some(kind)) = (rest.get(..4), rest.get(4..8)) {
+        match kind {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let length = u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
+        rest = rest.get(12 + length..).unwrap_or_default();
+    }
+    false
+}
+
+/// Whether a TIFF has pages after its first, which gdk-pixbuf would leave out: its first
+/// directory ends with where the next one is, or 0.
+pub fn is_multipage_tiff(bytes: &[u8]) -> bool {
+    next_tiff_page(bytes).is_some_and(|next| next != 0)
+}
+
+fn next_tiff_page(bytes: &[u8]) -> Option<u64> {
+    let little = match bytes.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read = |at: u64, size: usize| -> Option<u64> {
+        let at = usize::try_from(at).ok()?;
+        let field = bytes.get(at..at.checked_add(size)?)?;
+        let field = field.iter().enumerate();
+        Some(field.fold(0, |n, (i, &b)| n | u64::from(b) << (8 * if little { i } else { size - 1 - i })))
+    };
+    // A BigTIFF's offsets and counts are 8 bytes, and each entry 20.
+    let (offset, count, entry) = match read(2, 2)? {
+        42 => (4, 2, 12),
+        43 => (8, 8, 20),
+        _ => return None,
+    };
+    let first = read(offset as u64, offset)?;
+    let entries = read(first, count)?;
+    let next = first.checked_add(count as u64)?.checked_add(entries.checked_mul(entry)?)?;
+    read(next, offset)
+}
+
 #[derive(Clone, Debug)]
 pub enum Location {
     Recent,
@@ -425,7 +464,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
             let path = file.path().filter(|p| !mounted && p.exists())?;
             let opens = !path.is_dir();
             // An application by its own name and icon, as the Finder's sidebar shows one.
-            let app = opens.then(|| gio::DesktopAppInfo::from_filename(&path)).flatten();
+            let app = opens.then(|| kept_app(&path)).flatten();
             let label = label
                 .or_else(|| app.as_ref().map(|app| app.display_name().into()))
                 .or_else(|| file.basename().map(|b| b.to_string_lossy().into_owned()))?;
@@ -456,6 +495,24 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         (Some("網路"), network),
         (Some("伺服器"), servers),
     ]
+}
+
+/// The application a file kept in the sidebar is, when it may be started as one: a `.desktop`
+/// file among the applications installed, or one marked runnable. Any other file opens as a
+/// file, so one downloaded that reads as an application does not start a program when chosen.
+pub fn kept_app(path: &Path) -> Option<gio::DesktopAppInfo> {
+    let installed: Vec<PathBuf> = std::iter::once(glib::user_data_dir())
+        .chain(glib::system_data_dirs())
+        .map(|dir| dir.join("applications"))
+        .collect();
+    may_start(path, &installed).then(|| gio::DesktopAppInfo::from_filename(path)).flatten()
+}
+
+fn may_start(path: &Path, installed: &[PathBuf]) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.extension().is_some_and(|extension| extension == "desktop")
+        && (installed.iter().any(|folder| path.starts_with(folder))
+            || std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0))
 }
 
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -626,6 +683,65 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn only_a_desktop_file_installed_or_runnable_starts_as_an_application() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nekoland-may-start-{}", std::process::id()));
+        let installed = [dir.join("applications")];
+        std::fs::create_dir_all(&installed[0]).unwrap();
+        let entry = "[Desktop Entry]\nType=Application\nName=x\nExec=true\n";
+        for name in ["report.pdf", "app.desktop", "applications/app.desktop"] {
+            std::fs::write(dir.join(name), entry).unwrap();
+        }
+        assert!(!may_start(&dir.join("report.pdf"), &installed));
+        assert!(!may_start(&dir.join("app.desktop"), &installed));
+        assert!(may_start(&dir.join("applications/app.desktop"), &installed));
+        std::fs::set_permissions(dir.join("app.desktop"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(may_start(&dir.join("app.desktop"), &installed));
+        std::fs::set_permissions(dir.join("report.pdf"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!may_start(&dir.join("report.pdf"), &installed));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_animated_png_is_told_by_its_actl_chunk() {
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(&[0; 4]);
+            bytes
+        };
+        let png = |chunks: &[Vec<u8>]| [b"\x89PNG\r\n\x1a\n".to_vec(), chunks.concat()].concat();
+        let header = chunk(b"IHDR", &[0; 13]);
+        assert!(is_animated_png(&png(&[header.clone(), chunk(b"acTL", &[0; 8]), chunk(b"IDAT", &[])])));
+        assert!(!is_animated_png(&png(&[header.clone(), chunk(b"IDAT", &[]), chunk(b"acTL", &[0; 8])])));
+        assert!(!is_animated_png(&png(&[header])));
+        assert!(!is_animated_png(b"\x89PNG"));
+    }
+
+    #[test]
+    fn a_tiff_of_two_pages_is_told_by_its_second_directory() {
+        // Header, then a directory of one entry at 8 and an empty one after it at 26.
+        let mut two = b"II\x2a\x00\x08\x00\x00\x00".to_vec();
+        two.extend_from_slice(&[1, 0]);
+        two.extend_from_slice(&[0; 12]);
+        two.extend_from_slice(&26u32.to_le_bytes());
+        two.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        assert!(is_multipage_tiff(&two));
+        let mut one = two.clone();
+        one[22..26].copy_from_slice(&[0; 4]);
+        assert!(!is_multipage_tiff(&one));
+        // The same in big-endian order.
+        let mut big = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01".to_vec();
+        big.extend_from_slice(&[0; 12]);
+        big.extend_from_slice(&26u32.to_be_bytes());
+        big.extend_from_slice(&[0; 6]);
+        assert!(is_multipage_tiff(&big));
+        assert!(!is_multipage_tiff(&two[..20]));
+        assert!(!is_multipage_tiff(b"\x89PNG"));
     }
 
     #[test]

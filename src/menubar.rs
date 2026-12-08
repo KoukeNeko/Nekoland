@@ -70,23 +70,17 @@ const STATUS_ICON: i32 = 18;
 /// What a status item shows when its own icon cannot be found or read.
 const FALLBACK_STATUS_ICON: &str = "application-x-executable-symbolic";
 const LOGO: f64 = 16.0;
-/// A menu's rows, separators and text are as GTK's popover menus are, so that every menu
-/// is one size.
-const ROW_HEIGHT: i32 = 32;
+// A menu's rows, separators and text are as GTK's popover menus are, so that every menu is
+// one size.
+use crate::menu_size::{
+    CHECK_COLUMN, CHECK_MARK, MIN_WIDTH as MENU_MIN_WIDTH, POINTS as MENU_POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT,
+    SUBMENU_OVERLAP,
+};
 /// The Help menu's search row: a field and room around it.
 const SEARCH_HEIGHT: i32 = FIELD_HEIGHT + 6;
-const SEPARATOR_HEIGHT: i32 = 12;
-const MENU_POINTS: f64 = 11.0;
 const MENU_PADDING: i32 = crate::radius::MENU_GAP;
-const MENU_MIN_WIDTH: i32 = 220;
 pub(crate) const MENU_RADIUS: i32 = crate::radius::MENU;
-/// Room on the left of an entry for its check mark or icon, kept in every menu as the Mac's.
-const CHECK_COLUMN: i32 = 22;
-/// The check mark's size, 6 into its row.
-const CHECK_MARK: i32 = 14;
 pub(crate) const GAP_BELOW_BAR: i32 = 4;
-/// How far a submenu tucks under the menu it opens from.
-const SUBMENU_OVERLAP: i32 = 4;
 const MAX_SEARCH_RESULTS: usize = 14;
 /// How often the screen recorder's file is looked at.
 const RECORDING_POLL: Duration = Duration::from_secs(3);
@@ -435,7 +429,7 @@ pub struct MenuBar {
     vpn: Option<Vec<crate::vpn::Tunnel>>,
     pub(crate) battery: Option<Battery>,
     recording_read: Option<Instant>,
-    icons: HashMap<String, Option<ImageSurface>>,
+    pub(crate) icons: HashMap<String, Option<ImageSurface>>,
     titles: Vec<Title>,
     /// The one menu or panel open, from the bar or elsewhere: opening one puts it in the
     /// place of the one before, so they never stand together.
@@ -792,7 +786,7 @@ impl MenuBar {
         pixmap: Option<&(i32, i32, Vec<u8>)>,
         tint: Rgb,
     ) -> Option<ImageSurface> {
-        let cache_key = format!("{key}|{name}|{tint:?}");
+        let cache_key = format!("{key}|{name}|{tint:?}|{}", text::picture_scale());
         if let Some(icon) = self.icons.get(&cache_key) {
             return icon.clone();
         }

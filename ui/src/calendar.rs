@@ -163,7 +163,7 @@ impl State {
     fn reload(self: &Rc<Self>) {
         match event::load() {
             Ok(events) => *self.events.borrow_mut() = events,
-            Err(err) => self.toasts.add_toast(adw::Toast::new(&format!("無法讀取：{err}"))),
+            Err(err) => self.say(format!("無法讀取：{err}")),
         }
         *self.calendars.borrow_mut() = calendars::load();
         self.refresh();
@@ -174,11 +174,11 @@ impl State {
         // What cannot be read is not written over.
         let mut events = match event::load() {
             Ok(events) => events,
-            Err(err) => return self.toasts.add_toast(adw::Toast::new(&format!("無法讀取：{err}"))),
+            Err(err) => return self.say(format!("無法讀取：{err}")),
         };
         change(&mut events);
         if let Err(err) = event::save(&events) {
-            self.toasts.add_toast(adw::Toast::new(&format!("無法儲存：{err}")));
+            self.say(format!("無法儲存：{err}"));
             return;
         }
         *self.events.borrow_mut() = events;
@@ -187,8 +187,13 @@ impl State {
 
     fn save_calendars(&self) {
         if let Err(err) = calendars::save(&self.calendars.borrow()) {
-            self.toasts.add_toast(adw::Toast::new(&format!("無法儲存：{err}")));
+            self.say(format!("無法儲存：{err}"));
         }
+    }
+
+    /// A toast of plain text: an error may quote a path holding `&` or `<`.
+    fn say(&self, text: String) {
+        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
     }
 
     /// The events on the day chosen, or those the search finds on any day, earliest first.
@@ -574,6 +579,7 @@ fn take_away(state: &Rc<State>, event: &Event, day: Date, this_only: bool) {
     state.change(|events| event::take_away(events, &id, day, this_only));
     let toast = adw::Toast::builder()
         .title(format!("已刪除「{}」", event.title))
+        .use_markup(false)
         .button_label("復原")
         .build();
     let (state_again, original) = (state.clone(), event.clone());

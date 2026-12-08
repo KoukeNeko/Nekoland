@@ -2206,7 +2206,7 @@ impl Painter {
         }
         let left = PAD + HEADER + 12.0;
         let live = match &lyrics {
-            Some(lyrics) => lyrics.kind(&player),
+            Some(lyrics) => lyrics.kind(player),
             None => (lyrics::says_live(&player.title) || lyrics::says_live(&player.album))
                 .then_some((Kind::Live, "曲目名稱")),
         };
@@ -2641,7 +2641,7 @@ impl Painter {
             self.menu_was_on = None;
         }
         if let (Some(focused), Some(lyrics), Some(source)) = (job.menu, &lyrics, places.source) {
-            let (why, entries) = menu(lyrics, &player);
+            let (why, entries) = menu(lyrics, player);
             // The versions are scrolled in a view of a few rows, between the line that says what
             // the recording is and the actions, which stay.
             let versions = entries

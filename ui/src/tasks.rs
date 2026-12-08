@@ -1874,7 +1874,7 @@ impl Tasks {
     fn ask_force_quit(self: &Rc<Self>, entry: Entry) {
         /// When `pid` started, read as `proc` reads it.
         fn start_of(pid: i32) -> Option<u64> {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let stat = proc::read_lossy(format!("/proc/{pid}/stat"))?;
             let (_, fields) = proc::parse_stat(&stat)?;
             fields.get(19)?.parse().ok()
         }

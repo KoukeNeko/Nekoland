@@ -74,6 +74,7 @@ fn model_input(picture: &Rgba) -> Vec<f32> {
 
 /// The picture with what the model is sure of, as alpha, cut to the bounds of what it is sure
 /// of more than not.
+#[allow(clippy::float_equality_without_abs)] // most is never below least
 fn cut_out(picture: &Rgba, sure: &[f32]) -> Option<Rgba> {
     let (least, most) = sure.iter().fold((f32::MAX, f32::MIN), |(least, most), value| (least.min(*value), most.max(*value)));
     if most - least < f32::EPSILON {

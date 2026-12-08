@@ -456,8 +456,8 @@ impl Busy {
         let mut open = Vec::new();
         let mut names = HashSet::new();
         for process in std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|entry| entry.path()) {
-            if let Ok(name) = std::fs::read_to_string(process.join("comm")) {
-                names.insert(name.trim_end().to_string());
+            if let Ok(name) = std::fs::read(process.join("comm")) {
+                names.insert(String::from_utf8_lossy(&name).trim_end().to_string());
             }
             // Only this user's processes can be looked into, which are the ones using the home.
             open.extend(std::fs::read_link(process.join("cwd")));
@@ -610,8 +610,8 @@ mod tests {
             ..Cache::default()
         };
         let busy = |open: &str| Busy { open: vec![PathBuf::from(open)], names: HashSet::new(), flatpak_known: true };
-        assert!(busy.clone()("/h/.config/App/Cookies").uses(&cache));
-        assert!(busy.clone()("/h/.cache/App/Cache/index").uses(&cache));
+        assert!(busy("/h/.config/App/Cookies").uses(&cache));
+        assert!(busy("/h/.cache/App/Cache/index").uses(&cache));
         assert!(!busy("/h/.config/Application/Cookies").uses(&cache));
     }
 

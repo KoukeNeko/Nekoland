@@ -38,7 +38,7 @@ const FIREWALL_WATCHED: [&str; 6] = [
 pub(crate) fn firewall_sync() -> String {
     let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nekoland-settings"));
     let program = program.to_string_lossy().replace('\'', "'\\''");
-    let user = std::env::var("USER").unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_default().replace('\'', "'\\''");
     format!("'{program}' {FIREWALL_FLAG} '{user}'\n")
 }
 

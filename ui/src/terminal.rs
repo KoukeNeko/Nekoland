@@ -11,6 +11,7 @@ use gtk::{gdk, gio, glib};
 
 #[path = "terminal/agent.rs"]
 mod agent;
+mod atomic_write;
 mod ipc;
 #[allow(dead_code)]
 #[path = "../../src/radius.rs"]

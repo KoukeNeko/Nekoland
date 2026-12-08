@@ -54,9 +54,9 @@ pub fn read_procs() -> Vec<Proc> {
 /// One process; None when it ended while being read.
 fn read_proc(pid: i32) -> Option<Proc> {
     let dir = Path::new("/proc").join(pid.to_string());
-    let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+    let stat = read_lossy(dir.join("stat"))?;
     let (comm, fields) = parse_stat(&stat)?;
-    let status = std::fs::read_to_string(dir.join("status")).ok()?;
+    let status = read_lossy(dir.join("status"))?;
     let field = |key: &str| {
         status
             .lines()
@@ -88,6 +88,11 @@ fn read_proc(pid: i32) -> Option<Proc> {
             .ok()
             .map(|io| parse_io(&io)),
     })
+}
+
+/// A file of /proc as text: the kernel cuts a name at 15 bytes, mid-character as it may be.
+pub fn read_lossy(path: impl AsRef<Path>) -> Option<String> {
+    Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
 }
 
 /// `pid (comm) state ppid …`: the name, and the fields after it, `state` the first. The
@@ -327,6 +332,17 @@ mod tests {
             (fields[11], fields[12], fields[17], fields[19]),
             ("250", "50", "31", "9000")
         );
+    }
+
+    #[test]
+    fn a_name_cut_mid_character_is_still_read() {
+        let path = std::env::temp_dir().join(format!("nekoland-stat-{}", std::process::id()));
+        std::fs::write(&path, b"42 (my\xe4\xb8\x8b\xe5) S 1 42 42 0 -1 0").unwrap();
+        let stat = read_lossy(&path);
+        std::fs::remove_file(&path).unwrap();
+        let (name, fields) = parse_stat(stat.as_deref().unwrap()).unwrap();
+        assert!(name.starts_with("my\u{4e0b}"));
+        assert_eq!(fields[1], "1");
     }
 
     #[test]

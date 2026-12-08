@@ -1110,7 +1110,7 @@ fn port_row(port: &Port, named: bool, done: &Rc<dyn Fn()>) -> adw::ActionRow {
             status = format!("{status} · {address}");
         }
     }
-    let row = adw::ActionRow::builder().title(&title).subtitle(&status).build();
+    let row = adw::ActionRow::builder().title(&title).subtitle(&status).use_markup(false).build();
     if port.state == "unmanaged" && std::path::Path::new(NETPLAN).exists() {
         row.add_suffix(&hand_over_button(done));
         return row;
@@ -1216,7 +1216,7 @@ fn hand_over_failure(said: &str) -> Option<String> {
     if said.contains("incorrect") {
         return Some("密碼不正確。".into());
     }
-    let last = said.lines().map(str::trim).filter(|line| !line.is_empty()).last();
+    let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
     Some(last.unwrap_or("netplan 無法套用設定。").to_string())
 }
 
@@ -1336,6 +1336,7 @@ fn vpn_row(vpn: &Vpn, done: &Rc<dyn Fn()>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         .title(&vpn.name)
         .subtitle(&subtitle)
+        .use_markup(false)
         .build();
     let switch = gtk::Switch::builder()
         .active(matches!(vpn.state.as_str(), "activated" | "activating"))

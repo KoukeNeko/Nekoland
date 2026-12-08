@@ -885,7 +885,7 @@ impl Nekoland {
         let Some(track) = panel.layout(mixer, animations).find(Part::Volume(target)) else {
             return;
         };
-        let level = (f64::from(at.x - track.loc.x) / f64::from(track.size.w)).clamp(0.0, 1.0);
+        let level = crate::control::slider_level(at.x, track);
         let tell_server = last || told.elapsed() >= SET_EVERY;
         if let Some(panel) = self.menu_bar.sound_panel_mut().filter(|_| tell_server) {
             panel.dragging = Some((target, Instant::now()));

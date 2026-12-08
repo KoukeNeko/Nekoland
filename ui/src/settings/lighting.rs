@@ -1454,8 +1454,7 @@ fn effect_blocks(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<gtk::Widge
             .column_spacing(8)
             .row_spacing(8)
             .build();
-        let mut column_at = 0;
-        for (at, effect) in EFFECTS.iter().enumerate().filter(|(_, effect)| effect.drawn == drawn) {
+        for (column_at, (at, effect)) in (0..).zip(EFFECTS.iter().enumerate().filter(|(_, effect)| effect.drawn == drawn)) {
             let swatch = gtk::DrawingArea::builder().content_height(26).build();
             let weak = Rc::downgrade(shown);
             swatch.set_draw_func(move |_, cr, width, height| {
@@ -1487,7 +1486,6 @@ fn effect_blocks(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<gtk::Widge
                 }
             ));
             tiles.attach(&tile, column_at % 4, column_at / 4, 1, 1);
-            column_at += 1;
         }
         let label = gtk::Label::builder().label(caption).xalign(0.0).css_classes(["caption", "dim-label"]).build();
         let block = column(8, &[label.upcast_ref(), tiles.upcast_ref()]);
@@ -2540,7 +2538,7 @@ mod tests {
         assert_eq!(engine::effect_mode(&controller, 3), Some(1));
         assert_eq!(engine::effect_mode(&controller, engine::SCREEN), Some(0), "what Nekoland draws is set light by light");
         let mut lights = Lights { look: Look { effect: 2, ..Look::default() }, ..Lights::default() };
-        lights.take_from(&[controller.clone()]);
+        lights.take_from(std::slice::from_ref(&controller));
         assert_eq!(lights.look.effect, STATIC);
         assert!(!lights.look.on, "dark lights in the direct mode are off");
         let lit = Controller { colors: vec![[0; 3], [9, 8, 7]], ..controller };

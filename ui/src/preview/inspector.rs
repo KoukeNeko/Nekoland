@@ -27,7 +27,7 @@ fn date_label(when: Option<glib::DateTime>) -> String {
 
 /// A PDF's date, which poppler gives as seconds since 1970, or -1 when it has none.
 fn unix_date(seconds: std::ffi::c_long) -> Option<glib::DateTime> {
-    (seconds > 0).then(|| glib::DateTime::from_unix_local(i64::from(seconds)).ok()).flatten()
+    (seconds > 0).then(|| glib::DateTime::from_unix_local(seconds).ok()).flatten()
 }
 
 /// What exiftool reads of a picture: its rows to show, where it was taken, signed, and its
@@ -281,7 +281,9 @@ impl Win {
                         });
                     }
                     None => {
-                        win.keep_version(&item.path);
+                        if let Err(err) = win.keep_version(&item.path) {
+                            return alert::notice(&win.window, "無法儲存", Some(&err));
+                        }
                         let mut command = Command::new("exiftool");
                         command.args(["-overwrite_original", "-q", "-XMP-dc:Subject="]);
                         for word in words {

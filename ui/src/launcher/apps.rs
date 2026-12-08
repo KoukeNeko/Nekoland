@@ -82,25 +82,6 @@ pub fn languages() -> Vec<String> {
     languages
 }
 
-/// A desktop entry's Exec without the %f, %U and the like a launcher would fill in.
-pub fn strip_field_codes(exec: &str) -> String {
-    let mut command = String::with_capacity(exec.len());
-    let mut chars = exec.chars();
-    while let Some(c) = chars.next() {
-        match (c, chars.clone().next()) {
-            ('%', Some('%')) => {
-                command.push('%');
-                chars.next();
-            }
-            ('%', Some(_)) => {
-                chars.next();
-            }
-            _ => command.push(c),
-        }
-    }
-    command.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 pub fn find_icon(dirs: &[PathBuf], themes: &[&str], icon: &str) -> Option<PathBuf> {
     let path = Path::new(icon);
     if path.is_absolute() {
@@ -163,7 +144,7 @@ pub fn applications() -> Vec<App> {
                 name,
                 detail,
                 words,
-                exec: strip_field_codes(&exec),
+                exec,
                 icon,
             })
         })

@@ -267,8 +267,7 @@ fn by_api(service: &str, key: &str, prompt: &str, picture: Option<&Path>) -> Res
     // The picture is the answer's longest string: base64, or for some models a link to it.
     let longest = longest_string(&json).ok_or("服務沒有傳回圖片")?;
     if longest.starts_with("https://") {
-        let fetched = Command::new("curl").args(["-sSf", "--max-time", "60", longest]).output().map_err(|err| err.to_string())?;
-        return fetched.status.success().then_some(fetched.stdout).ok_or_else(|| "無法下載圖片".to_string());
+        return crate::sources::download(longest, 60, 200_000_000).map_err(|_| "無法下載圖片".to_string());
     }
     let decoded = glib::base64_decode(longest);
     Ok(decoded)

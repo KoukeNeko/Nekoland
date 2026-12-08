@@ -2,7 +2,7 @@
 //! and what it remembers of the PDFs read, the page last shown and the bookmarks put in.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gtk::glib;
 use serde::{Deserialize, Serialize};
@@ -77,16 +77,14 @@ pub fn signatures_dir() -> PathBuf {
 
 impl Prefs {
     pub fn load() -> Prefs {
-        std::fs::read(prefs_path())
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default()
+        crate::atomic_write::read_json(&prefs_path()).unwrap_or_default()
     }
 
     pub fn save(&self) {
         let path = prefs_path();
-        let written = std::fs::create_dir_all(path.parent().unwrap_or(Path::new("/")))
-            .and_then(|()| std::fs::write(&path, serde_json::to_vec_pretty(self).unwrap_or_default()));
+        let written = serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| crate::atomic_write::write_atomic(&path, bytes));
         if let Err(err) = written {
             eprintln!("{}: {err}", path.display());
         }

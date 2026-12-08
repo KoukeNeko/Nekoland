@@ -20,7 +20,13 @@
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::sync::OnceLock;
 
+#[allow(dead_code)]
+#[path = "../../src/menu_size.rs"]
+mod menu_size;
 mod opened;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 mod segments;
 
 type GType = usize;
@@ -89,10 +95,10 @@ struct Bounds {
     height: f32,
 }
 
-/// The compositor's `MENU_PADDING` and `SUBMENU_OVERLAP` (src/menubar.rs): a submenu's first
-/// row level with the row it opens from, and its edge 4 over the menu's, on either side.
-const MENU_PADDING: c_int = 8;
-const SUBMENU_OVERLAP: c_int = 4;
+/// The compositor's: a submenu's first row level with the row it opens from, and its edge
+/// `SUBMENU_OVERLAP` over the menu's, on either side.
+const MENU_PADDING: c_int = radius::MENU_GAP;
+const SUBMENU_OVERLAP: c_int = menu_size::SUBMENU_OVERLAP;
 
 /// GTK puts a submenu's edge at its row's and its top at the row's top; the row is
 /// `MENU_PADDING` in from its menu's edge, so the rectangle it points to, the row's as GTK
@@ -166,6 +172,8 @@ unsafe extern "C" fn notify(popover: *mut c_void, pspec: *mut GParamSpec) {
     }
 }
 
+// The types are Gtk's fields.
+#[allow(clippy::missing_transmute_annotations)]
 unsafe extern "C" fn init() {
     // Before any class is made, the popovers' below among them.
     segments::init();
