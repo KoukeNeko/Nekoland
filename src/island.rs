@@ -1,4 +1,4 @@
-//! The menu bar's island, as the Mac's holds what goes on: a black capsule beside the clock
+//! The menu bar's island, as the Mac's holds what goes on: a glass capsule beside the clock
 //! while a program uses the camera, the microphone, the screen or the keyboard and mouse,
 //! with each one's icon in its colour. Pressed, it opens the list of those programs under it,
 //! as macOS 27 lists what an indicator is for: each with its icon, its name and what it uses.
@@ -36,7 +36,6 @@ const PILL_ICON: i32 = 14;
 const PILL_GAP: i32 = 6;
 const PILL_PAD: i32 = 9;
 const PILL_MARGIN: i32 = 4;
-const PILL_ALPHA: f64 = 0.92;
 /// How long the capsule takes to grow into the list, in seconds, as a spring that goes a
 /// little past and settles back, as the island does.
 const GROW_TIME: f64 = 0.38;
@@ -85,17 +84,29 @@ pub(crate) fn pill(right: i32, width: f64) -> Rectangle<i32, Logical> {
     rect(right - PILL_MARGIN - width, 0, width + PILL_MARGIN, MENU_BAR_HEIGHT)
 }
 
-/// The capsule: black as the island is on any bar, lighter while its list is open. Its icons
-/// keep to its right end, so that one coming in shows as it widens.
-pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse, open: bool) {
+/// The capsule: the system's glass, as its menus and panels are, with their edge, and a
+/// touch of ink while its list is open. Its icons keep to its right end, so that one coming
+/// in shows as it widens.
+pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse, (open, dark): (bool, bool)) {
     let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
     let (x, width) = (f64::from(area.loc.x), f64::from(area.size.w - PILL_MARGIN));
+    let colors = colors(dark);
     cr.save().ok();
-    text::rounded_rectangle(cr, x, center - PILL_HEIGHT / 2.0, width, PILL_HEIGHT, (PILL_HEIGHT / 2.0).min(width / 2.0));
+    let (top, radius) = (center - PILL_HEIGHT / 2.0, (PILL_HEIGHT / 2.0).min(width / 2.0));
+    text::rounded_rectangle(cr, x, top, width, PILL_HEIGHT, radius);
     cr.clip_preserve();
-    let shade = if open { 0.26 } else { 0.0 };
-    cr.set_source_rgba(shade, shade, shade, PILL_ALPHA);
-    let _ = cr.fill();
+    let (r, g, b, a) = crate::glass::tint(dark, Tier::Menu);
+    cr.set_source_rgba(r, g, b, a);
+    let _ = cr.fill_preserve();
+    if open {
+        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.12);
+        let _ = cr.fill_preserve();
+    }
+    cr.new_path();
+    text::rounded_rectangle(cr, x + 0.5, top + 0.5, width - 1.0, PILL_HEIGHT - 1.0, radius - 0.5);
+    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
     let mut at = x + width - f64::from(PILL_PAD + PILL_ICON);
     let shown: Vec<_> = kinds(uses).collect();
     for (_, icon, color) in shown.into_iter().rev() {
@@ -113,11 +124,13 @@ pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse
 const STRETCH_RATE: f64 = 14.0;
 
 impl MenuBar {
-    /// What the capsule shows: what the watcher found, and the microphone while the sound
-    /// server has something record, which it may do with no device file of its own.
+    /// What the capsule shows: what the watcher found, by device or through PipeWire, and
+    /// the microphone while the sound server has something record, which it may do with no
+    /// device file of its own.
     pub(crate) fn island_uses(&self) -> InUse {
         let recording = self.mixer.as_ref().is_some_and(|mixer| !mixer.recorders.is_empty());
-        self.in_use.or(InUse { microphone: recording, ..InUse::default() })
+        let found = self.users.iter().fold(self.in_use, |all, user| all.or(user.uses));
+        found.or(InUse { microphone: recording, ..InUse::default() })
     }
 
     /// The capsule's width a step nearer what is in use asks, as the bar is drawn.
@@ -251,14 +264,10 @@ impl Panel {
         let Some((surface, cr)) = draw_panel(size.w, size.h, shown.dark, &colors) else {
             return;
         };
-        // What it grows out of: the capsule's black, which gives way to the glass, and the
-        // rows, cut to it, which come in once it has room for them.
+        // The capsule's glass, grown: the rows, cut to it, come in once it has room for them.
         let (w, h) = (f64::from(size.w), f64::from(size.h));
-        let radius = f64::from(MENU_RADIUS).min(h / 2.0);
-        text::rounded_rectangle(&cr, 0.0, 0.0, w, h, radius);
-        cr.clip_preserve();
-        cr.set_source_rgba(0.0, 0.0, 0.0, PILL_ALPHA * (1.0 - grown).clamp(0.0, 1.0));
-        let _ = cr.fill();
+        text::rounded_rectangle(&cr, 0.0, 0.0, w, h, f64::from(MENU_RADIUS).min(h / 2.0));
+        cr.clip();
         cr.push_group();
         let (name_font, small) = (font("Medium", 10.5), font("", 9.0));
         for (index, (user, (name, icon))) in shown.rows.iter().zip(faces).enumerate() {

@@ -590,8 +590,8 @@ are told apart by `ext-foreign-toplevel-list`. Copy and paste works
 between X11 and Wayland programs.
 
 While a program uses the hardware, an island shows left of the clock, as the Mac's Dynamic
-Island and the menu bar's indicators in macOS 27 do. It is a black capsule holding an icon
-for each thing in use, in that thing's colour:
+Island and the menu bar's indicators in macOS 27 do. It is a capsule of the same
+translucent glass as the menus, holding an icon for each thing in use, in that thing's colour:
 
 - green for a camera
 - orange for a microphone

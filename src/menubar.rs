@@ -955,7 +955,7 @@ impl MenuBar {
         let island = self.stretch_island(config.animations);
         if island >= 1.0 {
             let rect = crate::island::pill(right, island);
-            crate::island::draw_pill(&cr, rect, self.island_uses(), self.island().is_some());
+            crate::island::draw_pill(&cr, rect, self.island_uses(), (self.island().is_some(), dark));
             self.titles.push(Title { rect, source: Source::Island });
             right = rect.loc.x;
         }
