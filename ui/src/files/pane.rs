@@ -1069,7 +1069,7 @@ impl Pane {
             // Replaces GTK's own check of what is dragged, so it is made here too.
             drop.connect_accept(move |_, drop| {
                 drop.formats().contains_type(gdk::FileList::static_type())
-                    && folder_of().is_some_and(|f| f.path().is_some())
+                    && folder_of().is_some_and(|f| f.path().is_some() && !ops::dragged_onto_itself(drop, &f))
             });
         }
         {

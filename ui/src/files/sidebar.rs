@@ -50,6 +50,17 @@ pub fn register_bookmark_drag() {
     });
 }
 
+/// How many folders the Dock keeps, as Nekoland's settings list them. Nekoland writes them
+/// before telling Files that nothing took a drag, so a bookmark let go on the Dock is counted.
+fn dock_folders() -> usize {
+    let config = std::fs::read_to_string(glib::user_config_dir().join("nekoland/config.toml")).unwrap_or_default();
+    config
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| Some(table.get("stacks")?.as_array()?.len()))
+        .unwrap_or(0)
+}
+
 /// Whether a drop is a bookmark being moved.
 fn is_reorder(drop: &gdk::Drop) -> bool {
     drop.formats().contain_mime_type(BOOKMARK_MIME)
@@ -650,17 +661,23 @@ impl Sidebar {
                 // A bookmark: dragged to another place among them, or out of the sidebar to
                 // take it off, as the Finder's are.
                 let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY).build();
+                // How many folders the Dock kept as the drag began: one more after it, and the
+                // Dock took the bookmark, which then stays.
+                let docked = Rc::new(Cell::new(0));
                 {
-                    let (weak, folder, row) = (Rc::downgrade(self), folder.clone(), row.downgrade());
+                    let (weak, folder, row, docked) = (Rc::downgrade(self), folder.clone(), row.downgrade(), docked.clone());
                     source.connect_prepare(move |source, x, y| {
                         let (sidebar, row) = (weak.upgrade()?, row.upgrade()?);
                         if !sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder)) {
                             return None;
                         }
+                        docked.set(dock_folders());
                         source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
+                        // The folder, for the Dock, under a type only it and the sidebar read.
+                        let uri = format!("{}\r\n", folder.uri());
                         Some(gdk::ContentProvider::new_union(&[
                             gdk::ContentProvider::for_value(&BookmarkDrag(folder.clone()).to_value()),
-                            gdk::ContentProvider::for_bytes(BOOKMARK_MIME, &glib::Bytes::from_static(b"")),
+                            gdk::ContentProvider::for_bytes(BOOKMARK_MIME, &glib::Bytes::from_owned(uri.into_bytes())),
                             gdk::ContentProvider::for_bytes(VANISHES_MIME, &glib::Bytes::from_static(b"")),
                         ]))
                     });
@@ -670,7 +687,7 @@ impl Sidebar {
                     // Nothing but the sidebar takes a bookmark, so a drag let go elsewhere is
                     // cancelled; Wayland says so as an error, never as no target.
                     source.connect_drag_cancel(move |_, _, reason| {
-                        if reason != gdk::DragCancelReason::UserCancelled {
+                        if reason != gdk::DragCancelReason::UserCancelled && dock_folders() <= docked.get() {
                             if let Some(win) = win.upgrade() {
                                 ops::remove_bookmark(&win, &folder);
                             }

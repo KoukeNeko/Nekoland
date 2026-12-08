@@ -852,6 +852,11 @@ impl Nekoland {
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 
+    /// Where the pointer last moved to, dragging or not.
+    pub(crate) fn desktop_pointer(&self) -> Point<f64, Logical> {
+        self.desktop.pointer
+    }
+
     pub fn desktop_dragging(&self) -> bool {
         self.desktop.dragging
     }

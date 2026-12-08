@@ -638,6 +638,15 @@ pub fn drop_action(target: &gtk::DropTarget) -> gdk::DragAction {
         .unwrap_or(gdk::DragAction::empty())
 }
 
+/// Whether `folder` is one of the folders this window drags, or inside one: no place to
+/// drop them, so it is not lit as one.
+pub fn dragged_onto_itself(drop: &gdk::Drop, folder: &gio::File) -> bool {
+    drop.drag()
+        .and_then(|drag| drag.content().value(gdk::FileList::static_type()).ok())
+        .and_then(|value| value.get::<gdk::FileList>().ok())
+        .is_some_and(|list| list.files().iter().any(|dragged| folder.equal(dragged) || folder.has_prefix(dragged)))
+}
+
 pub fn drop_into(files: &[gio::File], folder: &gio::File, target: &gtk::DropTarget) {
     let Some(folder) = folder.path() else { return };
     let modifiers = target.current_event_state();

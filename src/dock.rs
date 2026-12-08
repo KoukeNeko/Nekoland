@@ -54,6 +54,8 @@ use crate::{
 /// different margins, and the same padding then looks cramped around some. The measures
 /// below are those at this size, and grow and shrink with `dock_size`.
 const ART: i32 = 40;
+/// What a bookmark dragged out of Files' sidebar offers: its folder, as a `text/uri-list`.
+const BOOKMARK: &str = "application/x-nekoland-bookmark";
 /// How small and big `dock_size` makes the art.
 pub const MIN_ART: i32 = 24;
 pub const MAX_ART: i32 = 96;
@@ -706,6 +708,8 @@ pub struct Dock {
     spring: Option<(Key, Instant, bool)>,
     /// Whether the program dragging lets go only of copies, as Preview of its open file.
     copy_only: bool,
+    /// Whether it is a bookmark out of Files' sidebar, which the Dock only keeps.
+    bookmark: bool,
     /// An item of the open folder pressed: let go where it was, it opens; moved, it is
     /// dragged out as a file.
     /// An item of the open folder pressed: where, and the middle of its icon there.
@@ -4242,8 +4246,12 @@ impl Nekoland {
         self.dock.copy_only = source.metadata().is_some_and(|meta| {
             !meta.dnd_actions.is_empty() && !meta.dnd_actions.contains(&smithay::input::dnd::DndAction::Move)
         });
+        self.dock.bookmark = source
+            .metadata()
+            .is_some_and(|meta| meta.mime_types.iter().any(|mime| mime == BOOKMARK));
         let offers = source.metadata().is_some_and(|meta| {
-            (meta.mime_types.iter()).any(|mime| mime == "text/uri-list" || dragged_data_name(mime).is_some())
+            (meta.mime_types.iter())
+                .any(|mime| mime == "text/uri-list" || mime == BOOKMARK || dragged_data_name(mime).is_some())
         });
         if offers {
             self.read_dragged_files(source);
@@ -4255,9 +4263,12 @@ impl Nekoland {
     pub(crate) fn read_dragged_files(&mut self, source: &impl Source) {
         let mimes = source.metadata().map(|meta| meta.mime_types).unwrap_or_default();
         // What X11 programs offer is not known yet: their files are asked for regardless.
-        let uris = (mimes.is_empty() || mimes.iter().any(|mime| mime == "text/uri-list"))
-            .then(|| asked(source, "text/uri-list"))
-            .flatten();
+        // A bookmark says its folder as a `text/uri-list` under a type of its own.
+        let list = match mimes.iter().find(|mime| *mime == "text/uri-list" || *mime == BOOKMARK) {
+            Some(mime) => Some(mime.as_str()),
+            None => mimes.is_empty().then_some("text/uri-list"),
+        };
+        let uris = list.and_then(|mime| asked(source, mime));
         // A picture dragged out of a web page comes as its bytes, with no file to it.
         let data = mimes
             .iter()
@@ -4298,6 +4309,15 @@ impl Nekoland {
         let paths = found
             .and_then(|found| found.lock().ok().and_then(|found| found.clone()))
             .unwrap_or_default();
+        // A bookmark's folder is kept on the Dock and nothing else: never moved, trashed or
+        // opened by where it is let go. Files takes the bookmark off when the Dock did not.
+        if std::mem::take(&mut self.dock.bookmark) {
+            let pos = self.desktop_pointer();
+            if self.dock_covers(pos) && self.dock_keeps_at(pos) {
+                self.keep_folders(&paths);
+            }
+            return;
+        }
         self.files_dropped_here(&paths);
     }
 
@@ -4323,6 +4343,7 @@ impl Nekoland {
 
     pub(crate) fn dock_drag_ended(&mut self) {
         self.dock.copy_only = false;
+        self.dock.bookmark = false;
         self.dock.dnd = None;
         self.dock.spring = None;
     }
@@ -4346,24 +4367,33 @@ impl Nekoland {
             }
             // Into a kept folder, as onto a folder in a file manager.
             Some(Tile::Stack { path: folder, .. }) => drop_into(paths, &folder, self.copying()),
-            _ => {
-                let home = std::env::var("HOME").unwrap_or_default();
-                let before = self.config.stacks.len();
-                for path in paths.iter().filter(|path| path.is_dir()) {
-                    let written = match path.strip_prefix(&home) {
-                        Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
-                        _ => path.display().to_string(),
-                    };
-                    if !self.config.stacks.iter().any(|stack| stack.folder() == *path) {
-                        self.config.stacks.push(Stack::new(written));
-                    }
-                }
-                if self.config.stacks.len() != before {
-                    config::save_stacks(&self.config.stacks);
-                }
-            }
+            _ => self.keep_folders(paths),
         }
         true
+    }
+
+    /// Whether what is let go at `pos` is kept there as a folder, not given to a tile.
+    fn dock_keeps_at(&self, pos: Point<f64, Logical>) -> bool {
+        let tile = self.dock_tile_at(pos).and_then(|index| self.dock.tiles.get(index));
+        !matches!(tile, Some(Tile::App { .. } | Tile::Trash { .. } | Tile::Stack { .. }))
+    }
+
+    /// Keeps the folders among `paths` on the Dock, after those it keeps.
+    fn keep_folders(&mut self, paths: &[PathBuf]) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let before = self.config.stacks.len();
+        for path in paths.iter().filter(|path| path.is_dir()) {
+            let written = match path.strip_prefix(&home) {
+                Ok(rest) if !home.is_empty() => format!("~/{}", rest.display()),
+                _ => path.display().to_string(),
+            };
+            if !self.config.stacks.iter().any(|stack| stack.folder() == *path) {
+                self.config.stacks.push(Stack::new(written));
+            }
+        }
+        if self.config.stacks.len() != before {
+            config::save_stacks(&self.config.stacks);
+        }
     }
 
     /// Starts an application from its desktop entry, or by its ID when it has none.
