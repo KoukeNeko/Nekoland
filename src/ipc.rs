@@ -468,6 +468,8 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         "notification-center" => state.toggle_notification_center(),
         // As a click on the menu bar's sound item: opens the sound's panel, or closes it.
         "sound" => state.toggle_sound_panel(),
+        // As a click on the island: the programs using the hardware, or away with them.
+        "island" => state.toggle_island(),
         // `bar-click X Y`: a click at that point of the display on the bar or the panel it
         // has open, for what tests them without a pointer.
         click if click.starts_with("bar-click ") => {

@@ -297,8 +297,13 @@ impl Nekoland {
             .filter(Frame::is_alive)
             .partition(|frame| frame.output.as_ref() == Some(output));
         self.screencopy = rest;
-        if frames.iter().any(|frame| frame.streaming) {
-            self.note_screen_frame();
+        if let Some(frame) = frames.iter().find(|frame| frame.streaming) {
+            let client = match &frame.target {
+                Target::Wlr(frame) => frame.client(),
+                Target::Ext(frame) => frame.client(),
+            };
+            let pid = client.and_then(|client| client.get_credentials(&self.display_handle).ok()).map(|seen| seen.pid);
+            self.note_screen_frame(pid);
         }
         frames
     }

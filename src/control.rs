@@ -227,6 +227,7 @@ fn recording(in_use: InUse) -> Vec<(&'static str, (f64, f64, f64))> {
         (in_use.microphone, "麥克風", privacy::MICROPHONE),
         (in_use.camera, "相機", privacy::CAMERA),
         (in_use.screen, "螢幕錄製", privacy::SCREEN),
+        (in_use.input, "鍵盤與滑鼠", privacy::INPUT),
     ]
     .into_iter()
     .filter(|(on, ..)| *on)
@@ -1098,7 +1099,7 @@ impl Nekoland {
         let volume = self.menu_bar.sound;
         let dark = self.menu_bar.dark;
         let network = self.menu_bar.network.clone();
-        let in_use = self.menu_bar.in_use;
+        let in_use = self.menu_bar.island_uses();
         let quiet = self.notices.quiet;
         let (night, night_available) = (self.night_shift, self.night_shift_available);
         // The sound is the bar's, which hears of it as it changes.

@@ -86,6 +86,8 @@ pub struct Mixer {
     pub sinks: Vec<Device>,
     pub sources: Vec<Device>,
     pub streams: Vec<Stream>,
+    /// The programs that record, from an input rather than an output's monitor.
+    pub recorders: Vec<Stream>,
 }
 
 impl Mixer {
@@ -174,32 +176,42 @@ fn parse(list: &str, info: &str) -> Option<Mixer> {
         });
         found.collect()
     };
-    let mut streams: Vec<Stream> = Vec::new();
-    for input in list["sink_inputs"].as_array().into_iter().flatten() {
-        let said = |key: &str| input["properties"][key].as_str().filter(|said| !said.is_empty()).map(str::to_string);
-        let index = input["index"].as_u64().and_then(|index| u32::try_from(index).ok());
-        let name = said("application.name").or_else(|| said("application.process.binary")).or_else(|| said("media.name"));
-        let (Some(index), Some(name), Some(volume)) = (index, name, volume_of(input)) else {
-            continue;
-        };
-        // A browser plays each tab through a stream of its own; they are one row.
-        if let Some(known) = streams.iter_mut().find(|known| known.name == name) {
-            known.inputs.push(index);
-            continue;
+    let streams_of = |kind: &str, keep: &dyn Fn(&Value) -> bool| {
+        let mut streams: Vec<Stream> = Vec::new();
+        for input in list[kind].as_array().into_iter().flatten().filter(|input| keep(input)) {
+            let said = |key: &str| input["properties"][key].as_str().filter(|said| !said.is_empty()).map(str::to_string);
+            let index = input["index"].as_u64().and_then(|index| u32::try_from(index).ok());
+            let name = said("application.name").or_else(|| said("application.process.binary")).or_else(|| said("media.name"));
+            let (Some(index), Some(name), Some(volume)) = (index, name, volume_of(input)) else {
+                continue;
+            };
+            // A browser plays each tab through a stream of its own; they are one row.
+            if let Some(known) = streams.iter_mut().find(|known| known.name == name) {
+                known.inputs.push(index);
+                continue;
+            }
+            let ids = ["application.id", "application.icon_name", "application.process.binary", "application.name"];
+            streams.push(Stream {
+                inputs: vec![index],
+                pid: said("application.process.id").and_then(|pid| pid.parse().ok()),
+                ids: ids.into_iter().filter_map(said).collect(),
+                name,
+                volume,
+            });
         }
-        let ids = ["application.id", "application.icon_name", "application.process.binary", "application.name"];
-        streams.push(Stream {
-            inputs: vec![index],
-            pid: said("application.process.id").and_then(|pid| pid.parse().ok()),
-            ids: ids.into_iter().filter_map(said).collect(),
-            name,
-            volume,
-        });
-    }
+        streams
+    };
+    // A stream that records an output's monitor, as a level meter's, records no one; nor
+    // does one held paused.
+    let monitors: Vec<&Value> = list["sources"].as_array().into_iter().flatten().filter(|source| source["properties"]["device.class"] == "monitor").collect();
+    let records = |output: &Value| {
+        output["corked"] != true && !monitors.iter().any(|monitor| monitor["index"] == output["source"] || monitor["name"] == output["source"])
+    };
     Some(Mixer {
         sinks: devices("sinks", &info["default_sink_name"]),
         sources: devices("sources", &info["default_source_name"]),
-        streams,
+        streams: streams_of("sink_inputs", &|_| true),
+        recorders: streams_of("source_outputs", &records),
     })
 }
 
@@ -216,7 +228,7 @@ fn wheeled(percent: u32, amount: f64) -> u32 {
 /// input, a stream that plays, or the defaults, which are the server's. Not the clients:
 /// each time the sound is read here is one that comes and goes.
 fn tells_of_sound(line: &str) -> bool {
-    [" on sink", " on source #", " on server"].iter().any(|what| line.contains(what))
+    [" on sink", " on source #", " on source-output #", " on server"].iter().any(|what| line.contains(what))
 }
 
 /// Asks the watcher to read the sound again.
@@ -696,17 +708,28 @@ impl Nekoland {
     /// What a program that plays is called and its icon: those of the window its process
     /// has, or of the desktop entry one of its names finds; else the name it gave.
     fn stream_face(&mut self, stream: &Stream, dark: bool) -> (String, Option<ImageSurface>) {
-        let window = self.all_windows().find(|window| stream.pid.is_some() && self.window_pid(window) == stream.pid);
+        self.app_face((stream.pid, &stream.ids, &stream.name), APP_ICON, dark)
+    }
+
+    /// What a program is called and its icon, `size` points, from its process, the names it
+    /// goes by and the name it gave, as for a program that plays.
+    pub(crate) fn app_face(
+        &mut self,
+        (pid, ids, given): (Option<i32>, &[String], &str),
+        size: i32,
+        dark: bool,
+    ) -> (String, Option<ImageSurface>) {
+        let window = self.all_windows().find(|window| pid.is_some() && self.window_pid(window) == pid);
         let window = window.map(|window| window_names(window).1);
-        for id in window.iter().chain(&stream.ids) {
+        for id in window.iter().chain(ids) {
             let info = self.apps.info(id).clone();
             // Without a desktop entry there is no name.
             if let Some(name) = info.name.filter(|name| !name.is_empty()) {
-                let icon = info.icon_name.and_then(|icon| self.dock_icon(&icon, APP_ICON, dark));
+                let icon = info.icon_name.and_then(|icon| self.dock_icon(&icon, size, dark));
                 return (name, icon);
             }
         }
-        (stream.name.clone(), None)
+        (given.to_string(), None)
     }
 
     /// Draws the panel again when anything it shows changed.
@@ -904,6 +927,16 @@ mod tests {
            "volume":{"front-left":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},
            "properties":{"application.name":"Firefox"}},
           {"index":13,"sink":1,"mute":false,"volume":{},"properties":{"application.name":"Broken"}}],
+        "source_outputs":[
+          {"index":20,"source":2,"corked":false,"mute":false,
+           "volume":{"mono":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},
+           "properties":{"application.name":"parecord","application.process.id":"4242"}},
+          {"index":21,"source":1,"corked":false,"mute":false,
+           "volume":{"mono":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},
+           "properties":{"application.name":"Level meter"}},
+          {"index":22,"source":2,"corked":true,"mute":false,
+           "volume":{"mono":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},
+           "properties":{"application.name":"Paused"}}],
         "clients":[],"cards":[]}"#;
     const INFO: &str = r#"{"server_name":"pulseaudio","default_sink_name":"RDPSink","default_source_name":"RDPSource"}"#;
 
@@ -939,6 +972,9 @@ mod tests {
         assert_eq!(mixer.sources, vec![device("RDPSource", "RDP Source", true, 75, false)]);
         assert_eq!(mixer.output().map(|device| device.volume.percent), Some(50));
         assert_eq!(mixer.volume(Target::Input), Some(Volume { percent: 75, muted: false }));
+        // What records a monitor, or is paused, records no one.
+        let recorders: Vec<_> = mixer.recorders.iter().map(|stream| (stream.name.as_str(), stream.pid)).collect();
+        assert_eq!(recorders, [("parecord", Some(4242))]);
     }
 
     #[test]
@@ -983,12 +1019,13 @@ mod tests {
             "Event 'new' on sink-input #5",
             "Event 'remove' on sink-input #5",
             "Event 'change' on source #2",
+            "Event 'new' on source-output #3",
             "Event 'change' on server #0",
         ] {
             assert!(tells_of_sound(line), "{line}");
         }
         // Reading the sound is itself a client that comes and goes.
-        for line in ["Event 'new' on client #14", "Event 'remove' on client #14", "Event 'new' on source-output #3"] {
+        for line in ["Event 'new' on client #14", "Event 'remove' on client #14"] {
             assert!(!tells_of_sound(line), "{line}");
         }
     }

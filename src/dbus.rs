@@ -153,8 +153,8 @@ pub enum Event {
     Battery(Option<crate::system::Battery>),
     /// The VPN helper's profiles, or None while it is not running.
     Vpn(Option<Vec<crate::vpn::Tunnel>>),
-    /// Whether a microphone or a camera is open; the screen's sharing is the compositor's own.
-    InUse(crate::privacy::InUse),
+    /// What hardware is in use, and by whom; the screen's sharing is the compositor's own.
+    InUse(crate::privacy::InUse, Vec<crate::privacy::User>),
     Ime(crate::ime::ImeEvent),
     /// An application said what its Dock icon is to show, from `sender`.
     Launcher {

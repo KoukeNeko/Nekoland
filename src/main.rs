@@ -24,6 +24,7 @@ mod headless;
 mod hover;
 mod icc;
 mod ime;
+mod island;
 
 mod grabs;
 mod input;

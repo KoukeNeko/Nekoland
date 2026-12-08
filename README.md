@@ -389,7 +389,7 @@ Nekoland draws the bar along the top itself, as the Mac does:
   clock and the bell each open the Notification Center, and the bell is lit while it is
   open.
 - The control center, as the Mac's, opens a panel on the menus' glass. At its top, what is
-  recording, in the colours of the bar's dots. Then tiles: the network, whose list of
+  in use, in the colours of the island's icons. Then tiles: the network, whose list of
   Wi-Fi networks joins one or turns Wi-Fi on or off through `nmcli`; Bluetooth, whether
   there is an adapter (it lists no devices yet); Do Not Disturb, which keeps notifications
   from coming up (they are kept in the Notification Center); dark, which sets the GSetting
@@ -589,9 +589,22 @@ the portal, such as browsers and Discord. What to share is chosen in
 are told apart by `ext-foreign-toplevel-list`. Copy and paste works
 between X11 and Wayland programs.
 
-While any program has a microphone or a camera open, a dot shows left of the clock, as on
-the Mac: orange or green. While the screen is shared, a purple button shows there, whose
-menu stops the sharing.
+While a program uses the hardware, an island shows left of the clock, as the Mac's Dynamic
+Island and the menu bar's indicators in macOS 27 do. It is a black capsule holding an icon
+for each thing in use, in that thing's colour:
+
+- green for a camera
+- orange for a microphone
+- purple for the screen shared
+- blue for the keyboard and mouse, read from `/dev/input` or driven through `/dev/uinput`
+
+Pressed, it lists the programs using them, each with its icon, its name and what it uses:
+
+- A program's row goes to its window.
+- Its round button opens the privacy settings, or for the screen, stops the sharing.
+
+Who records is asked of `pactl`, and whose camera or screen share PipeWire carries is asked
+of `pw-dump`. The rest is read from the files the user's processes hold open.
 
 Programs in a sandbox such as Flatpak's connect through `security-context-v1` and are
 kept from what reaches other programs: input methods, virtual keyboards, the clipboard

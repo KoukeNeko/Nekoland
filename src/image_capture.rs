@@ -153,7 +153,8 @@ impl Nekoland {
             }
             let streaming = data.captured.fetch_add(1, Ordering::Relaxed) > 0;
             if streaming {
-                self.note_screen_frame();
+                let client = pending.frame.client().and_then(|client| client.get_credentials(&self.display_handle).ok());
+                self.note_screen_frame(client.map(|seen| seen.pid));
             }
             let frame = screencopy::Frame {
                 target: Target::Ext(pending.frame),
