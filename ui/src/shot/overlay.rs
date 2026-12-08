@@ -988,7 +988,7 @@ fn place_strip(overlay: &gtk::Overlay, strip: &gtk::Box, area: &impl IsA<gtk::Wi
 }
 
 /// Catseye glass, as the compositor draws it behind menus: what is `under` blurred and a
-/// little more saturated, the tint over it, and a line of light just inside the top edge.
+/// little more saturated, the tint over it, faintly lighter toward the top.
 fn glass(snapshot: &gtk::Snapshot, under: &gsk::RenderNode, (x, y, w, h): (f64, f64, f64, f64), opacity: f64) {
     const BLUR: f64 = 30.0;
     const SATURATION: f32 = 1.4;
@@ -1016,17 +1016,13 @@ fn glass(snapshot: &gtk::Snapshot, under: &gsk::RenderNode, (x, y, w, h): (f64, 
     snapshot.pop();
     // The design language's sheet, dark, as the strip's white symbols need.
     snapshot.append_color(&rgba(0.133, 0.133, 0.149, opacity), &rect(x, y, w, h));
-    // White fading out downward: faintly over all of it, and brightly in the top few pixels.
-    let light = |height: f64, alpha: f64| {
-        let stops = [
-            gsk::ColorStop::new(0.0, rgba(1.0, 1.0, 1.0, alpha)),
-            gsk::ColorStop::new(1.0, rgba(1.0, 1.0, 1.0, 0.0)),
-        ];
-        let (top, bottom) = (graphene::Point::new(x as f32, y as f32), graphene::Point::new(x as f32, (y + height) as f32));
-        snapshot.append_linear_gradient(&rect(x, y, w, height), &top, &bottom, &stops);
-    };
-    light(h, 0.04);
-    light(4.0, 0.22);
+    // White fading out downward, faintly.
+    let stops = [
+        gsk::ColorStop::new(0.0, rgba(1.0, 1.0, 1.0, 0.04)),
+        gsk::ColorStop::new(1.0, rgba(1.0, 1.0, 1.0, 0.0)),
+    ];
+    let (top, bottom) = (graphene::Point::new(x as f32, y as f32), graphene::Point::new(x as f32, (y + h) as f32));
+    snapshot.append_linear_gradient(&rect(x, y, w, h), &top, &bottom, &stops);
     snapshot.pop();
 }
 

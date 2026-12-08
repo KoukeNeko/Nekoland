@@ -1,7 +1,7 @@
 //! Catseye（貓眼）, Nekoland's glass: what floats over the desktop is drawn over a blur of
-//! what is behind it, a little more saturated, with a thin line of light just inside its top
-//! edge, like the band of light across a cat's-eye stone. Glass that meets the top of the
-//! screen, as the menu bar does, has no edge there to light.
+//! what is behind it, a little more saturated, faintly lighter toward its top. It once had a
+//! bright line just inside its top edge, like the band of light across a cat's-eye stone; the
+//! Mac's glass has none, and it stood out.
 //!
 //! Once a frame, everything under the floating layers is drawn into a texture, which is
 //! blurred by halving it a few times and doubling it back (dual Kawase): once for bars and
@@ -154,14 +154,13 @@ void main() {
 }
 "#;
 
-// The glass itself: the blur, cut to a rounded rectangle, with the line of light. The
+// The glass itself: the blur, cut to a rounded rectangle, faintly lit from the top. The
 // corners' shape comes in as CORNER_EXTENT and CORNER_EXPONENT.
 const PANE: &str = r#"
 uniform vec2 uv_origin;
 uniform vec2 uv_size;
 uniform vec2 size;
 uniform float radius;
-uniform float edge;
 uniform float circular;
 uniform float outline;
 void main() {
@@ -189,8 +188,7 @@ void main() {
     } else {
         // Saturated as Apple's own macOS kits give the bar's glass, 180%.
         color = mix(vec3(grey), color, 1.8);
-        float light = exp(-local.y / 1.5) * 0.22 * edge + (1.0 - local.y / size.y) * 0.04;
-        color = min(color + light, 1.0);
+        color = min(color + (1.0 - local.y / size.y) * 0.04, 1.0);
     }
 
     gl_FragColor = vec4(color, 1.0) * inside * alpha;
@@ -241,7 +239,6 @@ impl Glass {
             UniformName::new("uv_size", UniformType::_2f),
             UniformName::new("size", UniformType::_2f),
             UniformName::new("radius", UniformType::_1f),
-            UniformName::new("edge", UniformType::_1f),
             UniformName::new("circular", UniformType::_1f),
             UniformName::new("outline", UniformType::_1f),
         ];
@@ -771,7 +768,6 @@ impl RenderElement<GlesRenderer> for Pane {
                 ),
                 Uniform::new("size", (whole.0 as f32, whole.1 as f32)),
                 Uniform::new("radius", self.radius as f32),
-                Uniform::new("edge", if self.dst.loc.y > 0 { 1.0f32 } else { 0.0 }),
                 Uniform::new("circular", if self.circular { 1.0f32 } else { 0.0 }),
                 Uniform::new("outline", if self.outline { 1.0f32 } else { 0.0 }),
             ],

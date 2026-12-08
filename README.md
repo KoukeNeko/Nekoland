@@ -521,8 +521,8 @@ GNOME's `enable-animations` for what GTK moves itself, puts everything where it 
 
 Nekoland's glass is called Catseye（貓眼）. The menu bar and its menus, the Dock,
 notifications, the overview's desktops and what `glass` names are drawn over a blur of what is behind it,
-saturated to 180% as Apple's macOS design kits have the menu bar's glass, with a thin line
-of light just inside its top edge, like the band of light across a cat's-eye stone. What
+saturated to 180% as Apple's macOS design kits have the menu bar's glass, and faintly
+lighter toward its top. What
 `glass` names draws its own colour on top, so it has to be translucent for the glass to
 show; the styles in `shell/` are. Nekoland's own surfaces take a tint. The menu bar and the
 Dock have a tint and blur of their own; all other glass, GTK's menus and sidebars among it,
