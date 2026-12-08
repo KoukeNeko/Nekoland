@@ -1589,6 +1589,8 @@ impl Dialog {
             self.places.append(&line);
         };
         for (title, section) in places() {
+            // A file or an application in the bookmarks is nowhere to look in or save to.
+            let section: Vec<_> = section.into_iter().filter(|place| !place.opens).collect();
             match title {
                 // The first, recent, stands above the places' heading, as in Files.
                 None => headers.push((1, "位置")),
@@ -1659,7 +1661,7 @@ impl Dialog {
         let mut labels: Vec<String> = Vec::new();
         for (_, section) in places() {
             for place in section {
-                if place.hamasen.is_some() && place.mount.is_none() {
+                if place.opens || place.hamasen.is_some() && place.mount.is_none() {
                     continue;
                 }
                 if let Location::Folder(file) = place.location {

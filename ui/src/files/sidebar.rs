@@ -55,8 +55,193 @@ fn is_reorder(drop: &gdk::Drop) -> bool {
     drop.formats().contain_mime_type(BOOKMARK_MIME)
 }
 
+/// What 設定's 側邊欄 can leave out, by key: the places above the bookmarks one by one, and the
+/// sections below them whole, as the Finder's sidebar settings list them.
+pub const ITEMS: [(&str, &str); 13] = [
+    ("recent", "最近使用"),
+    ("home", ""),
+    ("desktop", "桌面"),
+    ("documents", "文件"),
+    ("downloads", "下載"),
+    ("pictures", "圖片"),
+    ("music", "音樂"),
+    ("videos", "影片"),
+    ("trash", "垃圾桶"),
+    ("drives", "裝置"),
+    ("network", "網路"),
+    ("servers", "伺服器"),
+    ("tags", "標籤"),
+];
+
+/// The key in `ITEMS` of a place above the bookmarks.
+fn place_key(location: &Location) -> Option<&'static str> {
+    let file = match location {
+        Location::Recent => return Some("recent"),
+        Location::Folder(file) => file,
+        Location::Tag(_) => return None,
+    };
+    if file.equal(&trash()) {
+        return Some("trash");
+    }
+    let path = file.path()?;
+    if path == browse::home() {
+        return Some("home");
+    }
+    [
+        (glib::UserDirectory::Desktop, "desktop"),
+        (glib::UserDirectory::Documents, "documents"),
+        (glib::UserDirectory::Downloads, "downloads"),
+        (glib::UserDirectory::Pictures, "pictures"),
+        (glib::UserDirectory::Music, "music"),
+        (glib::UserDirectory::Videos, "videos"),
+    ]
+    .into_iter()
+    .find(|(dir, _)| glib::user_special_dir(*dir).as_deref() == Some(path.as_path()))
+    .map(|(_, key)| key)
+}
+
+/// The key in `ITEMS` of a section below the bookmarks.
+fn section_key(title: &str) -> Option<&'static str> {
+    match title {
+        "裝置" => Some("drives"),
+        "網路" => Some("network"),
+        "伺服器" => Some("servers"),
+        "標籤" => Some("tags"),
+        _ => None,
+    }
+}
+
+/// What the sidebar leaves out and which of its sections are folded, kept apart from the
+/// window's own settings, which each window writes whole.
+#[derive(Default, PartialEq, Debug)]
+pub struct Shown {
+    /// Keys of `ITEMS`.
+    pub hidden: Vec<String>,
+    /// Titles of sections.
+    pub folded: Vec<String>,
+}
+
+impl Shown {
+    fn path() -> PathBuf {
+        glib::user_config_dir().join("nekoland/files-sidebar.ini")
+    }
+
+    pub fn load() -> Shown {
+        let file = glib::KeyFile::new();
+        if file.load_from_file(Self::path(), glib::KeyFileFlags::NONE).is_err() {
+            return Shown::default();
+        }
+        let list = |key: &str| {
+            file.string_list("sidebar", key)
+                .map(|items| items.iter().map(|i| i.to_string()).filter(|i| !i.is_empty()).collect())
+                .unwrap_or_default()
+        };
+        Shown { hidden: list("hidden"), folded: list("folded") }
+    }
+
+    pub fn save(&self) {
+        let file = glib::KeyFile::new();
+        // KeyFile's own list form, which `string_list` reads.
+        file.set_string("sidebar", "hidden", &self.hidden.join(";"));
+        file.set_string("sidebar", "folded", &self.folded.join(";"));
+        let path = Self::path();
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_err(|err| err.to_string())
+            .and_then(|()| file.save_to_file(&path).map_err(|err| err.to_string()));
+        if let Err(err) = written {
+            eprintln!("nekoland-files: cannot save {}: {err}", path.display());
+        }
+    }
+
+    pub fn hides(&self, key: &str) -> bool {
+        self.hidden.iter().any(|k| k == key)
+    }
+
+    fn folds(&self, title: &str) -> bool {
+        self.folded.iter().any(|t| t == title)
+    }
+
+    /// `list` with `item` in it or out of it.
+    pub fn set(list: &mut Vec<String>, item: &str, on: bool) {
+        list.retain(|i| i != item);
+        if on {
+            list.push(item.to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_goes_in_once_and_comes_out() {
+        let mut list = vec!["tags".to_string()];
+        Shown::set(&mut list, "recent", true);
+        Shown::set(&mut list, "recent", true);
+        assert_eq!(list, ["tags", "recent"]);
+        Shown::set(&mut list, "tags", false);
+        assert_eq!(list, ["recent"]);
+        assert_eq!(section_key("網路"), Some("network"));
+        assert_eq!(section_key("書籤"), None);
+        assert_eq!(place_key(&Location::Recent), Some("recent"));
+        assert_eq!(place_key(&Location::Folder(trash())), Some("trash"));
+        assert_eq!(place_key(&Location::Folder(gio::File::for_path(browse::home()))), Some("home"));
+    }
+}
+
+/// Every window's sidebar filled again, after what it shows changed.
+pub fn refresh_all() {
+    let windows = crate::WINDOWS.with_borrow(|windows| windows.clone());
+    for win in windows {
+        win.places_changed();
+    }
+}
+
+/// Folds a section, or unfolds it, in every window.
+fn fold(title: &str) {
+    let mut shown = Shown::load();
+    let folded = !shown.folds(title);
+    Shown::set(&mut shown.folded, title, folded);
+    shown.save();
+    refresh_all();
+}
+
+/// A section's heading, with the button that folds it, shown while the pointer is over it, as
+/// the Finder's are.
+fn heading(title: &'static str, folded: bool) -> gtk::Widget {
+    let label = gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    let toggle = gtk::Button::builder()
+        .icon_name(if folded { "pan-end-symbolic" } else { "pan-down-symbolic" })
+        .tooltip_text(if folded { "顯示" } else { "隱藏" })
+        .css_classes(["flat", "circular", "nf-fold"])
+        .valign(gtk::Align::Center)
+        .build();
+    toggle.connect_clicked(move |_| fold(title));
+    let heading = gtk::Box::builder()
+        .css_classes(["nf-heading"])
+        .margin_top(EDGE)
+        .margin_start(GAP)
+        .margin_bottom(GAP / 2)
+        .build();
+    heading.append(&label);
+    heading.append(&toggle);
+    heading.upcast()
+}
+
 #[derive(Clone)]
 enum Target {
+    /// What carries a folded section's heading, and goes nowhere.
+    Nothing,
+    /// A file or an application among the bookmarks.
+    Open(gio::File),
     Go(Where),
     /// A drive not mounted yet: clicking it mounts it.
     Volume(gio::Volume),
@@ -70,6 +255,8 @@ pub struct Sidebar {
     list: gtk::ListBox,
     targets: RefCell<Vec<Target>>,
     bookmarks: RefCell<Vec<gio::File>>,
+    /// The bookmarks that are files or applications, which open rather than take a drop.
+    items: RefCell<Vec<gio::File>>,
     here: RefCell<Option<Where>>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
     /// Held, as GIO lets the volume monitor and its signals go with its last holder.
@@ -111,6 +298,7 @@ impl Sidebar {
             list,
             targets: RefCell::new(Vec::new()),
             bookmarks: RefCell::new(Vec::new()),
+            items: RefCell::new(Vec::new()),
             here: RefCell::new(None),
             monitors: RefCell::new(Vec::new()),
             volumes: gio::VolumeMonitor::get(),
@@ -198,14 +386,30 @@ impl Sidebar {
         let mut targets = Vec::new();
         let mut headers: Vec<(i32, &'static str)> = Vec::new();
         let mut bookmarks = Vec::new();
+        let mut items = Vec::new();
+        let shown = Shown::load();
         let sections = places();
         let servers = browse::hamasen_servers();
         for (title, section) in sections {
+            if title.and_then(section_key).is_some_and(|key| shown.hides(key)) {
+                continue;
+            }
             match title {
                 None => {
-                    for (index, place) in section.into_iter().enumerate() {
-                        if index == 1 {
-                            headers.push((targets.len() as i32, "位置"));
+                    // Recent stands above the places' heading.
+                    let mut headed = false;
+                    for place in section {
+                        if place_key(&place.location).is_some_and(|key| shown.hides(key)) {
+                            continue;
+                        }
+                        if !matches!(place.location, Location::Recent) {
+                            if !headed {
+                                headed = true;
+                                self.open_section("位置", &shown, &mut targets, &mut headers);
+                            }
+                            if shown.folds("位置") {
+                                continue;
+                            }
                         }
                         let to = match place.location {
                             Location::Recent => Where::Recent,
@@ -217,21 +421,31 @@ impl Sidebar {
                     }
                 }
                 Some("書籤") => {
-                    if !section.is_empty() {
-                        headers.push((targets.len() as i32, "書籤"));
+                    // Folded, they are still bookmarks, which stay where they are.
+                    for place in &section {
+                        if let Location::Folder(file) = &place.location {
+                            bookmarks.push(file.clone());
+                        }
+                    }
+                    if section.is_empty() || !self.open_section("書籤", &shown, &mut targets, &mut headers) {
+                        continue;
                     }
                     for place in section {
                         if let Location::Folder(file) = place.location {
-                            bookmarks.push(file.clone());
-                            let to = Where::Folder(file);
+                            let to = Where::Folder(file.clone());
                             self.add_row(&place.icon, &place.label, None, &to);
-                            targets.push(Target::Go(to));
+                            targets.push(if place.opens {
+                                items.push(file.clone());
+                                Target::Open(file)
+                            } else {
+                                Target::Go(to)
+                            });
                         }
                     }
                 }
                 Some("伺服器") => {
-                    if !section.is_empty() {
-                        headers.push((targets.len() as i32, "伺服器"));
+                    if section.is_empty() || !self.open_section("伺服器", &shown, &mut targets, &mut headers) {
+                        continue;
                     }
                     for place in section {
                         let (Location::Folder(file), Some(id)) = (place.location, place.hamasen) else {
@@ -270,8 +484,8 @@ impl Sidebar {
                     }
                 }
                 Some(title) => {
-                    if !section.is_empty() {
-                        headers.push((targets.len() as i32, title));
+                    if section.is_empty() || !self.open_section(title, &shown, &mut targets, &mut headers) {
+                        continue;
                     }
                     for place in section {
                         if let Some(volume) = place.volume {
@@ -289,9 +503,9 @@ impl Sidebar {
                 }
             }
         }
-        headers.push((targets.len() as i32, "標籤"));
+        let tagged = !shown.hides("tags") && self.open_section("標籤", &shown, &mut targets, &mut headers);
         // All seven, as the Finder's sidebar shows them by default.
-        for (tag, _) in tags::TAGS {
+        for (tag, _) in tags::TAGS.iter().filter(|_| tagged) {
             let line = row_line();
             // In an icon's width, so the dot and name line up with the rows above.
             let slot = gtk::CenterBox::builder().width_request(16).build();
@@ -301,28 +515,17 @@ impl Sidebar {
             self.list.append(&line);
             targets.push(Target::Go(Where::Tag(tag.to_string())));
         }
+        let folded = shown.folded;
         self.list.set_header_func(move |row, _| {
             let title = headers
                 .iter()
                 .find(|(index, _)| *index == row.index())
                 .map(|(_, t)| *t);
-            row.set_header(
-                title
-                    .map(|title| {
-                        gtk::Label::builder()
-                            .label(title)
-                            .xalign(0.0)
-                            .css_classes(["caption", "dim-label"])
-                            .margin_top(EDGE)
-                            .margin_start(GAP)
-                            .margin_bottom(GAP / 2)
-                            .build()
-                    })
-                    .as_ref(),
-            );
+            row.set_header(title.map(|title| heading(title, folded.iter().any(|f| f == title))).as_ref());
         });
         *self.targets.borrow_mut() = targets;
         *self.bookmarks.borrow_mut() = bookmarks;
+        *self.items.borrow_mut() = items;
         self.show_transfers();
         let here = self.here.borrow().clone();
         if let Some(here) = here {
@@ -378,13 +581,16 @@ impl Sidebar {
                             return gdk::DragAction::empty();
                         };
                         let is_bookmark = sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder));
+                        let opens = sidebar.items.borrow().iter().any(|b| b.equal(&folder));
                         let reordering = target.current_drop().is_some_and(|drop| is_reorder(&drop));
                         let height = f64::from(row.height().max(1));
                         // Over a bookmark's top or bottom, or anywhere on it for a bookmark
-                        // being moved, goes between bookmarks; the rest of it, into the folder.
+                        // being moved or one that is a file, goes between bookmarks; the rest
+                        // of it, into the folder.
+                        let between = reordering || opens;
                         let near = match y / height {
-                            at if at < EDGE_SHARE || (reordering && at < 0.5) => Some(Edge::Above),
-                            _ if reordering => Some(Edge::Below),
+                            at if at < EDGE_SHARE || (between && at < 0.5) => Some(Edge::Above),
+                            _ if between => Some(Edge::Below),
                             at if at > 1.0 - EDGE_SHARE => Some(Edge::Below),
                             _ => None,
                         }
@@ -503,25 +709,47 @@ impl Sidebar {
     }
 
     /// Puts what a drop between bookmarks brought before `before`: a bookmark moved, or the
-    /// folders dropped added there.
+    /// folders, files and applications dropped added there, as the Finder takes them.
     fn place(&self, value: &glib::Value, before: Option<&gio::File>) -> bool {
         let Some(win) = self.win.upgrade() else { return false };
         if let Ok(list) = value.get::<gdk::FileList>() {
-            let folders: Vec<gio::File> = list
-                .files()
-                .into_iter()
-                .filter(|file| file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) == gio::FileType::Directory)
-                .collect();
-            for folder in &folders {
-                ops::place_bookmark(&win, folder, before);
+            // Only what is on this computer, which the sidebar shows.
+            let kept: Vec<gio::File> = list.files().into_iter().filter(|file| file.path().is_some()).collect();
+            for file in &kept {
+                ops::place_bookmark(&win, file, before);
             }
-            return !folders.is_empty();
+            return !kept.is_empty();
         }
         let Ok(BookmarkDrag(moved)) = value.get::<BookmarkDrag>() else {
             return false;
         };
         ops::place_bookmark(&win, &moved, before);
         true
+    }
+
+    /// Heads a section with `title`; folded, a row with nothing in it carries the heading and
+    /// false is returned, for the section's rows to be left out.
+    fn open_section(
+        &self,
+        title: &'static str,
+        shown: &Shown,
+        targets: &mut Vec<Target>,
+        headers: &mut Vec<(i32, &'static str)>,
+    ) -> bool {
+        headers.push((targets.len() as i32, title));
+        if !shown.folds(title) {
+            return true;
+        }
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        self.list.append(&line);
+        if let Some(row) = line.parent().and_downcast::<gtk::ListBoxRow>() {
+            row.set_activatable(false);
+            row.set_selectable(false);
+            row.set_can_focus(false);
+            row.add_css_class("nf-folded");
+        }
+        targets.push(Target::Nothing);
+        false
     }
 
     fn add_plain_row(&self, icon: &gio::Icon, label: &str) -> gtk::Box {
@@ -580,6 +808,8 @@ impl Sidebar {
         };
         let Some(win) = self.win.upgrade() else { return };
         match target {
+            Target::Nothing => {}
+            Target::Open(file) => open_item(&win, &file),
             Target::Go(to) => {
                 if let Some(pane) = win.pane() {
                     pane.go(to, true);
@@ -649,6 +879,26 @@ impl Sidebar {
             Some(row) => self.list.select_row(Some(&row)),
             None => self.list.unselect_all(),
         }
+    }
+}
+
+/// Opens a file kept in the sidebar, or starts the application it is.
+fn open_item(win: &Rc<Window>, file: &gio::File) {
+    let context = gtk::prelude::WidgetExt::display(&win.window).app_launch_context();
+    let app = file.path().and_then(gio::DesktopAppInfo::from_filename);
+    let opened = match &app {
+        Some(app) => app.launch(&[], Some(&context)),
+        None => {
+            gtk::RecentManager::default().add_item(&file.uri());
+            gio::AppInfo::launch_default_for_uri(&file.uri(), Some(&context))
+        }
+    };
+    if let Err(err) = opened {
+        let name = app.map_or_else(
+            || file.basename().map(|b| b.to_string_lossy().into_owned()).unwrap_or_default(),
+            |app| app.display_name().into(),
+        );
+        win.alert(&format!("無法打開「{name}」"), Some(err.message()));
     }
 }
 

@@ -310,6 +310,9 @@ pub struct Place {
     /// The drive plugged in but not mounted yet, which choosing the place mounts; it has no
     /// location until then.
     pub volume: Option<gio::Volume>,
+    /// A file or an application kept among the bookmarks, which choosing opens rather than
+    /// goes into; its location is the file.
+    pub opens: bool,
 }
 
 pub fn trash() -> gio::File {
@@ -327,6 +330,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         mount: None,
         hamasen: None,
         volume: None,
+        opens: false,
     };
     let folder =
         |icon: &str, label: &str, path: PathBuf| place(themed(icon), label, Location::Folder(gio::File::for_path(path)));
@@ -374,6 +378,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
                 mount,
                 hamasen: Some(server.id),
                 volume: None,
+                opens: false,
             }
         })
         .collect();
@@ -391,6 +396,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
             mount: Some(mount.clone()),
             hamasen: None,
             volume: None,
+            opens: false,
         })
         .partition(|place| place.mount.as_ref().is_some_and(|m| !is_server(m)));
     drives.extend(
@@ -414,16 +420,32 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         .into_iter()
         .filter_map(|(uri, label)| {
             let file = gio::File::for_uri(&uri);
-            let label = label.or_else(|| file.basename().map(|b| b.to_string_lossy().into_owned()))?;
             // Hamasen bookmarks the folders it mounts, which its section lists already.
             let mounted = all.iter().any(|mount| mount.root().equal(&file));
-            (!mounted && file.path().is_some_and(|p| p.is_dir())).then(|| Place {
-                icon: themed("folder-symbolic"),
+            let path = file.path().filter(|p| !mounted && p.exists())?;
+            let opens = !path.is_dir();
+            // An application by its own name and icon, as the Finder's sidebar shows one.
+            let app = opens.then(|| gio::DesktopAppInfo::from_filename(&path)).flatten();
+            let label = label
+                .or_else(|| app.as_ref().map(|app| app.display_name().into()))
+                .or_else(|| file.basename().map(|b| b.to_string_lossy().into_owned()))?;
+            let icon = match (&app, opens) {
+                (Some(app), _) => app.icon().unwrap_or_else(|| themed("application-x-executable-symbolic")),
+                (None, true) => file
+                    .query_info("standard::symbolic-icon", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
+                    .ok()
+                    .and_then(|info| info.symbolic_icon())
+                    .unwrap_or_else(|| themed("text-x-generic-symbolic")),
+                (None, false) => themed("folder-symbolic"),
+            };
+            Some(Place {
+                icon,
                 label,
                 location: Location::Folder(file),
                 mount: None,
                 hamasen: None,
                 volume: None,
+                opens,
             })
         })
         .collect();

@@ -133,6 +133,9 @@ button.nf-chip { padding: 0 8px; font-weight: 500; }
 @keyframes nf-blink { 50% { outline-color: transparent; } }
 .navigation-sidebar > row.nf-insert-above { box-shadow: inset 0 2px var(--accent-bg-color); }
 .navigation-sidebar > row.nf-insert-below { box-shadow: inset 0 -2px var(--accent-bg-color); }
+/* A section's fold button: shown while the pointer is over its heading, and no taller than it. */
+.nf-heading .nf-fold { min-width: 16px; min-height: 16px; padding: 0; margin: -4px 0; opacity: 0; -gtk-icon-size: 12px; }
+.nf-heading:hover .nf-fold, .nf-heading .nf-fold:focus-visible { opacity: 1; }
 .nf-spring { outline: 2px solid currentColor; outline-offset: -2px; animation: nf-blink 120ms steps(1) 2; }
 .nf-quick-look { background-color: var(--view-bg-color); }
 .nf-drag-count { min-width: 20px; min-height: 20px; padding: 0 6px; border-radius: 10px; background-color: var(--window-fg-color); color: var(--window-bg-color); font-size: 12px; font-weight: 600; }
@@ -140,8 +143,10 @@ button.nf-chip { padding: 0 8px; font-weight: 500; }
 .nf-zoom-in { animation: nf-zoom-in 180ms cubic-bezier(.2, .8, .2, 1); }
 ";
 
-/// The path bar's field, as low as the crumbs.
-const PATH_ENTRY_CSS: &str = "entry.nf-path-entry { min-height: 24px; }";
+/// The path bar's field, as low as the crumbs; and what carries a folded section's heading in
+/// the sidebar, with nothing of its own, under the look's height for a row.
+const PATH_ENTRY_CSS: &str = "entry.nf-path-entry { min-height: 24px; }
+.navigation-sidebar > row.nf-folded { min-height: 0; padding: 0; margin: 0; }";
 
 /// The corners: what is lit and the pictures have the inner radius, and what holds a picture
 /// is rounder by its padding.
@@ -320,6 +325,15 @@ fn main() -> glib::ExitCode {
             );
         }
         app.set_menubar(Some(&menubar()));
+        // The compositor's menu of the program shows 設定⋯ for this.
+        let settings = gio::SimpleAction::new("preferences", None);
+        let weak = app.downgrade();
+        settings.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                preferences(&app);
+            }
+        });
+        app.add_action(&settings);
         if let Some(connection) = app.dbus_connection().filter(|_| !activated) {
             serve_file_manager(&connection);
         }
@@ -479,6 +493,32 @@ fn show_asked(method: &str, uris: &[String]) {
     }
 }
 
+/// 設定, as the Finder's 側邊欄 pane: which places and sections the sidebar shows, in every
+/// window at once.
+fn preferences(app: &adw::Application) {
+    let shown = sidebar::Shown::load();
+    let group = adw::PreferencesGroup::builder().title("在側邊欄中顯示這些項目").build();
+    for (key, label) in sidebar::ITEMS {
+        let title = match key {
+            "home" => glib::user_name().to_string_lossy().into_owned(),
+            _ => label.to_owned(),
+        };
+        let row = adw::SwitchRow::builder().title(title).use_markup(false).active(!shown.hides(key)).build();
+        row.connect_active_notify(move |row| {
+            let mut shown = sidebar::Shown::load();
+            sidebar::Shown::set(&mut shown.hidden, key, !row.is_active());
+            shown.save();
+            sidebar::refresh_all();
+        });
+        group.add(&row);
+    }
+    let page = adw::PreferencesPage::builder().title("側邊欄").icon_name("sidebar-show-symbolic").build();
+    page.add(&group);
+    let dialog = adw::PreferencesDialog::builder().title("設定").build();
+    dialog.add(&page);
+    dialog.present(app.active_window().as_ref());
+}
+
 /// A window on the folder `file` is in, with it chosen.
 fn show_item(app: &adw::Application, file: &gio::File) {
     let Some(folder) = file.parent() else { return };
@@ -526,6 +566,7 @@ fn menubar() -> gio::Menu {
             item("製作複本", "win.duplicate", Some("<Control>d")),
             item("製作連結", "win.link", None),
             item("快速查看", "win.quick-look", Some("space")),
+            item("加入側欄", "win.bookmark", Some("<Control><Super>t")),
         ]),
     );
     file.append_section(
@@ -1035,6 +1076,7 @@ impl Window {
         let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
         let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
+        let super_ = modifiers.contains(gdk::ModifierType::SUPER_MASK);
         let typing = gtk::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|w| w.ancestor(gtk::Editable::static_type()).is_some() || w.is::<gtk::Text>());
         let activate = |name: &str, target: Option<glib::Variant>| {
@@ -1047,7 +1089,14 @@ impl Window {
                 self.search.grab_focus();
                 return true;
             }
+            gdk::Key::t if ctrl && super_ => return !typing && activate("bookmark", None),
             gdk::Key::t if ctrl => return activate("new-tab", None),
+            gdk::Key::comma if ctrl => {
+                if let Some(app) = self.window.application() {
+                    app.activate_action("preferences", None);
+                }
+                return true;
+            }
             gdk::Key::w if ctrl => return activate("close-tab", None),
             gdk::Key::n if ctrl && shift => return activate("new-folder", None),
             gdk::Key::N if ctrl => return activate("new-folder", None),
@@ -1484,9 +1533,14 @@ impl Window {
         );
         simple(
             "bookmark",
+            // What is chosen, or with nothing chosen the folder shown, as the Finder adds.
             Box::new(|win, pane| {
-                for file in pane.selected_files() {
-                    ops::add_bookmark(win, &file);
+                let mut files = pane.selected_files();
+                if files.is_empty() {
+                    files.extend(pane.here().folder());
+                }
+                for file in files.iter().filter(|file| file.path().is_some()) {
+                    ops::add_bookmark(win, file);
                 }
             }),
         );

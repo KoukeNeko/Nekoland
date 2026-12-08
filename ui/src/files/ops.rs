@@ -156,10 +156,9 @@ pub fn menu(
     if pane.is_searching() || matches!(here, Where::Recent | Where::Tag(_)) {
         last.append(Some("顯示所在檔案夾"), Some("win.reveal"));
     }
-    if let [info] = chosen {
-        if is_dir(info) && info_file(info).is_some_and(|f| f.path().is_some()) {
-            last.append(Some("加入側欄"), Some("win.bookmark"));
-        }
+    // Folders, files and applications alike, as the Finder's 加入側邊欄.
+    if !chosen.is_empty() && chosen.iter().all(|info| info_file(info).is_some_and(|f| f.path().is_some())) {
+        last.append(Some("加入側欄"), Some("win.bookmark"));
     }
     if chosen
         .iter()
