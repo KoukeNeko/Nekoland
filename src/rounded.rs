@@ -402,3 +402,35 @@ fn shadow_in(
     };
     Some(SceneElement::Shadow(state.element.clone()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two displays side by side, a menu across both: each keeps its own shadow from frame to
+    /// frame, and the menu gone from one lets go of that one's shadow only.
+    #[test]
+    fn overlay_shadows_are_kept_per_display() {
+        let Ok(mut renderer) = crate::headless::renderer() else {
+            eprintln!("no EGL device: overlay shadows not checked");
+            return;
+        };
+        let menu = Id::new();
+        let body = Rectangle::new((1800, 30).into(), (240, 300).into());
+        let (left, right) = (Point::from((0, 0)), Point::from((1920, 0)));
+        let mut shadow =
+            |output_loc| overlay_shadow(&mut renderer, &menu, output_loc, body, 10, 1.0).map(|shadow| shadow.id().clone());
+        let (on_left, on_right) = (shadow(left), shadow(right));
+        assert!(on_left.is_some() && on_left != on_right);
+        assert_eq!((shadow(left), shadow(right)), (on_left.clone(), on_right.clone()));
+
+        keep_overlay_shadows(left, |_| false);
+        keep_overlay_shadows(right, |_| true);
+        assert_eq!(shadow(right), on_right);
+        assert_ne!(shadow(left), on_left);
+
+        keep_overlay_shadows(left, |_| false);
+        keep_overlay_shadows(right, |_| false);
+        assert!(OVERLAY_SHADOWS.with_borrow(HashMap::is_empty));
+    }
+}

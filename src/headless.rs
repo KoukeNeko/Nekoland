@@ -96,7 +96,7 @@ impl LibinputInterface for SunshineDevices {
 
 /// A renderer on the first GPU that will make one, else on Mesa's software device: a session
 /// started at boot, with no one logged in at the computer, may not be let use the GPU.
-fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
+pub(crate) fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
     let mut devices: Vec<EGLDevice> = EGLDevice::enumerate()?.collect();
     devices.sort_by_key(EGLDevice::is_software);
     for device in devices {
