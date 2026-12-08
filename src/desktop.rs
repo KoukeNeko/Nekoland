@@ -1178,9 +1178,9 @@ impl Nekoland {
                 .chain(sorts)
                 .collect();
         vec![
-            Entry::item("新增檔案夾", Command::Desktop(DesktopCommand::NewFolder)).shortcut("Super Shift N"),
+            Entry::item("新增檔案夾", Command::Desktop(DesktopCommand::NewFolder)).shortcut("Shift+Super+N"),
             Entry::separator(),
-            Entry::item("貼上", Command::Desktop(DesktopCommand::Paste)).shortcut("Super V"),
+            Entry::item("貼上", Command::Desktop(DesktopCommand::Paste)).shortcut("Super+V"),
             Entry::separator(),
             Entry::submenu("排序方式", sorts),
             Entry::separator(),
@@ -1193,7 +1193,7 @@ impl Nekoland {
         let chosen = self.desktop.selected.clone();
         let command = |command: DesktopCommand| Command::Desktop(command);
         let mut entries =
-            vec![Entry::item("打開", command(DesktopCommand::Open(chosen.clone()))).shortcut("Super O")];
+            vec![Entry::item("打開", command(DesktopCommand::Open(chosen.clone()))).shortcut("Super+O")];
         if let [path] = chosen.as_slice() {
             let apps = open_with(path, &chosen);
             if !apps.is_empty() {
@@ -1204,7 +1204,7 @@ impl Nekoland {
             Entry::separator(),
             Entry::item("丟到垃圾桶", command(DesktopCommand::Trash(chosen.clone()))).shortcut("Delete"),
             Entry::separator(),
-            Entry::item("取得資訊", command(DesktopCommand::Info(chosen.clone()))).shortcut("Super I"),
+            Entry::item("取得資訊", command(DesktopCommand::Info(chosen.clone()))).shortcut("Super+I"),
         ]);
         if let [path] = chosen.as_slice() {
             entries.push(
@@ -1216,10 +1216,10 @@ impl Nekoland {
             ));
         }
         entries.extend([
-            Entry::item("製作複本", command(DesktopCommand::Duplicate(chosen.clone()))).shortcut("Super D"),
+            Entry::item("製作複本", command(DesktopCommand::Duplicate(chosen.clone()))).shortcut("Super+D"),
             Entry::item("快速查看", command(DesktopCommand::QuickLook)).shortcut("Space"),
             Entry::separator(),
-            Entry::item("拷貝", command(DesktopCommand::Copy(chosen))).shortcut("Super C"),
+            Entry::item("拷貝", command(DesktopCommand::Copy(chosen))).shortcut("Super+C"),
         ]);
         entries
     }

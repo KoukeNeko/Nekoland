@@ -80,10 +80,10 @@ const MENU_POINTS: f64 = 11.0;
 const MENU_PADDING: i32 = crate::radius::MENU_GAP;
 const MENU_MIN_WIDTH: i32 = 220;
 pub(crate) const MENU_RADIUS: i32 = crate::radius::MENU;
-/// Room on the left of an entry for its check mark.
+/// Room on the left of an entry for its check mark or icon, kept in every menu as the Mac's.
 const CHECK_COLUMN: i32 = 22;
-/// Where a label starts in a menu with no check marks or icons, as in GTK's.
-const LABEL_INSET: i32 = 12;
+/// The check mark's size, 6 into its row.
+const CHECK_MARK: i32 = 14;
 pub(crate) const GAP_BELOW_BAR: i32 = 4;
 /// How far a submenu tucks under the menu it opens from.
 const SUBMENU_OVERLAP: i32 = 4;
@@ -630,17 +630,6 @@ pub(crate) fn colors(dark: bool) -> Colors {
     }
 }
 
-/// A menu leaves room before its labels only if one of them has a check mark or an icon.
-fn label_indent(entries: &[Entry]) -> i32 {
-    let marked = entries
-        .iter()
-        .any(|entry| entry.checked.is_some() || !entry.icon.is_empty());
-    if marked {
-        CHECK_COLUMN
-    } else {
-        LABEL_INSET
-    }
-}
 
 pub(crate) fn font(weight: &str, points: f64) -> pango::FontDescription {
     text::font(&format!("{weight} {points}"))
@@ -1231,7 +1220,7 @@ impl MenuBar {
             })
             .max()
             .unwrap_or(0);
-        let width = (widest + label_indent(entries) + MENU_PADDING * 2 + 16).max(MENU_MIN_WIDTH);
+        let width = (widest + CHECK_COLUMN + MENU_PADDING * 2 + 16).max(MENU_MIN_WIDTH);
 
         let mut rows = Vec::with_capacity(entries.len());
         let mut y = MENU_PADDING;
@@ -1286,7 +1275,7 @@ impl MenuBar {
         };
 
         let label_font = font("", MENU_POINTS);
-        let indent = f64::from(label_indent(&level.entries));
+        let indent = f64::from(CHECK_COLUMN);
         for (index, (entry, row)) in level.entries.iter().zip(&level.rows).enumerate() {
             let local = Rectangle::<i32, Logical>::new(row.loc - level.rect.loc, row.size);
             let (x, y, w, h) = (
@@ -1333,7 +1322,11 @@ impl MenuBar {
                 (false, false) => colors.ink_3,
             };
             if entry.checked == Some(true) {
-                show_text(&cr, "✓", &label_font, x + 6.0, center, color);
+                // The same mark GTK's menus show, from shell/gtk/nekoland.css.
+                if let Some(mark) = text::named_icon("nekoland-check-symbolic", "", CHECK_MARK, color) {
+                    let _ = cr.set_source_surface(&mark, x + 6.0, center - f64::from(CHECK_MARK) / 2.0);
+                    let _ = cr.paint();
+                }
             } else if let Some(icon) = entry
                 .icon
                 .iter()
@@ -3328,7 +3321,7 @@ mod tests {
         vec![
             Entry::item("一", Command::Sleep),
             Entry::separator(),
-            Entry::item("二", Command::Sleep).shortcut("Super H"),
+            Entry::item("二", Command::Sleep).shortcut("Super+H"),
         ]
     }
 

@@ -939,7 +939,7 @@ impl Nekoland {
             .into_iter()
             .next()
             .or_else(native)
-            .map(|combo| combo.label())
+            .map(|combo| combo.menu_label())
             .unwrap_or_default()
     }
 

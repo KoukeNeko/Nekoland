@@ -85,7 +85,8 @@
 /* Text in the design language's typeface, at medium, as heavy as the Mac sets it;
  * Nekoland thickens CJK outlines itself. What names its own weight keeps it. */
 window,
-tooltip {
+tooltip,
+popover {
   font-family: var(--nekoland-font);
   font-weight: 500;
 }
@@ -487,19 +488,87 @@ row.spin spinbutton {
  * submenu is open, and the one moved to with the keyboard. GTK gives a submenu's first
  * entry the focus as it opens, which marks it as chosen; until a key is pressed it stays
  * plain. */
-/* A menu is as Nekoland's own, those of its bar, the Dock and the desktop (src/menubar.rs):
- * the same gap around its rows, rows as tall, and its corners the inner radius plus that gap. */
+/* A menu is Nekoland's own, those of its bar, the Dock and the desktop, to the pixel
+ * (src/menubar.rs, place_menu and draw_menu): a gap of 8 around rows 32 tall, 220 wide at
+ * least, its corners the inner radius plus that gap. A label starts 22 into its row, room
+ * for a check mark kept in every menu as the Mac's, the mark 6; at least 16 is left after a label, 30
+ * between it and its shortcut, which ends 10 from the row's end, an arrow 6 from it. */
 popover.menu > contents {
   padding: 8px;
+  border: none;
+  min-width: 204px;
   border-radius: var(--nekoland-radius-menu);
+}
+/* libadwaita pads the box of rows instead; the gap is the contents' alone. */
+popover.menu > contents > stack > box,
+popover.menu > contents > scrolledwindow > viewport > stack > box {
+  padding: 0;
+}
+popover.menu modelbutton > label {
+  margin-right: 6px;
+}
+/* A shortcut and an arrow in the ink's third tone, a disabled entry wholly in it. */
+popover.menu modelbutton > accelerator {
+  margin-left: 24px;
+  margin-right: 0;
+  color: var(--nekoland-ink-3);
+}
+popover.menu modelbutton > arrow {
+  margin-left: 12px;
+  margin-right: -4px;
+  opacity: 1;
+  color: var(--nekoland-ink-3);
+}
+popover.menu modelbutton:hover > accelerator,
+popover.menu modelbutton:hover > arrow,
+popover.menu modelbutton:selected:not(:focus) > accelerator,
+popover.menu modelbutton:selected:not(:focus) > arrow,
+popover.menu modelbutton:selected:focus-visible > accelerator,
+popover.menu modelbutton:selected:focus-visible > arrow {
+  color: var(--nekoland-on-ink);
+}
+popover.menu modelbutton:disabled {
+  color: var(--nekoland-ink-3);
+}
+/* The check mark's column: 10 wide in every menu, the mark, 14, 6 into the row. */
+popover.menu modelbutton > box {
+  min-width: 10px;
+}
+popover.menu modelbutton check,
+popover.menu modelbutton radio {
+  min-width: 14px;
+  min-height: 14px;
+  padding: 0;
+  margin-left: -6px;
+  margin-right: 2px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  -gtk-icon-size: 14px;
+  -gtk-icon-source: none;
+}
+/* What is chosen, a check or a choice of several, is the mark the compositor draws. */
+popover.menu modelbutton check:checked,
+popover.menu modelbutton radio:checked {
+  -gtk-icon-source: -gtk-icontheme("nekoland-check-symbolic");
+}
+/* A separator's row 12 tall, its line 6 down and 4 in from each side, in a tint of the ink. */
+popover.menu separator {
+  min-height: 1px;
+  margin: 6px 4px 5px;
+  background-color: color-mix(in srgb, var(--nekoland-ink) 12%, transparent);
 }
 /* Its edge a window's, a line an eighth lighter than what is behind (src/glass.rs). */
 popover > contents {
   outline: 1px solid rgb(255 255 255 / 12%);
   outline-offset: -1px;
 }
+/* Its words as the compositor's menus set them: Nekoland's font at 11 points, medium. */
 popover.menu modelbutton {
   min-height: 32px;
+  padding: 0 10px 0 12px;
+  font-size: 11pt;
+  font-weight: 500;
   border-radius: var(--nekoland-radius-inner);
 }
 popover.menu modelbutton:hover,

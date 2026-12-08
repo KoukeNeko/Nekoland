@@ -165,17 +165,7 @@ impl Combo {
         if self.key == SUPER_ALONE {
             return "Super".into();
         }
-        let key = KEY_LABELS
-            .iter()
-            .find(|(name, _)| *name == self.key)
-            .map(|(_, label)| label.to_string())
-            .unwrap_or_else(|| {
-                let mut chars = self.key.chars();
-                match (chars.next(), chars.next()) {
-                    (Some(only), None) => only.to_uppercase().to_string(),
-                    _ => self.key.clone(),
-                }
-            });
+        let key = self.key_label();
         let mut words: Vec<&str> = [
             (self.logo, "Super"),
             (self.ctrl, "Ctrl"),
@@ -187,6 +177,39 @@ impl Combo {
         .collect();
         words.push(&key);
         words.join(" ")
+    }
+
+    /// How a menu shows it, as GTK's menus show theirs: `Shift+Super+3`.
+    pub fn menu_label(&self) -> String {
+        if self.key == SUPER_ALONE {
+            return "Super".into();
+        }
+        let key = self.key_label();
+        let mut words: Vec<&str> = [
+            (self.shift, "Shift"),
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.logo, "Super"),
+        ]
+        .into_iter()
+        .filter_map(|(on, word)| on.then_some(word))
+        .collect();
+        words.push(&key);
+        words.join("+")
+    }
+
+    fn key_label(&self) -> String {
+        KEY_LABELS
+            .iter()
+            .find(|(name, _)| *name == self.key)
+            .map(|(_, label)| label.to_string())
+            .unwrap_or_else(|| {
+                let mut chars = self.key.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(only), None) => only.to_uppercase().to_string(),
+                    _ => self.key.clone(),
+                }
+            })
     }
 
     fn without_shift(&self) -> Combo {
@@ -695,6 +718,8 @@ mod tests {
         assert_eq!(combo("Shift+Super+3").label(), "Super Shift 3");
         assert_eq!(combo("Ctrl+Super+Left").label(), "Super Ctrl ←");
         assert_eq!(combo("Super").label(), "Super");
+        assert_eq!(combo("Shift+Super+3").menu_label(), "Shift+Super+3");
+        assert_eq!(combo("Shift+Ctrl+z").menu_label(), "Shift+Ctrl+Z");
     }
 
     #[test]

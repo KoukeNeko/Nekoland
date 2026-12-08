@@ -1385,7 +1385,7 @@ fn strip_mnemonic(label: &str) -> String {
         .replace('\u{0}', "_")
 }
 
-/// A dbusmenu shortcut, such as ["Control", "Shift", "s"], as "Shift Ctrl S".
+/// A dbusmenu shortcut, such as ["Control", "Shift", "s"], as "Shift+Ctrl+S".
 fn shortcut_label(keys: &[String]) -> String {
     let mut modifiers = Vec::new();
     let mut key = String::new();
@@ -1395,15 +1395,26 @@ fn shortcut_label(keys: &[String]) -> String {
             "Shift" => modifiers.push("Shift"),
             "Alt" => modifiers.push("Alt"),
             "Super" => modifiers.push("Super"),
-            other => key = other.to_uppercase(),
+            other => key = key_label(other),
         }
     }
     modifiers.sort_by_key(|modifier| MODIFIER_ORDER.iter().position(|known| known == modifier));
     modifiers.push(&key);
-    modifiers.join(" ")
+    modifiers.join("+")
 }
 
-/// A GTK accelerator, such as "<Primary><Shift>s", as "Shift Ctrl S".
+/// A key as GTK's menus name it: a letter in capitals, a named key with its first letter
+/// capital and its words apart, as "Page Down" for Page_Down.
+fn key_label(key: &str) -> String {
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(only), None) => only.to_uppercase().collect(),
+        (Some(first), Some(_)) => first.to_uppercase().chain(key[first.len_utf8()..].chars()).collect::<String>().replace('_', " "),
+        _ => String::new(),
+    }
+}
+
+/// A GTK accelerator, such as "<Primary><Shift>s", as GTK's own menus show it: "Shift+Ctrl+S".
 fn accelerator_label(accel: &str) -> String {
     let mut modifiers = Vec::new();
     let mut rest = accel;
@@ -1421,13 +1432,13 @@ fn accelerator_label(accel: &str) -> String {
         rest = after;
     }
     modifiers.sort_by_key(|modifier| MODIFIER_ORDER.iter().position(|known| known == modifier));
-    let key = rest.to_uppercase();
+    let key = key_label(rest);
     modifiers.push(&key);
-    modifiers.join(" ")
+    modifiers.join("+")
 }
 
-// The order the Mac shows modifiers in, with Ctrl where it shows Command.
-const MODIFIER_ORDER: [&str; 4] = ["Super", "Alt", "Shift", "Ctrl"];
+// The order GTK's menus show modifiers in.
+const MODIFIER_ORDER: [&str; 4] = ["Shift", "Ctrl", "Alt", "Super"];
 
 #[cfg(test)]
 mod tests {
@@ -1511,10 +1522,13 @@ mod tests {
 
     #[test]
     fn shortcuts_read_as_the_menu_shows_them() {
-        assert_eq!(accelerator_label("<Primary><Shift>s"), "Shift Ctrl S");
-        assert_eq!(accelerator_label("<Control>q"), "Ctrl Q");
+        assert_eq!(accelerator_label("<Primary><Shift>s"), "Shift+Ctrl+S");
+        assert_eq!(accelerator_label("<Control>q"), "Ctrl+Q");
         assert_eq!(accelerator_label("F11"), "F11");
+        assert_eq!(accelerator_label("<Alt>Down"), "Alt+Down");
+        assert_eq!(accelerator_label("space"), "Space");
+        assert_eq!(accelerator_label("<Shift>Page_Down"), "Shift+Page Down");
         let keys = ["Control", "Shift", "n"].map(String::from);
-        assert_eq!(shortcut_label(&keys), "Shift Ctrl N");
+        assert_eq!(shortcut_label(&keys), "Shift+Ctrl+N");
     }
 }
