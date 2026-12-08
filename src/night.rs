@@ -14,8 +14,9 @@ use crate::{
 const COOLEST: f64 = 6500.0;
 const WARMEST: f64 = 2000.0;
 
-/// Where the time zones' places are, as `ISO\t±DDMM[SS]±DDDMM[SS]\tZone`.
-const ZONE_TABLE: &str = "/usr/share/zoneinfo/zone1970.tab";
+/// Where the time zones' places are, as `ISO\t±DDMM[SS]±DDDMM[SS]\tZone`: the newer table
+/// first, then the older one, which still has the zones the newer made links of, as Oslo.
+const ZONE_TABLES: [&str; 2] = ["/usr/share/zoneinfo/zone1970.tab", "/usr/share/zoneinfo/zone.tab"];
 const LOCAL_TIME: &str = "/etc/localtime";
 const ZONE_ROOT: &str = "/usr/share/zoneinfo/";
 /// The sun's centre is this far below the horizon as its top shows, through the air.
@@ -132,7 +133,11 @@ static PLACE: OnceLock<Option<(f64, f64)>> = OnceLock::new();
 fn zone_place() -> Option<(f64, f64)> {
     let target = std::fs::read_link(LOCAL_TIME).ok()?;
     let zone = target.to_str()?.split_once(ZONE_ROOT)?.1.to_string();
-    let table = std::fs::read_to_string(ZONE_TABLE).ok()?;
+    ZONE_TABLES.iter().find_map(|path| place_in(&std::fs::read_to_string(path).ok()?, &zone))
+}
+
+/// Where `zone` is in a table of zones.
+fn place_in(table: &str, zone: &str) -> Option<(f64, f64)> {
     table
         .lines()
         .filter(|line| !line.starts_with('#'))
@@ -191,11 +196,6 @@ fn sun_on(day_of_year: u16, latitude: f64, longitude: f64, offset_minutes: f64) 
     )
 }
 
-/// The minute of the day, local time.
-pub fn minute_of_day() -> u16 {
-    LocalTime::now().minute
-}
-
 /// The red, green and blue gains of light at the colour temperature `warmth`, from 0 to 1,
 /// stands for, after Tanner Helland's fit of black-body colours.
 pub fn gains(warmth: f64) -> (f64, f64, f64) {
@@ -236,6 +236,14 @@ mod tests {
         let (latitude, longitude) = parse_place("+404251-0740023").unwrap();
         assert!((latitude - 40.714_17).abs() < 1e-4 && (longitude + 74.006_39).abs() < 1e-4);
         assert_eq!(parse_place("+25"), None);
+    }
+
+    #[test]
+    fn a_zone_is_found_by_its_name() {
+        let table = "# comment\nNO\t+5955+01045\tEurope/Oslo\nSE\t+5920+01803\tEurope/Stockholm\n";
+        let (latitude, _) = place_in(table, "Europe/Stockholm").unwrap();
+        assert!((latitude - 59.333).abs() < 1e-2);
+        assert_eq!(place_in(table, "Europe/Paris"), None);
     }
 
     /// Within a few minutes of the almanac's: Taipei on the 18th of November rises about

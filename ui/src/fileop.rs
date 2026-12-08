@@ -11,7 +11,7 @@ use std::{
 };
 
 use adw::prelude::*;
-use browse::{free_name, size_of, EDGE, GAP};
+use browse::{free_name, size_of, EDGE, GAP, PLACED};
 use gtk::{gio, glib};
 
 mod browse;
@@ -61,6 +61,12 @@ enum Update {
     },
     Failed {
         message: String,
+    },
+    /// An item asked for was put in a place nothing was in before: undone by moving it back,
+    /// or by taking a copy away. One merged or put in another's place is not told.
+    Placed {
+        from: PathBuf,
+        to: PathBuf,
     },
     Finished,
 }
@@ -302,6 +308,7 @@ impl Window {
                 done: 0,
                 all_files: None,
                 all_folders: None,
+                kept_both: None,
             };
             work.run(&folder, &sources)
         });
@@ -340,6 +347,14 @@ impl Window {
                     self.failure.set_visible(true);
                     self.show();
                     break;
+                }
+                Ok(Update::Placed { from, to }) => {
+                    if self.report {
+                        use std::io::Write;
+                        // As URIs, which a space or a line break in a name cannot split.
+                        let (from, to) = (gio::File::for_path(from).uri(), gio::File::for_path(to).uri());
+                        let _ = writeln!(std::io::stdout(), "{PLACED} {from} {to}");
+                    }
                 }
                 Ok(Update::Finished) | Err(mpsc::TryRecvError::Disconnected) => {
                     self.finished.set(true);
@@ -555,6 +570,9 @@ struct Work {
     /// The answer kept for every later clash, one for files and one for folders.
     all_files: Option<Answer>,
     all_folders: Option<Answer>,
+    /// The first name an item asked for was given beside one already there, since `run`
+    /// started on it.
+    kept_both: Option<PathBuf>,
 }
 
 /// The work was stopped: by the person, or as they answered.
@@ -576,7 +594,16 @@ impl Work {
             if source.parent() == Some(folder) {
                 to = free_name(&to);
             }
-            if self.transfer(source, &to, more).is_err() {
+            let taken = std::fs::symlink_metadata(&to).is_ok();
+            self.kept_both = None;
+            let result = self.transfer(source, &to, more);
+            // Kept beside what was there: in `folder` itself, not one inside a merged folder.
+            let placed = if taken { self.kept_both.take().filter(|kept| kept.parent() == Some(folder)) } else { Some(to) };
+            // Stopped part way, what was put there so far is told too.
+            if let Some(to) = placed.filter(|to| std::fs::symlink_metadata(to).is_ok()) {
+                self.send(Update::Placed { from: source.clone(), to });
+            }
+            if result.is_err() {
                 break;
             }
         }
@@ -641,7 +668,10 @@ impl Work {
                     self.done += size_of(from);
                     return Ok(());
                 }
-                Answer::KeepBoth => to = free_name(&to),
+                Answer::KeepBoth => {
+                    to = free_name(&to);
+                    self.kept_both.get_or_insert_with(|| to.clone());
+                }
                 Answer::Replace if both_dirs => {}
                 Answer::Replace if is_dir || existing.is_dir() => {
                     if inside_item(from, &to) {
@@ -903,6 +933,51 @@ mod tests {
         assert!(!same_file(&file, &link));
         std::fs::write(dir.join("另一份.pdf"), "").unwrap();
         assert!(!same_file(&dir.join("另一份.pdf"), &file));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_an_item_put_where_nothing_was_is_told_placed() {
+        let dir = std::env::temp_dir().join(format!("nekoland-fileop-placed-{}", std::process::id()));
+        let (from, into) = (dir.join("from"), dir.join("into"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(into.join("相簿")).unwrap();
+        std::fs::create_dir_all(from.join("相簿")).unwrap();
+        for name in ["新.txt", "舊.txt", "相簿/裡面.txt"] {
+            std::fs::write(from.join(name), name).unwrap();
+        }
+        std::fs::write(into.join("舊.txt"), "原有").unwrap();
+        std::fs::write(into.join("相簿/裡面.txt"), "原有").unwrap();
+        let sources = [from.join("新.txt"), from.join("舊.txt"), from.join("相簿")];
+        let placed = |files: Answer| {
+            let (updates, told) = mpsc::channel();
+            let (_answer, answers) = mpsc::channel();
+            let work = Work {
+                verb: Verb::Copy,
+                updates,
+                answers,
+                cancellable: gio::Cancellable::new(),
+                done: 0,
+                all_files: Some(files),
+                all_folders: Some(Answer::Replace),
+                kept_both: None,
+            };
+            work.run(&into, &sources);
+            told.try_iter()
+                .filter_map(|update| match update {
+                    Update::Placed { from, to } => Some((from, to)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // The folder is merged, and the file inside it kept beside the one there: neither is
+        // the copy's to take away whole.
+        assert_eq!(
+            placed(Answer::KeepBoth),
+            [(sources[0].clone(), into.join("新.txt")), (sources[1].clone(), into.join("舊 2.txt"))]
+        );
+        assert!(into.join("相簿/裡面 2.txt").exists());
+        assert!(placed(Answer::Replace).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

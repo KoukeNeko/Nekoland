@@ -266,11 +266,14 @@ impl Facts {
                 .iter()
                 .all(|i| i.content_type().is_some_and(|t| t.starts_with("image/")));
         if pictures {
-            self.actions.append(&action_button(
-                "object-rotate-left-symbolic",
-                "向左旋轉",
-                "win.rotate",
-            ));
+            // Only where win.rotate can do it, as the item's menu does.
+            if chosen.iter().all(ops::rotatable) {
+                self.actions.append(&action_button(
+                    "object-rotate-left-symbolic",
+                    "向左旋轉",
+                    "win.rotate",
+                ));
+            }
             if self.exif && chosen.len() == 1 {
                 self.actions.append(&action_button(
                     "preferences-desktop-wallpaper-symbolic",

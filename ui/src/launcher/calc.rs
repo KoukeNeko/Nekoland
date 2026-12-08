@@ -313,7 +313,14 @@ impl Parser {
                     "e" => return Some(std::f64::consts::E),
                     _ => {}
                 }
-                let argument = self.unary()?;
+                // The argument stops before a power or a %, so sin(30)^2 squares the
+                // sine and sqrt(16)% is a hundredth of the root.
+                let argument = if self.eat('-') {
+                    -self.atom()?
+                } else {
+                    self.eat('+');
+                    self.atom()?
+                };
                 Some(match word.as_str() {
                     "sqrt" => argument.sqrt(),
                     "cbrt" => argument.cbrt(),
@@ -364,6 +371,9 @@ mod tests {
         assert_eq!(result("50%").as_deref(), Some("0.5"));
         assert_eq!(result("2pi").as_deref(), Some("6.283185307"));
         assert_eq!(result("sqrt(16) + sin 90").as_deref(), Some("5"));
+        assert_eq!(result("sin(30)^2").as_deref(), Some("0.25"));
+        assert_eq!(result("sqrt(16)%").as_deref(), Some("0.04"));
+        assert_eq!(result("sin -30").as_deref(), Some("-0.5"));
         assert_eq!(result("3 × 4 ÷ 2").as_deref(), Some("6"));
     }
 

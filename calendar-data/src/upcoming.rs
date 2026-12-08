@@ -33,8 +33,12 @@ pub fn next_after(events: &[Event], seconds: i64, skip: impl Fn(&Event) -> bool)
         .map(|ahead| today.plus_days(ahead))
         .flat_map(|day| {
             events.iter().enumerate().filter_map(move |(index, event)| {
-                let counts = event.kind == Kind::Event && event.occurs_on(day);
-                let begins = begins_at(event, day).filter(|&begins| counts && begins >= seconds)?;
+                // What is not on the day is passed over before the clock time is worked out,
+                // which asks the C library each time.
+                if event.kind != Kind::Event || !event.occurs_on(day) {
+                    return None;
+                }
+                let begins = begins_at(event, day).filter(|&begins| begins >= seconds)?;
                 Some(Upcoming { index, day, begins })
             })
         })

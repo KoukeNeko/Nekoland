@@ -13,7 +13,7 @@ use std::{
 };
 
 use adw::prelude::*;
-use gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
+use gtk::gdk_pixbuf::{Pixbuf, PixbufAnimation, PixbufRotation};
 use gtk::{gdk, gio, glib};
 
 use crate::{
@@ -168,7 +168,9 @@ pub fn menu(
         if chosen.len() == 1 {
             last.append(Some("設為桌布"), Some("win.wallpaper"));
         }
-        last.append(Some("向左旋轉"), Some("win.rotate"));
+        if chosen.iter().all(rotatable) {
+            last.append(Some("向左旋轉"), Some("win.rotate"));
+        }
     }
     if last.n_items() > 0 {
         menu.append_section(None, &last);
@@ -526,10 +528,7 @@ pub fn transfer(verb: &str, folder: &Path, paths: &[PathBuf], remember: bool) {
     if paths.is_empty() {
         return;
     }
-    // What the folder held, to tell the copies, which may have been given other names.
-    let names_before = names_in(folder);
-    let (moving, into) = (verb == "move", folder.to_owned());
-    let sources = paths.to_vec();
+    let moving = verb == "move";
     let spawned = std::process::Command::new(crate::program::path("nekoland-fileop"))
         .arg(verb)
         .arg(folder)
@@ -548,16 +547,16 @@ pub fn transfer(verb: &str, folder: &Path, paths: &[PathBuf], remember: bool) {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-            let mut numbers = line.split(' ').filter_map(|n| n.parse::<u64>().ok());
-            if let (Some(done), Some(total)) = (numbers.next(), numbers.next()) {
-                let fraction = if total > 0 {
-                    done as f64 / total as f64
-                } else {
-                    0.0
-                };
-                if sender.send(fraction).is_err() {
-                    break;
+            let report = match placed(&line) {
+                Some((from, to)) => Report::Placed(from, to),
+                None => {
+                    let mut numbers = line.split(' ').filter_map(|n| n.parse::<u64>().ok());
+                    let (Some(done), Some(total)) = (numbers.next(), numbers.next()) else { continue };
+                    Report::Done(if total > 0 { done as f64 / total as f64 } else { 0.0 })
                 }
+            };
+            if sender.send(report).is_err() {
+                break;
             }
         }
         if let Err(err) = child.wait() {
@@ -567,20 +566,22 @@ pub fn transfer(verb: &str, folder: &Path, paths: &[PathBuf], remember: bool) {
     let done = Rc::new(Cell::new(0.0));
     TRANSFERS.with(|t| t.borrow_mut().push((folder.to_owned(), done.clone())));
     transfers_changed();
+    let mut placed_all = Vec::new();
     glib::timeout_add_local(Duration::from_millis(100), move || {
         let mut moved = false;
         loop {
             match receiver.try_recv() {
-                Ok(fraction) => {
+                Ok(Report::Done(fraction)) => {
                     done.set(fraction);
                     moved = true;
                 }
+                Ok(Report::Placed(from, to)) => placed_all.push((from, to)),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     TRANSFERS.with(|t| t.borrow_mut().retain(|(_, d)| !Rc::ptr_eq(d, &done)));
                     transfers_changed();
                     if remember {
-                        undo::record(transferred(moving, &into, &sources, &names_before));
+                        undo::record(transferred(moving, std::mem::take(&mut placed_all)));
                     }
                     return glib::ControlFlow::Break;
                 }
@@ -593,49 +594,30 @@ pub fn transfer(verb: &str, folder: &Path, paths: &[PathBuf], remember: bool) {
     });
 }
 
-fn names_in(folder: &Path) -> std::collections::HashSet<std::ffi::OsString> {
-    std::fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name())
-                .collect()
-        })
-        .unwrap_or_default()
+/// A line of nekoland-fileop's: how far it is, or where it put an item.
+enum Report {
+    Done(f64),
+    Placed(PathBuf, PathBuf),
 }
 
-/// What a finished transfer did: each moved item that left its place for one in `folder`,
-/// or what is in `folder` that was not before the copying.
-fn transferred(
-    moving: bool,
-    folder: &Path,
-    sources: &[PathBuf],
-    names_before: &std::collections::HashSet<std::ffi::OsString>,
-) -> Change {
+/// The item and its new place in a `PLACED <from> <to>` line, as `browse::REPORT_PROGRESS`
+/// has nekoland-fileop write it.
+fn placed(line: &str) -> Option<(PathBuf, PathBuf)> {
+    let mut words = line.strip_prefix(crate::browse::PLACED)?.strip_prefix(' ')?.split(' ');
+    let mut path = || gio::File::for_uri(words.next()?).path();
+    let (from, to) = (path()?, path()?);
+    words.next().is_none().then_some((from, to))
+}
+
+/// What a finished transfer did, from where nekoland-fileop says it put each item: each moved
+/// one that left its place, or each copy. Only what it put there is undone, never what else
+/// came meanwhile, nor one merged or put in another's place, which it does not tell.
+fn transferred(moving: bool, placed: Vec<(PathBuf, PathBuf)>) -> Change {
+    let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
     if moving {
-        Change::Moved(
-            sources
-                .iter()
-                .filter(|source| std::fs::symlink_metadata(source).is_err())
-                // shortcut: one whose name was taken there was merged, kept under another name or
-                // put in the place of what was there, which moving it back would not undo; the
-                // undo is left out for it until nekoland-fileop says where each item went.
-                .filter(|source| {
-                    source
-                        .file_name()
-                        .is_some_and(|name| !names_before.contains(name))
-                })
-                .filter_map(|source| Some((source.clone(), folder.join(source.file_name()?))))
-                .filter(|(_, moved)| std::fs::symlink_metadata(moved).is_ok())
-                .collect(),
-        )
+        Change::Moved(placed.into_iter().filter(|(from, to)| !there(from) && there(to)).collect())
     } else {
-        let mut made: Vec<PathBuf> = names_in(folder)
-            .difference(names_before)
-            .map(|name| folder.join(name))
-            .collect();
-        made.sort();
-        Change::Made(made)
+        Change::Made(placed.into_iter().map(|(_, to)| to).filter(|to| there(to)).collect())
     }
 }
 
@@ -931,7 +913,16 @@ fn delete_all(win: &Rc<Window>, files: Vec<gio::File>) {
         for file in files {
             let deleted = match file.path() {
                 Some(path) if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) => {
-                    std::fs::remove_dir_all(&path).map_err(|err| err.to_string())
+                    match mount_in(&path) {
+                        Some(mount) if mount == path => {
+                            Err("此資料夾是已掛載的磁碟或伺服器，請先卸載後再刪除。".to_owned())
+                        }
+                        Some(mount) => Err(format!(
+                            "此資料夾內有已掛載的磁碟或伺服器「{}」，請先卸載後再刪除。",
+                            glib::filename_display_basename(&mount)
+                        )),
+                        None => std::fs::remove_dir_all(&path).map_err(|err| err.to_string()),
+                    }
                 }
                 _ => file
                     .delete(gio::Cancellable::NONE)
@@ -953,6 +944,47 @@ fn delete_all(win: &Rc<Window>, files: Vec<gio::File>) {
         Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
         Err(_) => glib::ControlFlow::Break,
     });
+}
+
+/// `path`, or a folder in it, that a drive, a server or another folder is mounted on, which
+/// deleting would empty at its source. The kernel's list of mounts is read rather than each
+/// folder's disk compared, as a folder bound from elsewhere on the same disk is on that disk.
+fn mount_in(path: &Path) -> Option<PathBuf> {
+    // The list names mounts by their real paths, and an opened folder can be under a link.
+    let real = std::fs::canonicalize(path).ok()?;
+    let mount = mount_under(&std::fs::read("/proc/self/mountinfo").ok()?, &real)?;
+    Some(path.join(mount.strip_prefix(&real).ok()?))
+}
+
+/// The first mount point in `mountinfo` that is `folder` or inside it. The fifth field of a
+/// line is the mount point, a space, a tab, a line break or a backslash in it written `\ooo`.
+/// Read as bytes, as other bytes of a name are written as they are, UTF-8 or not.
+fn mount_under(mountinfo: &[u8], folder: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    mountinfo.split(|&b| b == b'\n').find_map(|line| {
+        let field = line.split(|&b| b == b' ').nth(4)?;
+        let mut point = Vec::with_capacity(field.len());
+        let mut i = 0;
+        while i < field.len() {
+            let octal = field
+                .get(i + 1..i + 4)
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match octal {
+                Some(byte) if field[i] == b'\\' => {
+                    point.push(byte);
+                    i += 4;
+                }
+                _ => {
+                    point.push(field[i]);
+                    i += 1;
+                }
+            }
+        }
+        let point = PathBuf::from(std::ffi::OsString::from_vec(point));
+        // Whole folders compared: /a/bc is not in /a/b.
+        point.starts_with(folder).then_some(point)
+    })
 }
 
 // Making things.
@@ -1458,6 +1490,28 @@ pub fn rotate_left(win: &Rc<Window>, files: Vec<gio::File>) {
     });
 }
 
+/// Whether a picture can be turned and saved again whole: gdk-pixbuf saves one frame, so
+/// only JPEG and PNG, of which an animated one is still refused by `rotate`.
+pub fn rotatable(info: &gio::FileInfo) -> bool {
+    matches!(info.content_type().as_deref(), Some("image/jpeg" | "image/png"))
+}
+
+/// Whether a PNG has frames after its first, which gdk-pixbuf would leave out: an animated
+/// one says so in an acTL chunk before its picture.
+fn is_animated_png(bytes: &[u8]) -> bool {
+    let mut rest = bytes.get(8..).unwrap_or_default();
+    while let (Some(length), Some(kind)) = (rest.get(..4), rest.get(4..8)) {
+        match kind {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let length = u32::from_be_bytes([length[0], length[1], length[2], length[3]]) as usize;
+        rest = rest.get(12 + length..).unwrap_or_default();
+    }
+    false
+}
+
 fn rotate(path: &Path) -> Result<(), glib::Error> {
     let failed = |err: std::io::Error| glib::Error::new(gio::IOErrorEnum::Failed, &err.to_string());
     // A link stays a link, to the picture turned.
@@ -1465,6 +1519,16 @@ fn rotate(path: &Path) -> Result<(), glib::Error> {
     let (format, _, _) = Pixbuf::file_info(path)
         .ok_or_else(|| glib::Error::new(gio::IOErrorEnum::NotSupported, "不是能讀取的圖片"))?;
     let kind = format.name().map(|n| n.to_string()).unwrap_or_default();
+    // Saved again it would keep one page or frame of several.
+    let unsupported = |why: &str| glib::Error::new(gio::IOErrorEnum::NotSupported, why);
+    if kind != "jpeg" && kind != "png" {
+        return Err(unsupported("此格式的圖片無法旋轉，僅支援 JPEG 與 PNG。"));
+    }
+    let animated = !PixbufAnimation::from_file(path)?.is_static_image()
+        || (kind == "png" && is_animated_png(&std::fs::read(path).map_err(failed)?));
+    if animated {
+        return Err(unsupported("動態圖片無法旋轉。"));
+    }
     let pixbuf = Pixbuf::from_file(path)?;
     let upright = pixbuf.apply_embedded_orientation().unwrap_or(pixbuf);
     let turned = upright
@@ -1640,5 +1704,63 @@ mod tests {
         let (_, width, height) = Pixbuf::file_info(&path).unwrap();
         assert_eq!((width, height), (2, 4));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn an_animated_png_is_told_by_its_actl_chunk() {
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(&[0; 4]);
+            bytes
+        };
+        let png = |chunks: &[Vec<u8>]| [b"\x89PNG\r\n\x1a\n".to_vec(), chunks.concat()].concat();
+        let header = chunk(b"IHDR", &[0; 13]);
+        assert!(is_animated_png(&png(&[header.clone(), chunk(b"acTL", &[0; 8]), chunk(b"IDAT", &[])])));
+        assert!(!is_animated_png(&png(&[header.clone(), chunk(b"IDAT", &[]), chunk(b"acTL", &[0; 8])])));
+        assert!(!is_animated_png(&png(&[header])));
+        assert!(!is_animated_png(b"\x89PNG"));
+    }
+
+    #[test]
+    fn where_fileop_put_an_item_is_read_back_whatever_its_name() {
+        let (from, to) = (Path::new("/home/a/季報 2.pdf"), Path::new("/home/b/new\nline 100%.pdf"));
+        let line = format!(
+            "{} {} {}",
+            crate::browse::PLACED,
+            gio::File::for_path(from).uri(),
+            gio::File::for_path(to).uri()
+        );
+        assert_eq!(placed(&line), Some((from.to_owned(), to.to_owned())));
+        assert_eq!(placed("120 4096"), None);
+        assert_eq!(placed(&format!("{line} file:///extra")), None);
+    }
+
+    #[test]
+    fn a_mounted_folder_is_found_without_following_links() {
+        let dir = std::env::temp_dir().join(format!("nekoland-mount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::os::unix::fs::symlink("/proc", dir.join("a/proc")).unwrap();
+        assert_eq!(mount_in(&dir), None);
+        // /proc is a file system of its own, mounted on the root's.
+        assert_eq!(mount_in(Path::new("/proc")), Some(PathBuf::from("/proc")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mount_is_found_in_the_kernels_list_by_whole_folders() {
+        let list = concat!(
+            "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n",
+            "40 22 8:1 /srv/photos /home/a/My\\040Photos/2024 rw shared:1 - ext4 /dev/sda1 rw\n",
+            "41 22 0:50 / /home/a/bc rw - tmpfs tmpfs rw\n",
+        )
+        .as_bytes();
+        let bound = Some(PathBuf::from("/home/a/My Photos/2024"));
+        assert_eq!(mount_under(list, Path::new("/home/a/My Photos")), bound);
+        assert_eq!(mount_under(list, Path::new("/home/a/My Photos/2024")), bound);
+        assert_eq!(mount_under(list, Path::new("/home/a/b")), None);
+        assert_eq!(mount_under(list, Path::new("/home/a/bc")), Some(PathBuf::from("/home/a/bc")));
     }
 }

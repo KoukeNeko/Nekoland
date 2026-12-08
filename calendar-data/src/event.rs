@@ -209,8 +209,17 @@ fn clean(text: &str, newline: &str) -> String {
     text.replace(['\t', '\r'], " ").replace('\n', newline)
 }
 
-fn clock_text((hour, minute): (u32, u32)) -> String {
+pub fn clock_text((hour, minute): (u32, u32)) -> String {
     format!("{hour:02}:{minute:02}")
+}
+
+/// When an event is, as a list says it.
+pub fn when_text(event: &Event) -> String {
+    match (event.start, event.end) {
+        (None, _) => "整天".into(),
+        (Some(start), Some(end)) => format!("{} – {}", clock_text(start), clock_text(end)),
+        (Some(start), None) => clock_text(start),
+    }
 }
 
 fn parse_clock(text: &str) -> Option<(u32, u32)> {

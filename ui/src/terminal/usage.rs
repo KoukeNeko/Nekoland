@@ -72,7 +72,7 @@ fn session_file(session: &str, extension: &str) -> Option<PathBuf> {
 
 /// Writes beside and moves over, flushed first, so that the window never reads half a file. The part is named by this
 /// process, so that a status line and a hook that run at once do not write into one another's.
-fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

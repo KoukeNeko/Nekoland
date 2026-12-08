@@ -3337,7 +3337,7 @@ impl Nekoland {
             }
             Tile::Window { window, .. } => self.restore_from_dock(&window),
             Tile::Stack { index, .. } => self.open_stack(index),
-            Tile::Trash { .. } => open_uri("trash:///"),
+            Tile::Trash { .. } => config::open_uri("trash:///"),
             Tile::Media(_) => self.toggle_media_card(),
             Tile::Separator(_) => {}
         }
@@ -3483,7 +3483,7 @@ impl Nekoland {
                     reveal_path(&stack.folder());
                 }
             }
-            DockCommand::OpenTrash => open_uri("trash:///"),
+            DockCommand::OpenTrash => config::open_uri("trash:///"),
             // Asked first, in a dialog of its own: what is in the Trash cannot come back.
             DockCommand::EmptyTrash => config::spawn("nekoland-confirm empty-trash"),
             DockCommand::Position(side) => {
@@ -4365,7 +4365,7 @@ impl Nekoland {
 
     /// Starts an application from its desktop entry, or by its ID when it has none.
     pub fn launch_app(&mut self, app_id: &str) {
-        config::spawn(&self.launch_command(app_id));
+        config::spawn_asked(&self.launch_command(app_id));
     }
 
     /// The command that starts an application: its desktop entry's, or its ID.
@@ -4467,11 +4467,12 @@ fn file_op(verb: &str, paths: &[PathBuf], folder: &Path) {
     if paths.is_empty() {
         return;
     }
-    let spawned = std::process::Command::new("nekoland-fileop")
-        .arg(verb)
-        .arg(folder)
-        .args(paths)
-        .spawn();
+    let spawned = config::reaped(
+        std::process::Command::new("nekoland-fileop")
+            .arg(verb)
+            .arg(folder)
+            .args(paths),
+    );
     if let Err(err) = spawned {
         tracing::warn!("nekoland-fileop: {err}");
     }
@@ -4487,23 +4488,21 @@ pub(crate) fn reveal_path(path: &Path) {
 /// be named anything.
 pub(crate) fn ask_file_manager(method: &str, paths: &[PathBuf]) {
     let uris: Vec<String> = paths.iter().map(|path| gio::File::for_path(path).uri().into()).collect();
-    let spawned = std::process::Command::new("gdbus")
-        .args(["call", "--session", "--dest", "org.freedesktop.FileManager1"])
-        .args(["--object-path", "/org/freedesktop/FileManager1"])
-        .args(["--method", &format!("org.freedesktop.FileManager1.{method}")])
-        .args([uris.to_variant().print(false).as_str(), "''"])
-        .spawn();
+    config::mark_started();
+    let spawned = config::reaped(
+        std::process::Command::new("gdbus")
+            .args(["call", "--session", "--dest", "org.freedesktop.FileManager1"])
+            .args(["--object-path", "/org/freedesktop/FileManager1"])
+            .args(["--method", &format!("org.freedesktop.FileManager1.{method}")])
+            .args([uris.to_variant().print(false).as_str(), "''"]),
+    );
     if let Err(err) = spawned {
         tracing::warn!("gdbus: {err}");
     }
 }
 
 pub(crate) fn open_path(path: &Path) {
-    open_uri(&gio::File::for_path(path).uri());
-}
-
-fn open_uri(uri: &str) {
-    config::open_uri(uri);
+    config::open_uri(&gio::File::for_path(path).uri());
 }
 
 /// The local files in a `text/uri-list`, as dragged out of a file manager.

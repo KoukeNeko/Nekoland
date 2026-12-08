@@ -128,8 +128,8 @@ pub fn scene_elements(
 ) -> Result<Vec<SceneElement>, Box<dyn std::error::Error>> {
     let scale = output.current_scale().fractional_scale();
     // Locked, the locker's surface is all there is, under a shortcut opened over it; until
-    // it has one, the clear colour.
-    if state.lock.is_some() {
+    // it has one, the clear colour. So too before a session that starts locked is locked.
+    if state.is_locked() {
         let output_loc = state.space.output_geometry(output).ok_or("output is not mapped")?.loc;
         let mut elements: Vec<SceneElement> = state
             .lock_guests()

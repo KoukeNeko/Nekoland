@@ -7,10 +7,10 @@ use smithay::{
     delegate_pointer_constraints, delegate_relative_pointer, delegate_xdg_activation,
     delegate_xdg_decoration,
     desktop::{PopupKind, PopupManager},
-    input::pointer::PointerHandle,
+    input::{pointer::PointerHandle, Seat},
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
-        wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle},
+        wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, DisplayHandle, Resource},
     },
     utils::{Logical, Point, Rectangle},
     wayland::{
@@ -23,6 +23,7 @@ use smithay::{
         },
         pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler, PointerConstraintsState},
         relative_pointer::RelativePointerManagerState,
+        seat::WaylandFocus,
         security_context::SecurityContextState,
         session_lock::SessionLockManagerState,
         input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopupSurface},
@@ -44,10 +45,10 @@ use smithay::{
     },
 };
 
-use crate::{state::unsandboxed, Nekoland};
+use crate::{config, state::unsandboxed, Nekoland};
 
 /// How long after it was made a client may still use a token to bring a window forward.
-const ACTIVATION_TOKEN_LIFETIME_SECS: u64 = 10;
+pub(crate) const ACTIVATION_TOKEN_LIFETIME_SECS: u64 = 10;
 
 /// The state of these protocols; most of it only has to stay alive.
 pub struct Protocols {
@@ -136,12 +137,35 @@ impl XdgActivationHandler for Nekoland {
         &mut self.protocols.xdg_activation
     }
 
+    // A program in the background may not take the keyboard from the one being typed into:
+    // only the program with it hands a token on, made from input it had since it got it. One
+    // without it comes forward only when the user just had Nekoland ask a program to show
+    // something, and then once.
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        self.forget_old_tokens();
+        let Some(client) = data.surface.as_ref().and_then(|surface| surface.client()) else {
+            return false;
+        };
+        if !self.client_has_keyboard(&client.id()) {
+            return config::take_started(ACTIVATION_TOKEN_LIFETIME_SECS);
+        }
+        let keyboard = self.seat.get_keyboard();
+        let (Some((serial, seat)), Some(keyboard)) = (data.serial, keyboard) else {
+            return false;
+        };
+        Seat::<Self>::from_resource(&seat).is_some_and(|seat| seat == self.seat)
+            && keyboard.last_enter().is_some_and(|entered| serial.is_no_older_than(&entered))
+    }
+
     fn request_activation(
         &mut self,
-        _token: XdgActivationToken,
+        token: XdgActivationToken,
         data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
+        // A token brings one window forward once.
+        self.protocols.xdg_activation.remove_token(&token);
+        self.forget_old_tokens();
         if data.timestamp.elapsed().as_secs() >= ACTIVATION_TOKEN_LIFETIME_SECS {
             return;
         }
@@ -151,6 +175,24 @@ impl XdgActivationHandler for Nekoland {
     }
 }
 delegate_xdg_activation!(Nekoland);
+
+impl Nekoland {
+    /// Lets go of the tokens no longer young enough to be used, as those never used stay.
+    fn forget_old_tokens(&mut self) {
+        self.protocols
+            .xdg_activation
+            .retain_tokens(|_, data| data.timestamp.elapsed().as_secs() < ACTIVATION_TOKEN_LIFETIME_SECS);
+    }
+
+    /// Whether the window with the keyboard is `client`'s, which may then bring its others forward.
+    pub fn client_has_keyboard(&self, client: &ClientId) -> bool {
+        self.seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .and_then(|focus| focus.wl_surface().and_then(|surface| surface.client()))
+            .is_some_and(|focused| focused.id() == *client)
+    }
+}
 
 impl FractionalScaleHandler for Nekoland {
     fn new_fractional_scale(&mut self, surface: WlSurface) {

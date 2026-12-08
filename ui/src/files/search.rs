@@ -215,6 +215,10 @@ mod tests {
         std::fs::write(dir.join(".hidden/季報 2.pdf"), "").unwrap();
         let found = Rc::new(RefCell::new(Vec::new()));
         let done = Rc::new(Cell::new(false));
+        // Held from the start, as the app's main loop holds it: unowned, the walk's thread would
+        // run the callback itself, where it is not waited for, and the last batch would be lost.
+        let context = glib::MainContext::default();
+        let _owned = context.acquire().expect("the default main context is free");
         let _walk = {
             let (found, done) = (found.clone(), done.clone());
             walk(
@@ -227,7 +231,6 @@ mod tests {
                 },
             )
         };
-        let context = glib::MainContext::default();
         while !done.get() {
             context.iteration(true);
         }

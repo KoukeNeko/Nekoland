@@ -116,8 +116,9 @@ const DAY_PARTS: [(&str, u32); 8] = [
     ("半夜", 0),
 ];
 
-/// A clock time at `at`: 「下午3點」「3:30」「2pm」「at noon」, with how many characters it is.
-fn time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
+/// A clock time at `at`: 「下午3點」「3:30」「2pm」「at noon」, with how many characters it is
+/// and whether it says which half of the day it is in.
+fn time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize, bool)> {
     let mut cursor = at;
     let mut part: Option<&str> = None;
     for (name, _) in DAY_PARTS {
@@ -131,19 +132,20 @@ fn time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
         cursor += skip;
     }
     if first_word(chars, cursor, &["noon"]).is_some() {
-        return Some(((NOON, 0), cursor + 4 - at));
+        return Some(((NOON, 0), cursor + 4 - at, true));
     }
     if first_word(chars, cursor, &["midnight"]).is_some() {
-        return Some(((0, 0), cursor + 8 - at));
+        return Some(((0, 0), cursor + 8 - at, true));
     }
     let Some((hour, digits)) = number_at(chars, cursor) else {
         // A day part alone is a time of its own.
         let (_, hour) = DAY_PARTS.iter().find(|(name, _)| Some(*name) == part)?;
-        return Some(((*hour, 0), cursor - at));
+        return Some(((*hour, 0), cursor - at, true));
     };
     let mut end = cursor + digits;
     let mut minute = DEFAULT_MINUTES;
     let mut marked = false;
+    let mut half = part.is_some();
     match chars.get(end) {
         Some(':' | '：') => {
             let (found, length) = number_at(chars, end + 1).filter(|(_, length)| *length == 2)?;
@@ -180,6 +182,7 @@ fn time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
             }
             end += 2;
             marked = true;
+            half = true;
         }
     }
     // A bare number is a time only where a word before it says so.
@@ -190,7 +193,7 @@ fn time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
     if let Some(name) = part {
         hour = in_day_part(name, hour);
     }
-    minutes_of(hour, minute).map(|time| (time, end - at))
+    minutes_of(hour, minute).map(|time| (time, end - at, half))
 }
 
 fn range_at(chars: &[char], at: usize) -> Option<(Token, usize)> {
@@ -198,7 +201,7 @@ fn range_at(chars: &[char], at: usize) -> Option<(Token, usize)> {
     if let Some(skip) = first_word(chars, cursor, &["from "]) {
         cursor += skip;
     }
-    let (start, length) = bare_time_at(chars, cursor)?;
+    let (start, length, _) = bare_time_at(chars, cursor)?;
     cursor += length;
     let joined = ["到", "至", "~", "-", "–", " to ", " until ", "-"].iter().find_map(|word| {
         let word_length = word.chars().count();
@@ -206,21 +209,25 @@ fn range_at(chars: &[char], at: usize) -> Option<(Token, usize)> {
         (found == *word).then_some(word_length)
     })?;
     cursor += joined;
-    let (end, length) = bare_time_at(chars, cursor)?;
-    Some((Token::Range(start, after(start, end)), cursor + length - at))
+    let (end, length, half) = bare_time_at(chars, cursor)?;
+    let end = if half { end } else { after(start, end) };
+    Some((Token::Range(start, end), cursor + length - at))
 }
 
-/// The end of a range, which is the afternoon where saying so was left out: 3pm to 4 ends at 4pm.
+/// The end of a range, which is the afternoon where saying so was left out: 3pm to 4 ends at
+/// 4pm. One that is still not after the start then runs past midnight: 10pm to 1 ends at 1.
 fn after(start: (u32, u32), end: (u32, u32)) -> (u32, u32) {
-    if end <= start && end.0 < NOON {
-        (end.0 + NOON, end.1)
+    let afternoon = (end.0 + NOON, end.1);
+    if end <= start && end.0 < NOON && afternoon > start {
+        afternoon
     } else {
         end
     }
 }
 
-/// A time in a range, where a bare number is an hour.
-fn bare_time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
+/// A time in a range, where a bare number is an hour, and whether it says which half of the
+/// day it is in.
+fn bare_time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize, bool)> {
     if let Some(found) = time_at(chars, at) {
         return Some(found);
     }
@@ -229,7 +236,7 @@ fn bare_time_at(chars: &[char], at: usize) -> Option<((u32, u32), usize)> {
     if matches!(chars.get(at + length), Some('點' | '点' | '時')) {
         length += 1;
     }
-    minutes_of(hour, 0).map(|time| (time, length))
+    minutes_of(hour, 0).map(|time| (time, length, false))
 }
 
 fn length_at(chars: &[char], at: usize) -> Option<(Token, usize)> {
@@ -415,7 +422,7 @@ fn token_at(chars: &[char], at: usize, today: Date) -> Option<(Token, usize)> {
         .or_else(|| range_at(chars, at))
         .or_else(|| from_now_at(chars, at))
         .or_else(|| day_at(chars, at, today))
-        .or_else(|| time_at(chars, at).map(|(time, length)| (Token::Time(time), length)))
+        .or_else(|| time_at(chars, at).map(|(time, length, _)| (Token::Time(time), length)))
         .or_else(|| length_at(chars, at))
 }
 
@@ -547,6 +554,18 @@ mod tests {
         // A range that already runs forward is left as it is.
         let parsed = parse_it("meeting 10:00-11:30");
         assert_eq!(parsed.end, Some((11, 30)));
+    }
+
+    #[test]
+    fn a_range_runs_past_midnight_where_it_says_so() {
+        let parsed = parse_it("Party 10pm to 1am");
+        assert_eq!((parsed.start, parsed.end), (Some((22, 0)), Some((1, 0))));
+        let parsed = parse_it("Party 11pm to midnight");
+        assert_eq!((parsed.start, parsed.end), (Some((23, 0)), Some((0, 0))));
+        let parsed = parse_it("Party 10pm to 1");
+        assert_eq!(parsed.end, Some((1, 0)));
+        let parsed = parse_it("Dinner 8pm to 9");
+        assert_eq!(parsed.end, Some((21, 0)));
     }
 
     #[test]

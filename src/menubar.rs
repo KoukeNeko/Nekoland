@@ -1445,6 +1445,11 @@ impl Nekoland {
     pub fn set_app_menu_address(&mut self, surface: &WlSurface, address: AppMenuAddress) {
         self.menu_bar.addresses.retain(|surface, _| surface.alive());
         self.menu_bar.addresses.insert(surface.clone(), address.clone());
+        // The menus of windows gone go with them, or each program started leaves its own.
+        let bar = &mut self.menu_bar;
+        bar.app_menus.retain(|kept, _| {
+            bar.addresses.values().chain(bar.x11_addresses.values()).any(|known| known == kept)
+        });
         if let Some(bus) = &self.menu_bar.bus {
             bus.send(Request::AppMenus(address));
         }
@@ -2988,8 +2993,8 @@ impl Nekoland {
             Command::Sleep => self.sleep(),
             Command::Lock => self.lock_screen(),
             // Asked first, in a dialog of its own: these lose what is not saved.
-            Command::Settings => config::spawn("nekoland-settings"),
-            Command::SettingsPage(page) => config::spawn(&format!("NEKOLAND_SETTINGS_PAGE={page} nekoland-settings")),
+            Command::Settings => config::spawn_asked("nekoland-settings"),
+            Command::SettingsPage(page) => config::spawn_asked(&format!("NEKOLAND_SETTINGS_PAGE={page} nekoland-settings")),
             Command::Restart => config::spawn("nekoland-confirm restart"),
             Command::ShutDown => config::spawn("nekoland-confirm shutdown"),
             Command::LogOut => config::spawn("nekoland-confirm logout"),
@@ -3095,7 +3100,7 @@ impl Nekoland {
             Command::Dock(command) => self.run_dock_command(command),
             Command::Desktop(command) => self.run_desktop_command(command),
             Command::Apps(command) => self.run_apps_command(command),
-            Command::Spawn(command) => config::spawn(&command),
+            Command::Spawn(command) => config::spawn_asked(&command),
             Command::ShowDesktop => self.toggle_show_desktop(),
         }
     }

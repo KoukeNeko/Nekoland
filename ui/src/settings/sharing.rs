@@ -64,11 +64,43 @@ pub(crate) fn sync_firewall(user: Option<&str>) -> glib::ExitCode {
     }
 }
 
+/// Where install.sh puts Settings, root's.
+const INSTALLED: &str = "/usr/local/bin/nekoland-settings";
+
+/// Whether `program` is there, root's, and changed by no one else.
+fn root_only(program: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(program).is_ok_and(|file| file.is_file() && file.uid() == 0 && file.mode() & 0o022 == 0)
+}
+
+/// Tells the person, from `parent`, once something is shared, when the firewall was set
+/// only for now: `watch_firewall` keeps it so only for Settings as installed, and says so
+/// as root, where no one sees it.
+pub(crate) fn tell_firewall_unwatched(parent: &impl IsA<gtk::Widget>) {
+    if !root_only(Path::new(INSTALLED)) {
+        alert::notice(parent, "防火牆設定不會自動更新", Some("請先以安裝程式安裝 Nekoland，才能自動設定防火牆。"));
+    }
+}
+
 /// The system units that run this again for `user`: a path unit on what is watched, and
 /// the service it starts, at boot too. Written, and started, only when they change.
 fn watch_firewall(user: &str, home: &Path) -> std::io::Result<()> {
     let name = format!("nekoland-firewall-{user}");
-    let program = std::env::current_exe()?;
+    let dir = Path::new("/etc/systemd/system");
+    // What root runs on its own, whenever a file the person can change changes, is only ever
+    // the program the installer put where only root can change it.
+    if !root_only(Path::new(INSTALLED)) {
+        // Units from before may start a copy anyone could change: they go.
+        let units = [format!("{name}.path"), format!("{name}.service")];
+        if units.iter().any(|unit| dir.join(unit).exists()) {
+            Command::new("systemctl").args(["disable", "--now"]).args(&units).status()?;
+            for unit in &units {
+                let _ = std::fs::remove_file(dir.join(unit));
+            }
+            Command::new("systemctl").arg("daemon-reload").status()?;
+        }
+        return Err(std::io::Error::other("請先以安裝程式安裝 Nekoland，才能自動設定防火牆。"));
+    }
     let sunshine = home.join(".config/sunshine/sunshine.conf");
     let watched: String = FIREWALL_WATCHED
         .iter()
@@ -79,8 +111,7 @@ fn watch_firewall(user: &str, home: &Path) -> std::io::Result<()> {
         (
             format!("{name}.service"),
             format!(
-                "# Written by Nekoland's Settings.\n[Unit]\nDescription=Let what {user} shares through the firewall, from the LAN\n\n[Service]\nType=oneshot\nExecStart=\"{}\" {FIREWALL_FLAG} {user}\n\n[Install]\nWantedBy=multi-user.target\n",
-                program.display()
+                "# Written by Nekoland's Settings.\n[Unit]\nDescription=Let what {user} shares through the firewall, from the LAN\n\n[Service]\nType=oneshot\nExecStart=\"{INSTALLED}\" {FIREWALL_FLAG} {user}\n\n[Install]\nWantedBy=multi-user.target\n"
             ),
         ),
         (
@@ -88,7 +119,6 @@ fn watch_firewall(user: &str, home: &Path) -> std::io::Result<()> {
             format!("# Written by Nekoland's Settings.\n[Unit]\nDescription=Watch what {user} shares, for the firewall\n\n[Path]\n{watched}\n[Install]\nWantedBy=multi-user.target\n"),
         ),
     ];
-    let dir = Path::new("/etc/systemd/system");
     let mut changed = false;
     for (unit, text) in &units {
         let path = dir.join(unit);
@@ -252,7 +282,7 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
             install.set_sensitive(false);
             missing.set_subtitle("正在安裝");
             // Installed off, as Sunshine is: the switch is what lets others in.
-            let script = format!("set -e\n{} install {}\nsystemctl disable --now xrdp\n", apt::APT_GET[..apt::APT_GET.len() - 2].join(" "), XRDP_PACKAGES.join(" "));
+            let script = format!("set -e\n{} install {}\nsystemctl disable --now xrdp\n", apt::quiet_apt_get().join(" "), XRDP_PACKAGES.join(" "));
             let show = show.clone();
             as_root("安裝 xrdp", &["sh", "-c", &script], None, move |worked| {
                 show();
@@ -275,7 +305,7 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
                 let verb = if purge { "purge" } else { "remove" };
                 let script = format!(
                     "set -e\n{} {verb} {}\n{}",
-                    apt::APT_GET[..apt::APT_GET.len() - 2].join(" "),
+                    apt::quiet_apt_get().join(" "),
                     XRDP_PACKAGES.join(" "),
                     firewall_sync()
                 );
@@ -307,11 +337,14 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
         row.set_sensitive(false);
         let show = show.clone();
         let script = format!("set -e\nsystemctl {verb} --now xrdp\n{}", firewall_sync());
+        let (row, on) = (row.clone(), row.is_active());
         match sudo(reason, &["sh", "-c", &script], gio::SubprocessFlags::NONE) {
             // Turned down or failed, the switch goes back to what xrdp is.
             Ok(sudo) => sudo.wait_check_async(gio::Cancellable::NONE, move |result| {
-                if let Err(err) = result {
-                    eprintln!("systemctl {verb} xrdp: {err}");
+                match result {
+                    Err(err) => eprintln!("systemctl {verb} xrdp: {err}"),
+                    Ok(()) if on => tell_firewall_unwatched(&row),
+                    Ok(()) => {}
                 }
                 show();
             }),
@@ -436,7 +469,7 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
             install.set_sensitive(false);
             missing.set_subtitle("正在安裝");
             // Installing starts it; sharing is what the switch turns on.
-            let apt = apt::APT_GET[..apt::APT_GET.len() - 2].join(" ");
+            let apt = apt::quiet_apt_get().join(" ");
             let script = format!("set -e\n{apt} install samba\nsystemctl disable --now smbd\n");
             let show = show.clone();
             as_root("安裝 Samba", &["sh", "-c", &script], None, move |worked| {
@@ -461,7 +494,7 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
             alert::confirm_removal(remove, "移除 Samba？", "一併移除設定", move |purge| {
                 service.set_sensitive(false);
                 service.set_subtitle("正在移除");
-                let apt = apt::APT_GET[..apt::APT_GET.len() - 2].join(" ");
+                let apt = apt::quiet_apt_get().join(" ");
                 let firewall = firewall_sync();
                 let script = if purge {
                     format!("{UNSHARE_FOLDER}{apt} purge samba\n{UNSHARE_SETUP}{firewall}")
@@ -500,7 +533,9 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
             let script = format!("{SHARE_FOLDER}{}", firewall_sync());
             let args = ["sh", "-c", script.as_str(), "sh", user.as_str(), folder.as_str(), share.as_str()];
             as_root("開啟檔案共享", &args, Some(format!("{typed}\n{typed}\n")), move |worked| {
-                if !worked {
+                if worked {
+                    tell_firewall_unwatched(&page);
+                } else {
                     alert::notice(&page, "無法開啟檔案共享", None);
                 }
                 show();
@@ -586,8 +621,11 @@ pub(crate) fn ssh_row(unit: &'static str) -> adw::SwitchRow {
         let args = ["sh", "-c", script.as_str()];
         let reason = if row.is_active() { "開啟遠端登入" } else { "關閉遠端登入" };
         row.set_sensitive(false);
-        let (row, showing) = (row.clone(), showing.clone());
-        as_root(reason, &args, None, move |_| {
+        let (row, showing, on) = (row.clone(), showing.clone(), row.is_active());
+        as_root(reason, &args, None, move |worked| {
+            if worked && on {
+                tell_firewall_unwatched(&row);
+            }
             showing.set(true);
             row.set_active(running());
             showing.set(false);
@@ -601,6 +639,18 @@ pub(crate) fn ssh_row(unit: &'static str) -> adw::SwitchRow {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn roots_units_start_only_what_root_alone_can_change() {
+        assert!(!root_only(Path::new("/nonexistent/nekoland-settings")));
+        let path = std::env::temp_dir().join(format!("nekoland-root-only-{}", std::process::id()));
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let open = root_only(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!open, "anyone may change it");
+        assert!(root_only(Path::new("/bin/sh")));
+    }
 
     #[test]
     fn sshds_ports_stop_at_a_match_block() {

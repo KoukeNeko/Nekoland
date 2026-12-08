@@ -19,7 +19,7 @@ use adw::prelude::*;
 use calendar_data::{
     calendars::{self, color_of, CalendarInfo, HOLIDAYS},
     date::{Date, WEEKDAY_NAMES},
-    event::{self, on_day, Event, Kind, Repeat},
+    event::{self, on_day, when_text, Event, Kind, Repeat},
     holidays, lunar, natural,
 };
 use gtk::{gdk, gio, glib, pango};
@@ -81,19 +81,6 @@ fn rgba_of((red, green, blue): (f64, f64, f64)) -> gdk::RGBA {
 
 fn rgb_of(color: &gdk::RGBA) -> (f64, f64, f64) {
     (f64::from(color.red()), f64::from(color.green()), f64::from(color.blue()))
-}
-
-fn clock_text((hour, minute): (u32, u32)) -> String {
-    format!("{hour:02}:{minute:02}")
-}
-
-/// When an event is, as its row says it.
-fn when_text(event: &Event) -> String {
-    match (event.start, event.end) {
-        (None, _) => "整天".into(),
-        (Some(start), Some(end)) => format!("{} – {}", clock_text(start), clock_text(end)),
-        (Some(start), None) => clock_text(start),
-    }
 }
 
 fn now_hour_minute() -> (u32, u32) {

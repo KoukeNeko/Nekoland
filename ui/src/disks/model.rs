@@ -93,7 +93,6 @@ pub struct Disk {
     pub read_only: bool,
     pub tran: String,
     pub table: Option<String>,
-    pub sector: u64,
     pub backing: Option<String>,
     pub parts: Vec<Part>,
 }
@@ -194,7 +193,7 @@ fn used_in(node: &Value) -> Option<u64> {
     number(node, "fsused").or_else(|| node.get("children")?.as_array()?.iter().find_map(used_in))
 }
 
-fn part_of(node: &Value, sector: u64) -> Part {
+fn part_of(node: &Value) -> Part {
     let mut mounts = Vec::new();
     mounts_in(node, &mut mounts);
     let mut fstype = text(node, "fstype");
@@ -214,7 +213,8 @@ fn part_of(node: &Value, sector: u64) -> Part {
         uuid: text(node, "uuid"),
         mounts,
         size: number(node, "size").unwrap_or(0),
-        start: number(node, "start").unwrap_or(0) * sector,
+        // lsblk counts START in sectors of 512 bytes, whatever the disk's own sectors are.
+        start: number(node, "start").unwrap_or(0) * 512,
         used: used_in(node),
     }
 }
@@ -238,18 +238,17 @@ pub fn parse(lsblk: &str, backing: &HashMap<String, String>) -> Result<Vec<Disk>
             ("rom", _) if !fstype.is_empty() => None,
             _ => continue,
         };
-        let sector = number(node, "log-sec").unwrap_or(512).max(512);
         let mut parts: Vec<Part> = node
             .get("children")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|child| text(child, "type") == "part")
-            .map(|child| part_of(child, sector))
+            .map(part_of)
             .collect();
         // A filesystem with no table fills the disk.
         if parts.is_empty() && !fstype.is_empty() {
-            parts.push(part_of(node, sector));
+            parts.push(part_of(node));
         }
         let tran = text(node, "tran");
         let external = flag(node, "rm") || flag(node, "hotplug") || tran == "usb";
@@ -273,7 +272,6 @@ pub fn parse(lsblk: &str, backing: &HashMap<String, String>) -> Result<Vec<Disk>
             read_only: flag(node, "ro"),
             tran,
             table: Some(text(node, "pttype")).filter(|table| !table.is_empty()),
-            sector,
             backing: image,
             parts,
         });
@@ -393,6 +391,12 @@ mod tests {
         assert_eq!(image.parts.len(), 1);
         assert_eq!(image.parts[0].number, 0);
         assert!(image.slots().len() == 1);
+    }
+
+    #[test]
+    fn a_partition_starts_where_lsblk_says_on_a_disk_of_4k_sectors() {
+        let disks = parse(&SAMPLE.replacen("\"log-sec\":512", "\"log-sec\":4096", 1), &HashMap::new()).unwrap();
+        assert_eq!(disks[0].parts[0].start, 2048 * 512);
     }
 
     #[test]

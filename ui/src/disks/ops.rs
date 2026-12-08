@@ -81,19 +81,22 @@ impl Step {
 
 pub enum Action {
     Run(Step),
-    /// Finds the partition a table just got, which is what `{new}` in the steps after stands for.
-    FindNew { disk: String, before: Vec<String> },
+    /// Finds the partition a table just got at `start` bytes, which is what `{new}` in the steps
+    /// after stands for.
+    FindNew { disk: String, start: u64 },
 }
 
 pub struct Job {
     /// Says why the password is asked.
     pub reason: String,
     pub actions: Vec<Action>,
+    /// Whether it may be stopped partway: a file system stopped while it is being resized is lost.
+    pub interruptible: bool,
 }
 
 impl Job {
     fn new(reason: &str, steps: Vec<Step>) -> Job {
-        Job { reason: reason.into(), actions: steps.into_iter().map(Action::Run).collect() }
+        Job { reason: reason.into(), actions: steps.into_iter().map(Action::Run).collect(), interruptible: true }
     }
 }
 
@@ -145,8 +148,8 @@ fn run(job: &Job, cancel: &Cancel, events: &async_channel::Sender<Event>) -> Res
             return Err("已取消".into());
         }
         let step = match action {
-            Action::FindNew { disk, before } => {
-                found = new_part(disk, before)?;
+            Action::FindNew { disk, start } => {
+                found = new_part(disk, *start)?;
                 continue;
             }
             Action::Run(step) => step,
@@ -170,18 +173,31 @@ fn run(job: &Job, cancel: &Cancel, events: &async_channel::Sender<Event>) -> Res
     Ok(said)
 }
 
-/// The partition `disk` has that it did not before.
-fn new_part(disk: &str, before: &[String]) -> Result<String, String> {
+/// The partition of `disk` that begins at `start` bytes. Found by where it begins, as a new name
+/// could as well be a mapped or encrypted device that opened meanwhile, which mkfs must not take.
+fn new_part(disk: &str, start: u64) -> Result<String, String> {
     let _ = Command::new("udevadm").arg("settle").status();
     for _ in 0..20 {
-        let output = Command::new("lsblk").args(["-nrpo", "NAME", disk]).output().map_err(|err| err.to_string())?;
-        let now = String::from_utf8_lossy(&output.stdout).to_string();
-        if let Some(new) = now.lines().find(|line| *line != disk && !before.iter().any(|old| old == line)) {
-            return Ok(new.to_string());
+        let output = Command::new("lsblk").args(["-nrpo", "NAME,TYPE,START", disk]).env("LC_ALL", "C").output().map_err(|err| format!("lsblk: {err}"))?;
+        if !output.status.success() {
+            return Err(format!("lsblk: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        if let Some(new) = part_at(&String::from_utf8_lossy(&output.stdout), start) {
+            return Ok(new);
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     Err("找不到新的分割區".into())
+}
+
+/// The partition in lsblk's NAME,TYPE,START lines that begins at `start` bytes; lsblk counts
+/// START in sectors of 512 bytes, whatever the disk's own sectors are.
+fn part_at(listing: &str, start: u64) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (name, kind, sectors) = (fields.next()?, fields.next()?, fields.next()?.parse::<u64>().ok()?);
+        (kind == "part" && sectors * 512 == start).then(|| name.to_string())
+    })
 }
 
 fn run_step(step: &Step, reason: &str, cancel: &Cancel, events: &async_channel::Sender<Event>) -> Result<String, String> {
@@ -427,24 +443,16 @@ fn parted_fs(fstype: &str) -> &'static str {
 pub fn create(disk: &Disk, start: u64, size: u64, fstype: &str, label: &str) -> Job {
     let end = start + size - 1;
     let name = if disk.table.as_deref() == Some("gpt") { if label.trim().is_empty() { "partition" } else { label.trim() } } else { "primary" };
-    let before = lsblk_names(&disk.path);
     Job {
         reason: format!("新增分割區於「{}」", disk.title()),
         actions: vec![
             Action::Run(Step::root(&["parted", "-s", &disk.path, "unit", "B", "mkpart", name, parted_fs(fstype), &format!("{start}B"), &format!("{end}B")])),
-            Action::FindNew { disk: disk.path.clone(), before },
+            Action::FindNew { disk: disk.path.clone(), start },
             Action::Run(root_args(mkfs_argv(fstype, label, "{new}"))),
             Action::Run(Step::root(&["udevadm", "settle"]).tolerated()),
         ],
+        interruptible: true,
     }
-}
-
-fn lsblk_names(disk: &str) -> Vec<String> {
-    Command::new("lsblk")
-        .args(["-nrpo", "NAME", disk])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect())
-        .unwrap_or_default()
 }
 
 /// How a file system is resized.
@@ -522,7 +530,8 @@ pub fn resize(disk: &Disk, part: &Part, kind: Resize, new_size: u64) -> Job {
         steps.push(table);
     }
     steps.push(Step::root(&["partprobe", &disk.path]).tolerated());
-    Job::new(&format!("調整「{}」大小", part.label()), steps)
+    // resize2fs or ntfsresize stopped partway leaves the file system broken.
+    Job { interruptible: false, ..Job::new(&format!("調整「{}」大小", part.label()), steps) }
 }
 
 /// The command that checks the file system of `part`, or None for one that has none.
@@ -544,15 +553,18 @@ pub fn check(part: &Part) -> Option<Job> {
 pub fn image_create(disk: &Disk, file: &Path, zstd: bool) -> Job {
     let owner = format!("{}:{}", unsafe { libc::getuid() }, unsafe { libc::getgid() });
     let copy = if zstd {
-        "zstd -T0 -q -c -- \"$1\" > \"$2\""
+        "zstd -T0 -q -c -- \"$1\" > \"$t\""
     } else {
-        "dd if=\"$1\" of=\"$2\" bs=4M status=none conv=fsync"
+        "dd if=\"$1\" of=\"$t\" bs=4M status=none conv=fsync"
     };
-    // A failed or cancelled copy takes its partial file, which root owns, away with it. The copy
-    // runs in the background because sh only runs a trap at once while it waits for one.
+    // Root writes only a new file of its own beside the chosen one, so a link left at that name is
+    // not written through, and renames it over the name once the copy is whole: an older image
+    // there is kept when this one fails. A failed or cancelled copy takes its partial file away.
+    // The copy runs in the background because sh only runs a trap at once while it waits for one.
     let script = format!(
-        "trap 'kill $! 2>/dev/null; wait; rm -f \"$2\"; exit 1' INT TERM; \
-        {copy} & wait $! && chown \"$3\" \"$2\" || {{ rm -f \"$2\"; exit 1; }}"
+        "trap 'kill $! 2>/dev/null; wait; rm -f \"$t\"; exit 1' INT TERM; \
+        t=$(mktemp \"$2.XXXXXX\") || exit 1; \
+        {copy} & wait $! && chown -h \"$3\" \"$t\" && mv -fT \"$t\" \"$2\" || {{ rm -f \"$t\"; exit 1; }}"
     );
     Job::new(
         &format!("建立「{}」的映像檔", disk.title()),
@@ -724,7 +736,6 @@ mod tests {
             read_only: false,
             tran: String::new(),
             table: None,
-            sector: 512,
             backing: None,
             parts: Vec::new(),
         }
@@ -796,9 +807,15 @@ mod tests {
         finish(resize(&disk, &part, Resize::Ext, 32 << 20)).unwrap();
         assert!(said(&["parted", "-s", &disk.path, "unit", "B", "print"]).contains("34603007B"));
 
-        // Back it up compressed, wipe it, put it back.
+        // Back it up compressed, wipe it, put it back. A link left at the image's name is
+        // replaced, not written through.
         let image = dir.join("a.img.zst");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &image).unwrap();
         finish(image_create(&disk, &image, true)).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&image).unwrap().file_type().is_symlink());
         finish(wipe(&disk, false, None)).unwrap();
         assert!(!said(&["parted", "-s", &disk.path, "print"]).contains("gpt"));
         finish(image_restore(&image, &disk)).unwrap();
@@ -812,9 +829,28 @@ mod tests {
     }
 
     #[test]
+    fn a_new_partition_is_found_where_it_was_made() {
+        // A mapped device that opened meanwhile has no START; the partition before is elsewhere.
+        let listing = "/dev/sdb disk \n/dev/sdb1 part 2048\n/dev/mapper/luks crypt \n/dev/sdb2 part 2099200\n";
+        assert_eq!(part_at(listing, 2_099_200 * 512).as_deref(), Some("/dev/sdb2"));
+        assert_eq!(part_at(listing, 4 << 30), None);
+    }
+
+    #[test]
+    fn a_resize_cannot_be_stopped_but_a_check_can() {
+        let disk = Disk { path: "/dev/sdb".into(), kname: "sdb".into(), name: String::new(), size: 0, kind: crate::model::Kind::External,
+            read_only: false, tran: String::new(), table: None, backing: None, parts: Vec::new() };
+        let mut part = whole(&disk, "ext4");
+        part.number = 1;
+        part.size = 64 << 20;
+        assert!(!resize(&disk, &part, Resize::Ext, 32 << 20).interruptible);
+        assert!(check(&part).unwrap().interruptible);
+    }
+
+    #[test]
     fn a_label_cannot_lead_the_mount_point_elsewhere() {
         let disk = Disk { path: "/dev/sdb".into(), kname: "sdb".into(), name: String::new(), size: 0, kind: crate::model::Kind::External,
-            read_only: false, tran: String::new(), table: None, sector: 512, backing: None, parts: Vec::new() };
+            read_only: false, tran: String::new(), table: None, backing: None, parts: Vec::new() };
         let mut part = whole(&disk, "ext4");
         part.kname = "sdb1".into();
         part.path = "/dev/sdb1".into();
@@ -828,7 +864,7 @@ mod tests {
     #[test]
     fn a_failed_unmount_stops_what_overwrites_the_disk() {
         let mut disk = Disk { path: "/dev/sdb".into(), kname: "sdb".into(), name: String::new(), size: 0, kind: crate::model::Kind::External,
-            read_only: false, tran: String::new(), table: None, sector: 512, backing: None, parts: Vec::new() };
+            read_only: false, tran: String::new(), table: None, backing: None, parts: Vec::new() };
         let mut part = whole(&disk, "ext4");
         part.number = 1;
         part.path = "/dev/sdb1".into();

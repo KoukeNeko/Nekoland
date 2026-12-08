@@ -259,11 +259,9 @@ fn button(label: &str) -> gtk::Button {
         .build()
 }
 
-/// apt-get installing `packages`, without the status lines Market reads for its progress:
-/// they are the last two of its words.
+/// apt-get installing `packages`, without the status lines Market reads for its progress.
 fn apt_install(packages: &[&'static str]) -> Vec<&'static str> {
-    let quiet = &apt::APT_GET[..apt::APT_GET.len() - 2];
-    quiet
+    apt::quiet_apt_get()
         .iter()
         .copied()
         .chain(["install"])

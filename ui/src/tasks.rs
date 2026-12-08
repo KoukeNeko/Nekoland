@@ -1872,6 +1872,23 @@ impl Tasks {
     }
 
     fn ask_force_quit(self: &Rc<Self>, entry: Entry) {
+        /// When `pid` started, read as `proc` reads it.
+        fn start_of(pid: i32) -> Option<u64> {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let (_, fields) = proc::parse_stat(&stat)?;
+            fields.get(19)?.parse().ok()
+        }
+        // When each process started, as last read: one that ends while the question is open
+        // may leave its number to another, which is then left alone.
+        let started: Vec<(i32, u64)> = {
+            let readings = self.procs.borrow();
+            readings
+                .last
+                .iter()
+                .filter(|proc| entry.pids.contains(&proc.pid))
+                .map(|proc| (proc.pid, proc.started))
+                .collect()
+        };
         alert::confirm(
             &self.window,
             &format!("強制結束「{}」？", entry.name),
@@ -1885,7 +1902,15 @@ impl Tasks {
                         .app
                         .as_ref()
                         .is_some_and(|app| ipc::msg(&format!("force-quit-app {app}")).is_some());
-                    if killed || tasks.signal(&entry, libc::SIGKILL) {
+                    let same = Entry {
+                        pids: started
+                            .iter()
+                            .filter(|(pid, at)| start_of(*pid) == Some(*at))
+                            .map(|(pid, _)| *pid)
+                            .collect(),
+                        ..entry.clone()
+                    };
+                    if killed || tasks.signal(&same, libc::SIGKILL) {
                         tasks.collapse(&entry);
                     }
                 }

@@ -4,6 +4,9 @@
 
 use std::{collections::HashMap, path::PathBuf};
 
+// The same folder Calendar keeps its events in, with a relative XDG_DATA_HOME passed over as
+// the spec says.
+use calendar_data::event::data_dir;
 use gtk::{gio, prelude::*};
 
 use serde::{Deserialize, Serialize};
@@ -75,13 +78,6 @@ impl Copied {
         let kind = self.picture.as_ref()?.extension()?.to_str()?;
         Some(format!("image/{kind}"))
     }
-}
-
-fn data_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
-    Some(base.join("nekoland"))
 }
 
 fn read<T: for<'a> Deserialize<'a> + Default>(name: &str) -> T {

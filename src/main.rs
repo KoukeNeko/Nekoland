@@ -225,6 +225,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // headless one leaves the D-Bus services to the session at the computer.
     let owns_session = !headless && (!nested || data.remote);
     data.keeps_lock = !headless && !nested;
+    // A remote session is open to whoever can connect to Sunshine: it starts locked, for the
+    // account's password. One at the computer that ended locked starts locked too, or
+    // autologin would open it. Until a locker has locked it, it is kept as locked from the
+    // first frame and key, before anything starts behind it.
+    data.must_lock = headless || data.keeps_lock && lock::ended_locked();
     if owns_session {
         // Portals pick their backends by the desktop's name.
         std::env::set_var("XDG_CURRENT_DESKTOP", "Nekoland");
@@ -354,11 +359,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config::spawn("nekoland-store --choose-browser");
         // The servers set to mount at login; it ends once they are, or after a few minutes.
         config::spawn("nekoland-files --mount-servers");
-        // A remote session is open to whoever can connect to Sunshine: it starts locked, for
-        // the account's password. One at the computer that ended locked starts locked too,
-        // or autologin would open it.
-        if headless || data.keeps_lock && lock::ended_locked() {
+        if data.must_lock {
             data.lock_screen();
+            lock::lock_until_locked(&data.loop_handle);
         }
         let config = &data.config;
         let mut apps = config.autostart.clone();

@@ -81,7 +81,110 @@ fn picture() -> PathBuf {
 }
 
 fn logs_in_by_itself(login: &str) -> bool {
-    std::fs::read_to_string(AUTOLOGIN).is_ok_and(|text| text.contains(&format!("--autologin {login} ")))
+    // Unquoted too, as drop-ins written before the quoting have it, until install.sh's
+    // --autologin-refresh writes them again.
+    let forms = [Some(login.to_string()), unit_sh_word(login)];
+    std::fs::read_to_string(AUTOLOGIN)
+        .is_ok_and(|text| forms.iter().flatten().any(|form| text.contains(&format!("--autologin {form} "))))
+}
+
+/// Where the compositor marks the session at the computer that ended locked, as src/lock.rs
+/// has it.
+fn locked_marker() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map_or_else(|| glib::home_dir().join(".local/state"), PathBuf::from)
+        .join("nekoland/locked")
+}
+
+/// Where the compositor marks it a second time, in a folder of the person's own, as
+/// src/lock.rs has it: a home folder encrypted until login hides the first mark from root, and
+/// so from getty, until then.
+const SYSTEM_STATE: &str = "/var/lib/nekoland";
+
+/// `text` as one word of the shell line inside the unit's double quotes: single-quoted for sh,
+/// then escaped for systemd, which reads `\` and `"` as escapes, `%` as a specifier and `$` as
+/// a variable before sh gets the line. None with a control character, which the line, a
+/// single one in the unit, cannot hold.
+fn unit_sh_word(text: &str) -> Option<String> {
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    let sh = format!("'{}'", text.replace('\'', "'\\''"));
+    Some(sh.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
+}
+
+/// The first console's login as a drop-in for getty@tty1: `login` logged in by itself, but
+/// for a session that ended locked, marked at `marker` or in `SYSTEM_STATE`, which asks for
+/// the password instead. Logged in by itself, Ctrl+C held through the shell's startup files
+/// would leave a prompt that can take the mark away, and the lock with it. None for a
+/// relative `marker`, or a name or path the unit's line cannot hold.
+fn autologin_dropin(login: &str, marker: &str) -> Option<String> {
+    if !marker.starts_with('/') {
+        return None;
+    }
+    let (home, system, login) =
+        (unit_sh_word(marker)?, unit_sh_word(&format!("{SYSTEM_STATE}/{login}/locked"))?, unit_sh_word(login)?);
+    Some(format!(
+        // systemd puts in ${TERM}, as it does the stock unit's $TERM. With the boot splash,
+        // plymouth is only deactivated and tty1 left in graphics mode on its last frame, as
+        // install-splash.sh sets up for autologin, so the password prompt quits it first to
+        // bring the text console back; without plymouth running, the quit just fails. The
+        // prompt has the stock unit's -o, which systemd's \\ makes `-p -- \u` for agetty.
+        "[Service]\nExecStart=\nExecStart=-/bin/sh -c \"if [ -e {home} ] || [ -e {system} ]; \
+         then /usr/bin/plymouth quit 2>/dev/null; exec /sbin/agetty -o '-p -- \\\\u' --noclear %I ${{TERM}}; fi; \
+         exec /sbin/agetty --autologin {login} --noclear %I ${{TERM}}\"\n"
+    ))
+}
+
+/// Root's script that writes the drop-in, given on its input, for login `$1`, making the
+/// person's folder in `SYSTEM_STATE` first, theirs alone, for the compositor to mark in.
+fn write_autologin() -> String {
+    format!(
+        "install -d -m 755 {SYSTEM_STATE} && install -d -m 700 \"{SYSTEM_STATE}/$1\" && chown -- \"$1:\" \"{SYSTEM_STATE}/$1\" \
+         && mkdir -p \"$(dirname {AUTOLOGIN})\" && cat > {AUTOLOGIN} && systemctl daemon-reload"
+    )
+}
+
+/// `nekoland-settings --autologin-refresh LOGIN MARKER`, run as root: see `refresh_autologin`.
+pub(crate) const AUTOLOGIN_FLAG: &str = "--autologin-refresh";
+
+/// As root, run by install.sh: writes the first console's login again as `autologin_dropin`
+/// has it now where it logs `login` in by itself, `marker` being theirs from `locked_marker`.
+/// A drop-in from an older Nekoland would log in a session that ended locked until 自動登入
+/// was turned off and on again. Another person's, or none, is left as it is.
+pub(crate) fn refresh_autologin(login: Option<&str>, marker: Option<&str>) -> glib::ExitCode {
+    use std::io::Write;
+    let (Some(login), Some(marker)) = (login, marker) else {
+        eprintln!("usage: nekoland-settings {AUTOLOGIN_FLAG} LOGIN MARKER");
+        return glib::ExitCode::FAILURE;
+    };
+    if !logs_in_by_itself(login) {
+        return glib::ExitCode::SUCCESS;
+    }
+    let Some(dropin) = autologin_dropin(login, marker) else {
+        eprintln!("{AUTOLOGIN_FLAG}: {login} or {marker} cannot be written into the unit");
+        return glib::ExitCode::FAILURE;
+    };
+    let written = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(write_autologin())
+        .args(["sh", login])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            // Dropped once written, which ends sh's input for cat.
+            if let Some(mut input) = child.stdin.take() {
+                input.write_all(dropin.as_bytes())?;
+            }
+            child.wait()
+        });
+    match written {
+        Ok(status) if status.success() => glib::ExitCode::SUCCESS,
+        done => {
+            eprintln!("{AUTOLOGIN_FLAG}: {done:?}");
+            glib::ExitCode::FAILURE
+        }
+    }
 }
 
 pub fn users_page() -> adw::PreferencesPage {
@@ -213,14 +316,22 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
                 refresh();
             };
             if row.is_active() {
-                // The login name is handed to sh as $1, never put into the script.
-                let script = format!(
-                    "mkdir -p \"$(dirname {AUTOLOGIN})\" && printf '[Service]\\nExecStart=\\nExecStart=-/sbin/agetty --autologin %s --noclear %%I $TERM\\n' \"$1\" > {AUTOLOGIN} && systemctl daemon-reload"
-                );
-                as_root("開啟自動登入", &["sh", "-c", &script, "sh", &me], None, then);
+                let marker = locked_marker();
+                let Some(dropin) = marker.to_str().and_then(|marker| autologin_dropin(&me, marker)) else {
+                    eprintln!("autologin: {me} or {} cannot be written into the unit", marker.display());
+                    return then(false);
+                };
+                // The drop-in is handed to sh on its input and the name as an argument, never
+                // put into the script.
+                as_root("開啟自動登入", &["sh", "-c", &write_autologin(), "sh", &me], Some(dropin), then);
             } else {
-                let script = format!("rm -f {AUTOLOGIN} {SPLASH_DROPINS} && systemctl daemon-reload");
-                as_root("關閉自動登入", &["sh", "-c", &script], None, then);
+                // The person's folder in SYSTEM_STATE goes with it, and the shared one once empty:
+                // rmdir leaves a folder with anything else in it.
+                let script = format!(
+                    "rm -f {AUTOLOGIN} {SPLASH_DROPINS} && systemctl daemon-reload && \
+                     {{ rm -f -- \"{SYSTEM_STATE}/$1/locked\"; rmdir -- \"{SYSTEM_STATE}/$1\" {SYSTEM_STATE} 2>/dev/null; true; }}"
+                );
+                as_root("關閉自動登入", &["sh", "-c", &script, "sh", &me], None, then);
             }
         }
     ));
@@ -592,5 +703,26 @@ mod tests {
         assert!(!is_login_name("2neko"));
         assert!(!is_login_name("ne ko"));
         assert!(!is_login_name(""));
+    }
+
+    #[test]
+    fn a_session_that_ended_locked_is_not_logged_in_by_itself() {
+        let dropin = autologin_dropin("neko", "/home/neko/.local/state/nekoland/locked").expect("a plain name and path");
+        // systemd takes the \\ to one backslash, as the stock unit's -o '-p -- \\u'.
+        assert!(dropin.contains(
+            "if [ -e '/home/neko/.local/state/nekoland/locked' ] || [ -e '/var/lib/nekoland/neko/locked' ]; \
+             then /usr/bin/plymouth quit 2>/dev/null; exec /sbin/agetty -o '-p -- \\\\u' --noclear %I ${TERM}; fi;"
+        ));
+        // As logs_in_by_itself and shell/plymouth/install-splash.sh look for it.
+        assert!(dropin.contains("--autologin 'neko' "));
+        let dropin = autologin_dropin("ne.Ko", "/home/ne ko/.local/state/nekoland/locked").expect("a name and path quoted");
+        assert!(dropin.contains("[ -e '/home/ne ko/.local/state/nekoland/locked' ] || [ -e '/var/lib/nekoland/ne.Ko/locked' ]"));
+        assert!(dropin.contains("--autologin 'ne.Ko' "));
+        // Kept from sh by its quotes and from systemd by its own escapes: \\, \", %% and $$.
+        let dropin = autologin_dropin("neko", "/home/neko/$(reboot)/100%\"'\\/locked").expect("a path quoted");
+        assert!(dropin.contains(r#"[ -e '/home/neko/$$(reboot)/100%%\"'\\''\\/locked' ]"#));
+        assert!(autologin_dropin("neko", "relative/locked").is_none());
+        assert!(autologin_dropin("neko", "/home/neko/\nlocked").is_none());
+        assert!(autologin_dropin("ne\0ko", "/home/neko/locked").is_none());
     }
 }

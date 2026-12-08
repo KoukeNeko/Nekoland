@@ -188,16 +188,17 @@ pub(crate) fn draw_glyph(cr: &Context, x: f64, center: f64, day: u32, color: (f6
 
 /// Posts a notification as `app`, with the theme's icon `icon`, for `NOTIFICATION_TIMEOUT_MS`.
 pub(crate) fn notify(app: &str, icon: &str, title: &str, body: &str) {
-    let spawned = Command::new("gdbus")
-        .args(["call", "--session", "--dest", "org.freedesktop.Notifications"])
-        .args(["--object-path", "/org/freedesktop/Notifications"])
-        .args(["--method", "org.freedesktop.Notifications.Notify"])
-        .arg(app.to_variant().print(false))
-        .args(["0", icon])
-        .arg(title.to_variant().print(false))
-        .arg(body.to_variant().print(false))
-        .args(["[]", "{}", &NOTIFICATION_TIMEOUT_MS.to_string()])
-        .spawn();
+    let spawned = config::reaped(
+        Command::new("gdbus")
+            .args(["call", "--session", "--dest", "org.freedesktop.Notifications"])
+            .args(["--object-path", "/org/freedesktop/Notifications"])
+            .args(["--method", "org.freedesktop.Notifications.Notify"])
+            .arg(app.to_variant().print(false))
+            .args(["0", icon])
+            .arg(title.to_variant().print(false))
+            .arg(body.to_variant().print(false))
+            .args(["[]", "{}", &NOTIFICATION_TIMEOUT_MS.to_string()]),
+    );
     if let Err(err) = spawned {
         tracing::warn!("gdbus: {err}");
     }
@@ -205,8 +206,8 @@ pub(crate) fn notify(app: &str, icon: &str, title: &str, body: &str) {
 
 fn detail_of(event: &calendar_data::Event, seconds: i64, begins: i64) -> String {
     let mut parts = vec![until_text(begins, seconds)];
-    if let Some((hour, minute)) = event.start {
-        parts.push(format!("{hour:02}:{minute:02}"));
+    if let Some(start) = event.start {
+        parts.push(calendar_data::event::clock_text(start));
     }
     if !event.location.is_empty() {
         parts.push(event.location.clone());
@@ -245,7 +246,8 @@ impl Nekoland {
                 let Some((hour, minute)) = event.start else {
                     continue;
                 };
-                if !event.occurs_on(day) || !agenda.shown(event.calendar) {
+                // A reminder that is done has nothing left to say.
+                if event.done || !event.occurs_on(day) || !agenda.shown(event.calendar) {
                     continue;
                 }
                 if !alert_due(event, day, seconds, ALERT_WINDOW) {

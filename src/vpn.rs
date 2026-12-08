@@ -23,6 +23,10 @@ use crate::{
 const CLI: &str = "nekoland-vpn";
 /// How long a helper that is not running is left before it is asked again.
 const RETRY: Duration = Duration::from_secs(5);
+/// Where the helper's service listens, as `shell/nekoland-vpnd.service` starts it, unless
+/// `$PLAITWAY_SOCKET` says otherwise, as it does to the helper. The helper is not started while
+/// there is nothing there, as it would only say so and end, every few seconds.
+const SOCKET: &str = "/run/nekoland-vpn/vpnd.sock";
 /// The page of Settings with the VPN helper's profiles.
 pub const SETTINGS_PAGE: &str = "VPN";
 /// Settings' windows, which ask for a profile's password themselves.
@@ -128,6 +132,10 @@ pub fn watch(events: Sender<Event>) {
         return;
     }
     let spawned = std::thread::Builder::new().name("nekoland-vpn".into()).spawn(move || loop {
+        let socket = std::env::var_os("PLAITWAY_SOCKET").filter(|socket| !socket.is_empty());
+        while !std::path::Path::new(socket.as_deref().unwrap_or(SOCKET.as_ref())).exists() {
+            std::thread::sleep(RETRY);
+        }
         let mut told: Option<Vec<Tunnel>> = None;
         let child = crate::config::ends_with_us(
             Command::new(CLI).args(["watch", "-json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()),

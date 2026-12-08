@@ -446,10 +446,7 @@ fn write_places(places: &Places) {
     };
     let written = toml::to_string(places)
         .map_err(std::io::Error::other)
-        .and_then(|text| {
-            std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
-            std::fs::write(&path, text)
-        });
+        .and_then(|text| config::write_whole(&path, &text));
     if let Err(err) = written {
         tracing::warn!("{}: {err}", path.display());
     }
@@ -1362,7 +1359,7 @@ impl Nekoland {
                     tracing::warn!("{err}");
                 }
             }
-            DesktopCommand::Wallpaper => config::spawn("NEKOLAND_SETTINGS_PAGE=桌布 nekoland-settings"),
+            DesktopCommand::Wallpaper => config::spawn_asked("NEKOLAND_SETTINGS_PAGE=桌布 nekoland-settings"),
         }
     }
 }
@@ -1694,11 +1691,12 @@ pub fn send_copied(mime_type: &str, paths: &[PathBuf], fd: OwnedFd) {
 /// Copies `paths` into `folder` in Nekoland's file operation window, which asks about a
 /// name already taken there; a copy into the folder a file is in goes beside it.
 fn copy_into(paths: &[PathBuf], folder: &Path) {
-    let spawned = std::process::Command::new("nekoland-fileop")
-        .arg("copy")
-        .arg(folder)
-        .args(paths)
-        .spawn();
+    let spawned = config::reaped(
+        std::process::Command::new("nekoland-fileop")
+            .arg("copy")
+            .arg(folder)
+            .args(paths),
+    );
     if let Err(err) = spawned {
         tracing::warn!("nekoland-fileop: {err}");
     }

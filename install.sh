@@ -142,6 +142,13 @@ sudo install -m 644 "$target/release/libnekoland_menus.so" /usr/local/bin/
 # What is shared from Settings is let through the firewall from the LAN, and kept so as it
 # and its ports change, by hand too.
 ! booted_with_systemd || sudo /usr/local/bin/nekoland-settings --firewall-sync "$USER"
+# A first console that logs this user in by itself is written again as Settings writes it now:
+# an older one logs in a session that ended locked too, until 自動登入 is turned off and on.
+if booted_with_systemd && [ -e /etc/systemd/system/getty@tty1.service.d/nekoland-autologin.conf ]; then
+    sudo /usr/local/bin/nekoland-settings --autologin-refresh "$USER" \
+        "${XDG_STATE_HOME:-$HOME/.local/state}/nekoland/locked" ||
+        echo "The first console's autologin was not updated: turn 自動登入 off and on in Settings." >&2
+fi
 # The commit installed and the checkout it came from, which Settings and Market update from.
 sudo install -d /usr/local/share/nekoland
 git -C "$src" rev-parse HEAD | sudo tee /usr/local/share/nekoland/COMMIT >/dev/null

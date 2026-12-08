@@ -370,6 +370,11 @@ fn main() -> glib::ExitCode {
     if std::env::args().nth(1).as_deref() == Some(sharing::FIREWALL_FLAG) {
         return sharing::sync_firewall(std::env::args().nth(2).as_deref());
     }
+    // Run as root by install.sh, to bring an older autologin up to date.
+    if std::env::args().nth(1).as_deref() == Some(users::AUTOLOGIN_FLAG) {
+        let (login, marker) = (std::env::args().nth(2), std::env::args().nth(3));
+        return users::refresh_autologin(login.as_deref(), marker.as_deref());
+    }
     // A launcher of Windows' programs runs this, with no window of its own.
     if std::env::args().nth(1).as_deref() == Some(windows::OPEN_FLAG) {
         let (entry, file) = (std::env::args().nth(2), std::env::args().nth(3));

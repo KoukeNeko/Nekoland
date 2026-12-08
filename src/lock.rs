@@ -88,24 +88,49 @@ fn locker_notices() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("nekoland-lock-notices"))
 }
 
-/// Where nekoland-lock counts the wrong PINs of a lock, so that a locker started again does
-/// not get fresh tries. Only an unlock clears it.
-fn locker_pin_tries() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("nekoland-lock-pin-tries"))
-}
-
-/// Marks the session at the computer locked, from its lock to its unlock, in the state folder,
-/// which outlives Nekoland ending and the login with it.
-fn locked_marker() -> Option<std::path::PathBuf> {
+/// Nekoland's own folder in the state folder, which outlives Nekoland ending, the login with
+/// it and a restart.
+fn state_folder() -> Option<std::path::PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-    Some(state.join("nekoland/locked"))
+    Some(state.join("nekoland"))
 }
 
-/// Whether the session at the computer ended locked.
+/// Where nekoland-lock counts the wrong PINs of a lock, so that a locker started again, or
+/// after a restart, does not get fresh tries. Only an unlock clears it.
+fn locker_pin_tries() -> Option<std::path::PathBuf> {
+    Some(state_folder()?.join("pin-tries"))
+}
+
+/// Where nekoland-lock counts the unknown fingers of a lock, as it does the wrong PINs.
+fn locker_finger_misses() -> Option<std::path::PathBuf> {
+    Some(state_folder()?.join("finger-misses"))
+}
+
+/// Marks the session at the computer locked, from its lock to its unlock, in the state folder.
+/// Settings' autologin looks for it too, in ui/src/users.rs.
+fn locked_marker() -> Option<std::path::PathBuf> {
+    Some(state_folder()?.join("locked"))
+}
+
+/// The same mark again in the person's own folder that Settings' autologin makes in
+/// /var/lib/nekoland, where root sees it before login: a home folder encrypted until then
+/// hides the first from getty. Only where that folder is; the first is the one read here.
+fn system_locked_marker() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new("/var/lib/nekoland").join(std::env::var_os("USER")?).join("locked"))
+}
+
+/// Whether the session at the computer ended locked. When it did not, a copy left in
+/// /var/lib, as after the state folder was cleared, goes too: it would keep autologin off.
 pub fn ended_locked() -> bool {
-    locked_marker().is_some_and(|path| path.exists())
+    let ended = locked_marker().is_some_and(|path| path.exists());
+    if !ended {
+        if let Some(path) = system_locked_marker() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    ended
 }
 
 /// The time since boot, as /proc/uptime has it.
@@ -195,7 +220,27 @@ impl Nekoland {
             let mode = self.config.wallpaper_mode.name();
             command += &format!(" -i {} -s {mode}", config::quote(&path));
         }
-        config::spawn(&command);
+        // In a process group of its own, as config::spawned starts it otherwise, so that one
+        // that never locks can be ended with whatever its shell started.
+        let mut shell = std::process::Command::new("sh");
+        std::os::unix::process::CommandExt::process_group(shell.arg("-c").arg(&command), 0);
+        crate::xsettings::set_qt_style(&mut shell);
+        self.locker = match shell.spawn() {
+            Ok(mut child) => {
+                let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let marked = ended.clone();
+                let pid = child.id();
+                let waited = std::thread::Builder::new().name("nekoland-locker".into()).spawn(move || {
+                    let _ = child.wait();
+                    marked.store(true, std::sync::atomic::Ordering::Release);
+                });
+                waited.inspect_err(|err| tracing::warn!("locker {pid} not waited for: {err}")).ok().map(|_| (pid, ended))
+            }
+            Err(err) => {
+                tracing::warn!("{command}: {err}");
+                None
+            }
+        };
     }
 
     /// The locker's surface on an output.
@@ -382,12 +427,20 @@ impl SessionLockHandler for Nekoland {
         let lock = confirmation.ext_session_lock().clone();
         let surfaces = self.lock.take().map(|lock| lock.surfaces).unwrap_or_default();
         self.lock = Some(Lock { lock, surfaces, guest: None, guest_since: Duration::MAX, guest_shown: false, since: Instant::now() });
+        self.must_lock = false;
         self.lighting.locked(true);
         if let Some(path) = locked_marker().filter(|_| self.keeps_lock) {
             let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
                 .and_then(|()| std::fs::write(&path, ""));
             if let Err(err) = written {
                 tracing::warn!("{}: {err}", path.display());
+            }
+        }
+        if let Some(path) = system_locked_marker().filter(|_| self.keeps_lock) {
+            if let Err(err) = std::fs::write(&path, "") {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("{}: {err}", path.display());
+                }
             }
         }
         self.focus_lock();
@@ -421,10 +474,8 @@ impl SessionLockHandler for Nekoland {
         self.lock = None;
         self.lighting.locked(false);
         self.unshown_locked = None;
-        for path in [locker_pin_tries(), locked_marker().filter(|_| self.keeps_lock)]
-            .into_iter()
-            .flatten()
-        {
+        let markers = [locked_marker(), system_locked_marker()].map(|path| path.filter(|_| self.keeps_lock));
+        for path in [locker_pin_tries(), locker_finger_misses()].into_iter().chain(markers).flatten() {
             if let Err(err) = std::fs::remove_file(&path) {
                 if err.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!("{}: {err}", path.display());
@@ -475,6 +526,39 @@ impl IdleInhibitHandler for Nekoland {
 }
 delegate_idle_inhibit!(Nekoland);
 
+/// How often a session that starts locked looks whether its locker is still there.
+const LOCKER_RETRY: Duration = Duration::from_secs(1);
+/// How long a locker of a session that starts locked runs without locking before another
+/// takes its place.
+const LOCKER_STUCK: Duration = Duration::from_secs(10);
+
+/// Until a locker has locked a session that starts locked, starts another whenever the last
+/// one ended without locking: nothing else would, and until then only black is shown.
+pub fn lock_until_locked(handle: &LoopHandle<'static, Nekoland>) {
+    let inserted = handle.insert_source(Timer::from_duration(LOCKER_RETRY), |_, _, data| {
+        if !data.must_lock {
+            return TimeoutAction::Drop;
+        }
+        let running = data.locker.as_ref().is_some_and(|(_, ended)| !ended.load(std::sync::atomic::Ordering::Acquire));
+        // One still running that has not locked by now is taken for stuck, as one waiting
+        // for something that never comes, and ended for another. Not yet waited for, its
+        // group is still its own.
+        let stuck = running && data.locker_started.is_some_and(|at| at.elapsed() > LOCKER_STUCK);
+        if let Some((pid, _)) = data.locker.as_ref().filter(|_| stuck) {
+            tracing::warn!("ending a locker that has not locked in {LOCKER_STUCK:?}");
+            unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGTERM) };
+        }
+        if !running || stuck {
+            // One that went a moment ago is not started again at once: lock_screen waits.
+            data.lock_screen();
+        }
+        TimeoutAction::ToDuration(LOCKER_RETRY)
+    });
+    if let Err(err) = inserted {
+        tracing::warn!("a locker that ends before locking is not started again: {err}");
+    }
+}
+
 /// Once there has been no input for as long as the configuration says, locks the screen,
 /// turns the displays off and sleeps, unless a program keeps the screen awake.
 pub fn watch_idle(handle: &LoopHandle<'static, Nekoland>) {
@@ -490,7 +574,7 @@ pub fn watch_idle(handle: &LoopHandle<'static, Nekoland>) {
         }
         let idle = state.last_input.elapsed();
         let past = |seconds: u64| seconds != 0 && idle >= Duration::from_secs(seconds);
-        if past(state.config.lock_after) && state.lock.is_none() && locked_after != Some(state.last_input) {
+        if past(state.config.lock_after) && !state.is_locked() && locked_after != Some(state.last_input) {
             locked_after = Some(state.last_input);
             state.lock_screen();
         }

@@ -131,8 +131,12 @@ struct Udev {
     globals: HashMap<crtc::Handle, GlobalId>,
     /// The connectors seen so far, to tell which were plugged in or out since.
     scanner: DrmScanner,
-    /// The `mode`, `scale` and `rotation` settings the outputs were last set up with.
-    applied: DisplaySettings,
+    /// The `mode`, `scale` and `rotation` settings the outputs were last set up with; none
+    /// while an output is left without a mode, so they are set up again.
+    applied: Option<DisplaySettings>,
+    /// When setting them up last left an output without a mode, so that it is tried again
+    /// once a second rather than at every frame.
+    unset_tried: Option<Instant>,
     /// While it is open, the power button and the lid are Nekoland's.
     _power_keys: Option<zbus::zvariant::OwnedFd>,
 }
@@ -202,7 +206,8 @@ pub fn init_udev(
         displays: HashMap::new(),
         globals: HashMap::new(),
         scanner: DrmScanner::new(),
-        applied: DisplaySettings::of(&state.config, state.stream_mode),
+        applied: Some(DisplaySettings::of(&state.config, state.stream_mode)),
+        unset_tried: None,
         gamma: HashMap::new(),
         ramps: HashMap::new(),
         filters: HashMap::new(),
@@ -505,7 +510,7 @@ fn render(
     let state = &mut *data;
     state.prepare_frame();
     let mut guard = udev.borrow_mut();
-    if !guard.applied.holds(&state.config, state.stream_mode) {
+    if !guard.applied.as_ref().is_some_and(|applied| applied.holds(&state.config, state.stream_mode)) {
         apply_display_settings(&mut guard, state);
     }
     let Udev {
@@ -888,6 +893,7 @@ fn disconnect(udev: &mut Udev, state: &mut Nekoland, crtc: crtc::Handle) {
     if let Some((_, output)) = udev.surfaces.remove(&crtc) {
         info!("{}: unplugged", output.name());
         state.space.unmap_output(&output);
+        state.stop_screencopy(&output);
         state.connected_outputs.retain(|connected| *connected != output);
     }
     if let Some(global) = udev.globals.remove(&crtc) {
@@ -1144,6 +1150,7 @@ fn lay_out_outputs(udev: &mut Udev, state: &mut Nekoland) {
                     .or_insert_with(|| output.create_global::<Nekoland>(&state.display_handle));
             }
             None => {
+                state.stop_screencopy(output);
                 if let Some(global) = udev.globals.remove(crtc) {
                     state.display_handle.remove_global::<Nekoland>(global);
                 }
@@ -1184,7 +1191,9 @@ fn ordered_outputs(udev: &Udev, config: &Config) -> Vec<(crtc::Handle, Output, b
 /// Sets every output to the mode, scale and rotation the settings now ask for, lays the
 /// outputs out side by side again, and fits the windows to them.
 fn apply_display_settings(udev: &mut Udev, state: &mut Nekoland) {
-    udev.applied = DisplaySettings::of(&state.config, state.stream_mode);
+    if udev.unset_tried.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+        return;
+    }
     // What Sunshine captures is the main display.
     let main = ordered_outputs(udev, &state.config)
         .into_iter()
@@ -1205,6 +1214,13 @@ fn apply_display_settings(udev: &mut Udev, state: &mut Nekoland) {
                 warn!("{}: could not change the mode: {err}", output.name());
                 continue;
             }
+            // A mode the display no longer offers was kept only while it still showed it.
+            if let Some(old) = output
+                .current_mode()
+                .filter(|old| !modes.iter().any(|offered| Mode::from(*offered) == *old))
+            {
+                output.delete_mode(old);
+            }
             info!("{}: {}x{}", output.name(), mode.size.w, mode.size.h);
         }
         let scale = chosen_scale(&state.config, &output.name(), mode, *size_mm);
@@ -1216,6 +1232,10 @@ fn apply_display_settings(udev: &mut Udev, state: &mut Nekoland) {
         );
         smithay::desktop::layer_map_for_output(output).arrange();
     }
+    // An output left without a mode is set up again at a frame a second on.
+    let all_set = udev.surfaces.values().all(|(_, output)| output.current_mode().is_some());
+    udev.applied = all_set.then(|| DisplaySettings::of(&state.config, state.stream_mode));
+    udev.unset_tried = (!all_set).then(Instant::now);
     let crtcs: Vec<crtc::Handle> = udev.surfaces.keys().copied().collect();
     for crtc in crtcs {
         apply_colour_depth_and_refresh(udev, &state.config, crtc);
@@ -1239,8 +1259,13 @@ fn reprobe_modes(udev: &mut Udev, state: &mut Nekoland) {
             continue;
         }
         if let Some((_, output)) = udev.surfaces.get(crtc) {
+            // The display shows its current mode until another is set, so the output keeps it:
+            // without one it would have no place, if the new mode cannot be set.
+            let current = output.current_mode();
             for mode in modes.iter() {
-                output.delete_mode(Mode::from(*mode));
+                if Some(Mode::from(*mode)) != current {
+                    output.delete_mode(Mode::from(*mode));
+                }
             }
             for mode in info.modes() {
                 output.add_mode(Mode::from(*mode));

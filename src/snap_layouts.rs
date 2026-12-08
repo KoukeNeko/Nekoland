@@ -140,8 +140,9 @@ impl Nekoland {
                 (at.x + size.w - w - INSET, if above >= top { above } else { at.y + BELOW_TITLE })
             }
         };
-        let x = x.clamp(area.loc.x + INSET, area.loc.x + area.size.w - w - INSET);
-        let y = y.clamp(area.loc.y + INSET, area.loc.y + area.size.h - h - INSET);
+        // min then max, not clamp, which panics on a display narrower or shorter than the panel.
+        let x = x.min(area.loc.x + area.size.w - w - INSET).max(area.loc.x + INSET);
+        let y = y.min(area.loc.y + area.size.h - h - INSET).max(area.loc.y + INSET);
         self.snap_layouts = Some(SnapLayouts {
             window,
             button,

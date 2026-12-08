@@ -294,6 +294,11 @@ pub struct Apps {
 
 impl Apps {
     pub fn info(&mut self, app_id: &str) -> &AppInfo {
+        // shortcut: forgets them all once there are many, as the badges are, rather than the
+        // oldest; names that only come once, as some X11 programs' do, pile up otherwise.
+        if self.known.len() > 200 && !self.known.contains_key(app_id) {
+            self.known.clear();
+        }
         self.known
             .entry(app_id.to_string())
             .or_insert_with(|| lookup(&entries(), app_id))

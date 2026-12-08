@@ -134,7 +134,7 @@ impl Dispatch<GtkShell1, ()> for Nekoland {
 impl Dispatch<GtkSurface1, WlSurface> for Nekoland {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         _gtk_surface: &GtkSurface1,
         request: gtk_surface1::Request,
         surface: &WlSurface,
@@ -165,9 +165,15 @@ impl Dispatch<GtkSurface1, WlSurface> for Nekoland {
                     );
                 }
             }
+            // Older GTK's way to come forward, with nothing to say the user asked: a program in
+            // the background may not take the keyboard with it, unless the user just had
+            // Nekoland ask a program to show something, and then once.
             gtk_surface1::Request::Present { .. } => {
+                let lifetime = crate::handlers::protocols::ACTIVATION_TOKEN_LIFETIME_SECS;
                 if let Some(window) = state.window_for_surface(surface) {
-                    state.focus_window(&window);
+                    if state.client_has_keyboard(&client.id()) || crate::config::take_started(lifetime) {
+                        state.focus_window(&window);
+                    }
                 }
             }
             _ => {}

@@ -296,7 +296,7 @@ fn main() {
         look,
         user,
         password: String::with_capacity(PASSWORD_ROOM),
-        pin_tries: Arc::new(AtomicU32::new(read_pin_tries())),
+        pin_tries: Arc::new(AtomicU32::new(read_count(pin_tries_file(), pin::TRIES))),
         caps_lock: false,
         checking: None,
         error: None,
@@ -811,21 +811,49 @@ fn read_playing(connection: &zbus::blocking::Connection) -> zbus::Result<Option<
 }
 
 /// Where the wrong PINs of this lock are counted, so that a locker started again while the
-/// screen stays locked does not get fresh tries. The compositor takes it away on unlocking.
+/// screen stays locked does not get fresh tries. In the state folder, beside the compositor's
+/// mark of a session that ended locked, so that a restart does not give fresh tries either; the
+/// compositor takes it away on unlocking, as src/lock.rs has it.
 fn pin_tries_file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("nekoland-lock-pin-tries"))
+    state_file("pin-tries")
 }
 
-/// The wrong PINs counted so far; a count that cannot be read is taken as all of them.
-fn read_pin_tries() -> u32 {
-    let Some(file) = pin_tries_file() else { return 0 };
+/// Where the unknown fingers of this lock are counted, as the wrong PINs are.
+fn finger_misses_file() -> Option<PathBuf> {
+    state_file("finger-misses")
+}
+
+fn state_file(name: &str) -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("nekoland").join(name))
+}
+
+/// The wrong tries counted so far in `file`; a count that cannot be read is taken as `all`.
+fn read_count(file: Option<PathBuf>, all: u32) -> u32 {
+    let Some(file) = file else { return 0 };
     match std::fs::read_to_string(&file) {
-        Ok(text) => text.trim().parse().unwrap_or(pin::TRIES),
+        Ok(text) => text.trim().parse().unwrap_or(all),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
         Err(err) => {
             eprintln!("nekoland-lock: {}: {err}", file.display());
-            pin::TRIES
+            all
         }
+    }
+}
+
+/// Keeps a count of wrong tries in `file`, readable by the user alone.
+fn write_count(file: Option<PathBuf>, count: u32) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let Some(file) = file else { return };
+    let written = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file))
+        .and_then(|mut out| out.write_all(count.to_string().as_bytes()));
+    if let Err(err) = written {
+        eprintln!("nekoland-lock: {}: {err}", file.display());
     }
 }
 
@@ -908,7 +936,7 @@ fn next_event(events: &[Event], shown: &[CalendarInfo], tm: libc::tm) -> Option<
         .collect();
     let timed = today.iter().filter_map(|event| Some((event.start?, event))).filter(|(start, _)| *start >= now).min_by_key(|(start, _)| *start);
     let (time, event) = match timed {
-        Some(((hour, minute), event)) => (format!("{hour:02}:{minute:02}"), *event),
+        Some((start, timed)) => (event::clock_text(start), *timed),
         None => ("整天".to_string(), *today.iter().find(|event| event.all_day())?),
     };
     let title: String = event.title.chars().take(60).collect();
@@ -1374,11 +1402,7 @@ impl Locker {
                     return;
                 }
                 let wrong = tries.fetch_add(1, Ordering::Relaxed) + 1;
-                if let Some(file) = pin_tries_file() {
-                    if let Err(err) = std::fs::write(&file, wrong.to_string()) {
-                        eprintln!("nekoland-lock: {}: {err}", file.display());
-                    }
-                }
+                write_count(pin_tries_file(), wrong);
             }
             let _ = sender.send(pam::check(&user, &password));
             pam::wipe(password);
@@ -1738,7 +1762,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, wl_surface::WlSurface
 
 #[cfg(test)]
 mod tests {
-    use super::{next_event, parse_weather, Event};
+    use super::{next_event, parse_weather, read_count, write_count, Event};
 
     #[test]
     fn the_weather_is_the_first_hours_not_the_units() {
@@ -1746,6 +1770,18 @@ mod tests {
         assert_eq!(parse_weather(answer), Some((-3.4, "lightrain".to_string())));
         assert_eq!(parse_weather(r#"{"error":true}"#), None);
         assert_eq!(parse_weather(r#"{"timeseries":[{"air_temperature":"x","symbol_code":"rain"}]}"#), None);
+    }
+
+    #[test]
+    fn a_count_kept_is_read_back_and_one_unreadable_counts_as_all() {
+        let file = std::env::temp_dir().join(format!("nekoland-lock-count-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(read_count(Some(file.clone()), 5), 0);
+        write_count(Some(file.clone()), 3);
+        assert_eq!(read_count(Some(file.clone()), 5), 3);
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(read_count(Some(file.clone()), 5), 5);
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
@@ -1795,6 +1831,12 @@ enum Finger {
 /// Asks fprintd to verify `user`'s fingers until one matches, telling `sender` how each
 /// scan went. fprintd's own policy decides whether this session may: an active local one.
 fn verify_finger(user: &str, sender: &channel::Sender<Finger>) -> zbus::Result<()> {
+    // Counted across lockers, as the PIN's tries are, so that ending this one does not give
+    // fresh ones.
+    let mut misses = read_count(finger_misses_file(), FINGER_TRIES);
+    if misses >= FINGER_TRIES {
+        return Ok(());
+    }
     const FPRINT: &str = "net.reactivated.Fprint";
     let bus = zbus::blocking::Connection::system()?;
     let manager = zbus::blocking::Proxy::new(&bus, FPRINT, "/net/reactivated/Fprint/Manager", "net.reactivated.Fprint.Manager")?;
@@ -1822,7 +1864,6 @@ fn verify_finger(user: &str, sender: &channel::Sender<Finger>) -> zbus::Result<(
     device.call::<_, _, ()>("Claim", &(user,))?;
     device.call::<_, _, ()>("VerifyStart", &("any",))?;
     let _ = sender.send(Finger::Ready);
-    let mut misses = 0;
     for status in statuses {
         let (result, done): (String, bool) = status.body().deserialize()?;
         let said = match result.as_str() {
@@ -1838,9 +1879,10 @@ fn verify_finger(user: &str, sender: &channel::Sender<Finger>) -> zbus::Result<(
         let _ = sender.send(said);
         if wrong {
             misses += 1;
+            write_count(finger_misses_file(), misses);
             // Fingers can be tried without end, which a password through PAM cannot: after
             // a few, only the password unlocks.
-            if misses == FINGER_TRIES {
+            if misses >= FINGER_TRIES {
                 device.call::<_, _, ()>("VerifyStop", &())?;
                 device.call::<_, _, ()>("Release", &())?;
                 return Ok(());

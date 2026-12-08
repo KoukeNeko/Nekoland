@@ -273,7 +273,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Nekoland {
             return;
         }
         *used = true;
-        let Some(output) = data.output.clone() else {
+        // An output unplugged or left dark since is drawn no more, to copy the frame at.
+        let Some(output) = data.output.clone().filter(|output| state.space.outputs().any(|shown| shown == output))
+        else {
             return frame.failed();
         };
         state.screencopy.push(Frame {
@@ -299,6 +301,22 @@ impl Nekoland {
             self.note_screen_frame();
         }
         frames
+    }
+
+    /// Fails the frames waiting for `output`, which is drawn no more, unplugged or left dark:
+    /// they would wait for it forever. Every ext session of it is told it has stopped.
+    pub fn stop_screencopy(&mut self, output: &Output) {
+        self.screencopy.retain(|frame| {
+            if frame.output.as_ref() != Some(output) {
+                return true;
+            }
+            match &frame.target {
+                Target::Wlr(wlr) => wlr.failed(),
+                Target::Ext(ext) => crate::image_capture::stop(ext),
+            }
+            false
+        });
+        crate::image_capture::stop_output(output);
     }
 }
 

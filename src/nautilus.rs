@@ -110,6 +110,11 @@ impl Asking {
         }
         // The view was switched, between grid and list, or the folder changed.
         let view = find_view(bus, &window)?;
+        // Windows closed leave theirs behind; not on a new connection, which a cell missed
+        // makes too, and would lose the views still open each time.
+        if self.views.len() >= 64 {
+            self.views.clear();
+        }
         self.views.insert(window, view.clone());
         under(bus, &view, question.point)
     }

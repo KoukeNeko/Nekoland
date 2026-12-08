@@ -428,7 +428,7 @@ impl Nekoland {
                     let color = self.notification_icon(notification).and_then(|icon| crate::lighting::icon_color(&icon));
                     self.lighting.notified(color.unwrap_or([255, 255, 255]));
                 }
-                if self.lock.is_some() {
+                if self.is_locked() {
                     let said = match (notification.summary.as_str(), notification.body.as_str()) {
                         (summary, "") => summary.to_string(),
                         ("", body) => body.to_string(),
@@ -485,7 +485,7 @@ impl Nekoland {
         let config = &self.config;
         self.notices.quiet
             || (config.quiet_scheduled
-                && crate::night::in_window(crate::night::minute_of_day(), config.quiet_from, config.quiet_to))
+                && crate::night::in_window(crate::night::minute_now(), config.quiet_from, config.quiet_to))
     }
 
     /// Whether Settings turned `app`'s notifications off.

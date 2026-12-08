@@ -787,7 +787,7 @@ impl Nekoland {
         // X11 program's menus and tooltips come and go too often to leave pictures behind.
         if !self.config.animations
             || self.overview.is_some()
-            || self.lock.is_some()
+            || self.is_locked()
             || !is_managed(window)
             || is_shot_overlay(window)
         {

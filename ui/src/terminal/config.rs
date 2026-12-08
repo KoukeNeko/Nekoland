@@ -456,12 +456,11 @@ fn parse(text: &str) -> serde_json::Result<Config> {
 }
 
 pub fn save(config: &Config) -> io::Result<()> {
-    let path = path();
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
+    // Written whole, so a terminal reading it meanwhile or a crash midway never meets half a
+    // file; over the file a link there points to, as writing it in place did.
+    let path = fs::canonicalize(path()).unwrap_or_else(|_| path());
     let text = serde_json::to_string_pretty(config).map_err(io::Error::other)?;
-    fs::write(path, text)
+    super::usage::write_whole(&path, &text)
 }
 
 pub fn current() -> Config {

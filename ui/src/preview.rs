@@ -2759,7 +2759,12 @@ mod tests {
                 continue;
             }
             let path = dir.join(format!("picture.{extension}"));
-            export_with_encoder(&blank, &path, 90).unwrap_or_else(|err| panic!("{extension}: {err}"));
+            match export_with_encoder(&blank, &path, 90) {
+                // libheif without its HEVC plugin: installed, yet it writes no HEIC.
+                Err(err) if err.contains("No HEVC encoder") => continue,
+                Err(err) => panic!("{extension}: {err}"),
+                Ok(()) => {}
+            }
             assert!(std::fs::metadata(&path).unwrap().len() > 0, "{extension}");
         }
         std::fs::remove_dir_all(&dir).unwrap();

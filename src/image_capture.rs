@@ -6,9 +6,12 @@
 //! shortcut: shared memory only, as wlr-screencopy; no cursor sessions, whose captures stop
 //! at once.
 
-use std::sync::{
-    atomic::{AtomicBool, AtomicU32, Ordering},
-    Mutex,
+use std::{
+    cell::RefCell,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+    },
 };
 
 use smithay::{
@@ -32,8 +35,9 @@ use smithay::{
             },
         },
         wayland_server::{
+            backend::ClientId,
             protocol::{wl_buffer::WlBuffer, wl_shm},
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
         },
     },
     utils::{IsAlive, Physical, Rectangle, Scale, Size, Transform},
@@ -62,7 +66,14 @@ pub struct SessionData {
     size: Mutex<Size<i32, Physical>>,
     /// How many frames were captured: a second one makes it a stream, not a picture.
     captured: AtomicU32,
+    /// Whether the client was told the session stopped, which it is told once.
+    stopped: AtomicBool,
 }
+
+/// The sessions capturing a display, kept on it to be told when it is drawn no more, though
+/// no frame of theirs waits for it.
+#[derive(Default)]
+struct OutputSessions(RefCell<Vec<Weak<ExtImageCopyCaptureSessionV1>>>);
 
 pub struct FrameData {
     session: ExtImageCopyCaptureSessionV1,
@@ -113,7 +124,7 @@ impl Nekoland {
                 continue;
             };
             let Some(size) = self.capture_size(&data.source) else {
-                pending.session.stopped();
+                tell_stopped(&pending.session);
                 pending.frame.failed(FailureReason::Stopped);
                 continue;
             };
@@ -156,6 +167,36 @@ impl Nekoland {
             readings.extend(screencopy::start(renderer, drawn, &elements, [0.0; 4], frame, time));
         }
         readings
+    }
+}
+
+/// Fails a frame of a display that is drawn no more, unplugged or left dark, and tells its
+/// session it has stopped: no frame of it would ever be copied.
+pub fn stop(frame: &ExtImageCopyCaptureFrameV1) {
+    if let Some(data) = frame.data::<FrameData>() {
+        tell_stopped(&data.session);
+    }
+    frame.failed(FailureReason::Stopped);
+}
+
+/// Tells every session of `output`, which is drawn no more, that it has stopped, the ones
+/// with no frame waiting too.
+pub fn stop_output(output: &Output) {
+    let Some(sessions) = output.user_data().get::<OutputSessions>() else {
+        return;
+    };
+    for session in sessions.0.take() {
+        // Destroyed, or its client gone: nobody to tell.
+        if let Ok(session) = session.upgrade() {
+            tell_stopped(&session);
+        }
+    }
+}
+
+/// Tells the client its session has stopped, once.
+fn tell_stopped(session: &ExtImageCopyCaptureSessionV1) {
+    if !session_data(session).stopped.swap(true, Ordering::Relaxed) {
+        session.stopped();
     }
 }
 
@@ -302,11 +343,16 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Nekoland {
                     cursor: options.contains(ext_image_copy_capture_manager_v1::Options::PaintCursors),
                     size: Mutex::default(),
                     captured: AtomicU32::new(0),
+                    stopped: AtomicBool::new(false),
                 };
                 let session = data_init.init(session, data);
+                if let Source::Output(output) = &session_data(&session).source {
+                    let sessions = output.user_data().get_or_insert(OutputSessions::default);
+                    sessions.0.borrow_mut().push(session.downgrade());
+                }
                 match size {
                     Some(size) => announce(&session, session_data(&session), size),
-                    None => session.stopped(),
+                    None => tell_stopped(&session),
                 }
             }
             ext_image_copy_capture_manager_v1::Request::CreatePointerCursorSession { session, .. } => {
@@ -333,8 +379,9 @@ impl Dispatch<ExtImageCopyCaptureCursorSessionV1, ()> for Nekoland {
                 cursor: false,
                 size: Mutex::default(),
                 captured: AtomicU32::new(0),
+                stopped: AtomicBool::new(false),
             };
-            data_init.init(session, data).stopped();
+            tell_stopped(&data_init.init(session, data));
         }
     }
 }
@@ -358,6 +405,20 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, SessionData> for Nekoland {
                     captured: AtomicBool::new(false),
                 },
             );
+        }
+    }
+
+    // Destroyed or its client gone: no longer one of its display's.
+    fn destroyed(
+        _state: &mut Self,
+        _client: ClientId,
+        session: &ExtImageCopyCaptureSessionV1,
+        data: &SessionData,
+    ) {
+        if let Source::Output(output) = &data.source {
+            if let Some(sessions) = output.user_data().get::<OutputSessions>() {
+                sessions.0.borrow_mut().retain(|known| known != session);
+            }
         }
     }
 }
@@ -393,6 +454,8 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Nekoland {
                     return;
                 }
                 match &session.source {
+                    // Unplugged or left dark since the session began: it is over.
+                    Source::Output(output) if !state.space.outputs().any(|shown| shown == output) => stop(frame),
                     Source::Output(output) => {
                         if state.capture_size(&session.source) != Some(size) {
                             announce(&data.session, session, state.capture_size(&session.source).unwrap_or(size));

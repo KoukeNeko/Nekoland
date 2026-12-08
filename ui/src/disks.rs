@@ -301,6 +301,16 @@ impl Window {
         });
         win.wire(&open_image);
         win.reload();
+        // A job that cannot be stopped writes its progress into this process's pipes; closing
+        // the window would end the process, and the next write would kill the job halfway.
+        let this = win.clone();
+        win.window.connect_close_request(move |_| {
+            if this.busy.get() && !this.busy_cancel.is_visible() {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
         let this = win.clone();
         glib::timeout_add_local(REFRESH, move || {
             if !this.busy.get() {
@@ -858,6 +868,7 @@ impl Window {
             return;
         }
         self.set_busy(Some(status));
+        self.busy_cancel.set_visible(job.interruptible);
         let (events, cancel) = ops::spawn(job);
         self.cancel.replace(Some(cancel));
         let this = self.clone();

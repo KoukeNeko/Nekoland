@@ -245,48 +245,73 @@ pub fn init_winit(
                 }
 
                 let mut scene = dnd_icon_elements(state, backend.renderer(), &output);
-                scene.extend(scene_elements(state, backend.renderer(), &output, glass.as_mut()).unwrap());
+                match scene_elements(state, backend.renderer(), &output, glass.as_mut()) {
+                    Ok(elements) => scene.extend(elements),
+                    // Nothing is shown this frame; the programs are still told, as for a frame
+                    // the DRM backend fails to draw, and captures wait for the next.
+                    Err(err) => {
+                        tracing::warn!("render: {err}");
+                        state.finish_frame(&output, None);
+                        let _ = display.flush_clients();
+                        return;
+                    }
+                }
                 let pointer = state.seat.get_pointer().map(|pointer| pointer.current_location()).unwrap_or_default();
                 let output_origin = state.space.output_geometry(&output).map(|geometry| geometry.loc).unwrap_or_default();
                 let around = (pointer - output_origin.to_f64())
                     .to_physical(output.current_scale().fractional_scale())
                     .to_i32_round();
                 let elements = zoomed(scene, around, state.config.zoom);
-                let (changed, shown) = match changes.damage_output(1, &elements) {
+                let (changed, mut shown) = match changes.damage_output(1, &elements) {
                     Ok((damage, shown)) => (damage.cloned(), Some(shown)),
                     Err(_) => (None, None),
                 };
-                let submitted = changed.is_some();
+                let mut submitted = false;
                 if let Some(changed) = changed {
-                    // The buffer's age is known once it is bound. Mesa's software EGL, as
-                    // in an xrdp session, cannot tell it.
-                    let age = if knows_age {
-                        drop(backend.bind().unwrap());
-                        let age = backend.buffer_age();
-                        knows_age = age.is_some();
-                        age
-                    } else {
-                        None
+                    let mut present = || -> Result<(), Box<dyn std::error::Error>> {
+                        // The buffer's age is known once it is bound. Mesa's software EGL, as
+                        // in an xrdp session, cannot tell it.
+                        let age = if knows_age {
+                            drop(backend.bind()?);
+                            let age = backend.buffer_age();
+                            knows_age = age.is_some();
+                            age
+                        } else {
+                            None
+                        };
+                        let scale = output.current_scale().fractional_scale();
+                        let whole = match age {
+                            Some(age) => Some(age),
+                            None if keeps => draw_kept(&mut backend, scale, &mut kept, &elements)
+                                .inspect_err(|err| tracing::warn!("each frame is drawn whole: {err}"))
+                                .err()
+                                .map(|_| {
+                                    keeps = false;
+                                    0
+                                }),
+                            None => Some(0),
+                        };
+                        if let Some(age) = whole {
+                            let (renderer, mut framebuffer) = backend.bind()?;
+                            damage_tracker.render_output(renderer, &mut framebuffer, age, &elements, CLEAR_COLOR)?;
+                        }
+                        backend.submit(Some(&changed))?;
+                        Ok(())
                     };
-                    let scale = output.current_scale().fractional_scale();
-                    let whole = match age {
-                        Some(age) => Some(age),
-                        None if keeps => draw_kept(&mut backend, scale, &mut kept, &elements)
-                            .inspect_err(|err| tracing::warn!("each frame is drawn whole: {err}"))
-                            .err()
-                            .map(|_| {
-                                keeps = false;
-                                0
-                            }),
-                        None => Some(0),
-                    };
-                    if let Some(age) = whole {
-                        let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        damage_tracker
-                            .render_output(renderer, &mut framebuffer, age, &elements, CLEAR_COLOR)
-                            .unwrap();
+                    // A frame the GPU fails to draw is skipped, as the DRM backend skips one:
+                    // nothing counts as shown, and the next redraw tries again.
+                    match present() {
+                        Ok(()) => submitted = true,
+                        Err(err) => {
+                            tracing::warn!("render: {err}");
+                            shown = None;
+                            // Both trackers took this frame as drawn. Forgotten, they have the
+                            // next redraw draw and send the whole frame, even on a still desktop
+                            // where nothing else would change to make it draw again.
+                            changes = OutputDamageTracker::from_output(&output);
+                            damage_tracker = OutputDamageTracker::from_output(&output);
+                        }
                     }
-                    backend.submit(Some(&changed)).unwrap();
                 }
                 if state.lighting.wants_screen(&output.name(), true) {
                     match crate::screencopy::edges(backend.renderer(), &output, &elements) {

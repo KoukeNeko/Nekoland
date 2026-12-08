@@ -100,7 +100,7 @@ impl Nekoland {
         if !released {
             self.screens_off = false;
         }
-        let locked = self.lock.is_some();
+        let locked = self.is_locked();
         match event {
             InputEvent::Keyboard { event, .. } => {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -215,9 +215,9 @@ impl Nekoland {
             }
             InputEvent::PointerMotion { event, .. } => {
                 // With every display unplugged there is nowhere for the pointer to be.
-                let Some(first) = self.space.outputs().next().cloned() else {
+                if self.space.outputs().next().is_none() {
                     return;
-                };
+                }
                 let pointer = self.seat.get_pointer().unwrap();
                 let from = pointer.current_location();
                 let relative = RelativeMotionEvent {
@@ -232,14 +232,23 @@ impl Nekoland {
                     pointer.frame(self);
                     return;
                 }
-                let geometry = |output| self.space.output_geometry(output).unwrap().to_f64();
+                // An output whose mode could not be set has no place, so the pointer cannot be on it.
+                let places: Vec<_> = self
+                    .space
+                    .outputs()
+                    .filter_map(|output| self.space.output_geometry(output))
+                    .map(|geometry| geometry.to_f64())
+                    .collect();
                 let mut pos = from + event.delta();
                 // It goes on to the output it moves onto, or stops at the edge of the one it is on,
                 // sliding along it: moved up and across at the top, it still crosses to the next.
-                let on_an_output = |pos| self.space.outputs().any(|output| geometry(output).contains(pos));
+                let on_an_output = |pos| places.iter().any(|place| place.contains(pos));
                 if !on_an_output(pos) {
-                    let output = self.space.outputs().find(|output| geometry(output).contains(from));
-                    let bounds = geometry(output.unwrap_or(&first));
+                    let Some(bounds) =
+                        places.iter().find(|place| place.contains(from)).or(places.first()).copied()
+                    else {
+                        return;
+                    };
                     pos.y = pos.y.clamp(bounds.loc.y, bounds.loc.y + bounds.size.h - 1.0);
                     if !on_an_output(pos) {
                         pos.x = pos.x.clamp(bounds.loc.x, bounds.loc.x + bounds.size.w - 1.0);
@@ -277,11 +286,12 @@ impl Nekoland {
                 self.hold_pointer(&pointer, under.as_ref());
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let Some(output) = self.space.outputs().next() else {
+                // The first output with a mode: one whose mode could not be set has no place.
+                let Some(output_geo) =
+                    self.space.outputs().find_map(|output| self.space.output_geometry(output))
+                else {
                     return;
                 };
-
-                let output_geo = self.space.output_geometry(output).unwrap();
 
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 

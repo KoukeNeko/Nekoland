@@ -21,8 +21,10 @@ pub const EDGE: i32 = 12;
 pub const GAP: i32 = 8;
 
 /// Set for nekoland-fileop, it writes `<done> <total>` bytes on stdout as it works, for the
-/// sidebar of Files that started it.
+/// sidebar of Files that started it, and `PLACED <from> <to>` as URIs for each item it put
+/// in a place nothing was in, for Files to undo.
 pub const REPORT_PROGRESS: &str = "NEKOLAND_FILEOP_REPORT";
+pub const PLACED: &str = "placed";
 
 /// How many folders stay read and watched: every folder row a list shows is read ahead.
 const KEPT_FOLDERS: usize = 32;

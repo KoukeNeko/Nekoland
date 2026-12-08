@@ -147,28 +147,39 @@ fn put(record: Map<String, Value>) -> Result<(), String> {
 
 /// Unmounts a folder rclone serves, asking first while it still has files to upload.
 pub fn unmount(win: &Rc<Window>, server: Server) {
+    unmount_then(win, server, |_, _| {});
+}
+
+/// `unmount`, then `done` once the folder is let go of: not when the person keeps it
+/// mounted or the unmount fails.
+fn unmount_then(win: &Rc<Window>, server: Server, done: impl FnOnce(&Rc<Window>, Server) + 'static) {
     let weak = Rc::downgrade(win);
     glib::spawn_future_local(async move {
         let socket = rc_socket(&server.id);
         let pending = gio::spawn_blocking(move || pending_uploads(&socket)).await.unwrap_or(0);
         let Some(win) = weak.upgrade() else { return };
         if pending == 0 {
-            eject(&win, server);
+            eject(&win, server, done);
             return;
         }
         let title = format!("卸載「{}」？", server.name);
         let body = format!("{pending} 個檔案尚未上傳。");
-        win.confirm(&title, &body, "仍要卸載", move |win| eject(win, server));
+        win.confirm(&title, &body, "仍要卸載", move |win| eject(win, server, done));
     });
 }
 
-fn eject(win: &Rc<Window>, server: Server) {
+fn eject(win: &Rc<Window>, server: Server, done: impl FnOnce(&Rc<Window>, Server) + 'static) {
     let weak = Rc::downgrade(win);
     releasing(&server.id, true);
     glib::spawn_future_local(async move {
         let path = server.location.path().expect("rclone mounts on a folder");
         match run(&["fusermount3".as_ref(), "-u".as_ref(), path.as_os_str()], &[]).await {
-            Ok(()) => set_bookmark(&server, false),
+            Ok(()) => {
+                set_bookmark(&server, false);
+                if let Some(win) = weak.upgrade() {
+                    done(&win, server);
+                }
+            }
             Err(why) => {
                 releasing(&server.id, false);
                 if let Some(win) = weak.upgrade() {
@@ -253,37 +264,42 @@ pub fn delete(win: &Rc<Window>, server: Server) {
     let weak = Rc::downgrade(win);
     alert::confirm(&win.window, &title, None, "刪除", move || {
         let Some(win) = weak.upgrade() else { return };
-        let mut records = match hamasen_records() {
-            Ok(records) => records,
-            Err(why) => return win.alert("無法刪除伺服器", Some(&why)),
-        };
-        records.retain(|r| r.get("id").and_then(Value::as_str) != Some(server.id.as_str()));
-        if let Err(why) = save_records(&records) {
-            return win.alert("無法刪除伺服器", Some(&why));
-        }
-        let id = server.id.clone();
-        glib::spawn_future_local(async move {
-            if let Err(err) = secrets::clear(&keyring_item(&id)).await {
-                eprintln!("nekoland-files: the keyring keeps the password of {id}: {err}");
-            }
-        });
-        if server.gvfs {
-            return;
-        }
-        let remote = server.field("remote").to_owned();
-        if is_mounted(&server) {
-            unmount(&win, server);
-        }
-        if !remote.is_empty() {
-            glib::spawn_future_local(async move {
-                let argv = [rclone().into_os_string(), "config".into(), "delete".into(), remote.into()];
-                let argv: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
-                if let Err(why) = run(&argv, &[]).await {
-                    eprintln!("nekoland-files: rclone keeps its remote: {why}");
-                }
-            });
+        // Forgotten only once its folder is let go of: one kept mounted, as with files still
+        // to upload, stays a server with its remote and password.
+        if !server.gvfs && is_mounted(&server) {
+            unmount_then(&win, server, forget);
+        } else {
+            forget(&win, server);
         }
     });
+}
+
+/// Takes the server out of the list, its password out of the keyring and rclone's remote away.
+fn forget(win: &Rc<Window>, server: Server) {
+    let mut records = match hamasen_records() {
+        Ok(records) => records,
+        Err(why) => return win.alert("無法刪除伺服器", Some(&why)),
+    };
+    records.retain(|r| r.get("id").and_then(Value::as_str) != Some(server.id.as_str()));
+    if let Err(why) = save_records(&records) {
+        return win.alert("無法刪除伺服器", Some(&why));
+    }
+    let id = server.id.clone();
+    glib::spawn_future_local(async move {
+        if let Err(err) = secrets::clear(&keyring_item(&id)).await {
+            eprintln!("nekoland-files: the keyring keeps the password of {id}: {err}");
+        }
+    });
+    let remote = server.field("remote").to_owned();
+    if !server.gvfs && !remote.is_empty() {
+        glib::spawn_future_local(async move {
+            let argv = [rclone().into_os_string(), "config".into(), "delete".into(), remote.into()];
+            let argv: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+            if let Err(why) = run(&argv, &[]).await {
+                eprintln!("nekoland-files: rclone keeps its remote: {why}");
+            }
+        });
+    }
 }
 
 /// Mounts the servers set to mount at login, trying again for a few minutes; a server that

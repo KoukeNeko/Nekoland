@@ -80,7 +80,6 @@ const PRESSED_SCALE: f64 = 0.92;
 /// Turns of the submenu arrow, which points right, to point left.
 const TURN_AROUND: f64 = 2.0;
 const NO_EVENTS: &str = "沒有行程";
-const ALL_DAY: &str = "整天";
 const OVERDUE: &str = "逾期";
 const REPEATS: &str = "↻";
 pub(crate) const CALENDAR_COMMAND: &str = "nekoland-calendar";
@@ -233,6 +232,10 @@ pub struct ClockPanel {
 }
 
 fn is_over(event: &Event, minute_of_day: u32) -> bool {
+    // One that ends before it begins runs past midnight, so it is not over on the day it begins.
+    if event.start.zip(event.end).is_some_and(|(start, end)| end < start) {
+        return false;
+    }
     let end = event.end.or(event.start).map(|(hour, minute)| hour * MINUTES_IN_HOUR + minute);
     end.is_some_and(|end| end < minute_of_day)
 }
@@ -241,18 +244,8 @@ fn is_ahead(event: &Event, minute_of_day: u32) -> bool {
     event.start.is_some_and(|(hour, minute)| hour * MINUTES_IN_HOUR + minute > minute_of_day)
 }
 
-fn time_text((hour, minute): (u32, u32)) -> String {
-    format!("{hour:02}:{minute:02}")
-}
-
-/// When an event is, as the list says it.
-pub(crate) fn when_text(event: &Event) -> String {
-    match (event.start, event.end) {
-        (None, _) => ALL_DAY.to_string(),
-        (Some(start), Some(end)) => format!("{} – {}", time_text(start), time_text(end)),
-        (Some(start), None) => time_text(start),
-    }
-}
+// When an event is, as the list says it: the same words Calendar's rows use.
+pub(crate) use calendar_data::event::when_text;
 
 fn text_width(cr: &Context, text: &str, font: &pango::FontDescription) -> f64 {
     let layout = text::new_layout(cr);
@@ -1007,7 +1000,8 @@ fn open_url(url: &str) {
         tracing::warn!("calendar: not opening {url}");
         return;
     }
-    if let Err(err) = Command::new("xdg-open").arg(url).spawn() {
+    config::mark_started();
+    if let Err(err) = config::reaped(Command::new("xdg-open").arg(url)) {
         tracing::warn!("xdg-open {url}: {err}");
     }
 }
@@ -1195,7 +1189,7 @@ impl Nekoland {
             Part::Edit(_) => {
                 if let Some(event) = event {
                     self.menu_bar.popup = None;
-                    config::spawn(&format!("{CALENDAR_COMMAND} --event {}", event.id));
+                    config::spawn_asked(&format!("{CALENDAR_COMMAND} --event {}", event.id));
                 }
             }
             Part::Join(_) => {
@@ -1215,15 +1209,15 @@ impl Nekoland {
             }
             Part::New => {
                 self.menu_bar.popup = None;
-                config::spawn(&format!("{CALENDAR_COMMAND} --new {}", day.key()));
+                config::spawn_asked(&format!("{CALENDAR_COMMAND} --new {}", day.key()));
             }
             Part::Calendar => {
                 self.menu_bar.popup = None;
-                config::spawn(&format!("{CALENDAR_COMMAND} --date {}", day.key()));
+                config::spawn_asked(&format!("{CALENDAR_COMMAND} --date {}", day.key()));
             }
             Part::DateTime => {
                 self.menu_bar.popup = None;
-                config::spawn(DATE_TIME_COMMAND);
+                config::spawn_asked(DATE_TIME_COMMAND);
             }
         }
     }
@@ -1252,7 +1246,7 @@ impl Nekoland {
         match (sym, typed) {
             (Keysym::Return | Keysym::KP_Enter, _) => {
                 self.menu_bar.popup = None;
-                config::spawn(&format!("{CALENDAR_COMMAND} --date {}", picked.key()));
+                config::spawn_asked(&format!("{CALENDAR_COMMAND} --date {}", picked.key()));
                 true
             }
             (_, Some('p' | 'P')) => {
@@ -1261,7 +1255,7 @@ impl Nekoland {
             }
             (_, Some('n' | 'N')) => {
                 self.menu_bar.popup = None;
-                config::spawn(&format!("{CALENDAR_COMMAND} --new {}", picked.key()));
+                config::spawn_asked(&format!("{CALENDAR_COMMAND} --new {}", picked.key()));
                 true
             }
             _ => false,
@@ -1297,6 +1291,9 @@ mod tests {
         assert!(is_over(&event, 10 * 60 + 1) && !is_over(&event, 10 * 60));
         assert!(is_ahead(&event, 8 * 60) && !is_ahead(&event, 9 * 60));
         assert!(!is_over(&Event::new(date(2026, 11, 18), "whole"), 23 * 60));
+        event.start = Some((23, 0));
+        event.end = Some((1, 0));
+        assert!(!is_over(&event, 23 * 60 + 30));
     }
 
     #[test]

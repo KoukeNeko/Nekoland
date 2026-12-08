@@ -2,7 +2,10 @@
 //! a cell without a stylesheet. What is drawn is kept as rectangles too, so that a click is
 //! looked up among them.
 
-use calendar_data::date::{Date, WEEKDAY_NAMES};
+use calendar_data::{
+    date::{Date, WEEKDAY_NAMES},
+    event::clock_text,
+};
 #[allow(deprecated)]
 use gtk::{cairo, gdk, pango, prelude::{StyleContextExt, WidgetExt}};
 
@@ -166,10 +169,6 @@ fn put(
     cr.move_to(x, y);
     pangocairo::functions::show_layout(cr, layout);
     f64::from(height)
-}
-
-fn clock_text((hour, minute): (u32, u32)) -> String {
-    format!("{hour:02}:{minute:02}")
 }
 
 fn chip_text(item: &Item) -> String {

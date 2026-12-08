@@ -288,7 +288,7 @@ impl Nekoland {
     /// nothing to show it for.
     pub fn refresh_snap_assist(&mut self) {
         let dark = self.menu_bar.dark;
-        if self.overview.is_some() || self.lock.is_some() {
+        if self.overview.is_some() || self.is_locked() {
             self.snap_assist = None;
         }
         let Some(assist) = self.snap_assist.as_mut() else {

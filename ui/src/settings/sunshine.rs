@@ -126,7 +126,7 @@ fn said(command: &mut Command) -> Result<String, String> {
 /// no one at the computer, where uaccess gives no one the devices Sunshine makes its input
 /// with, nor the GPU: they are given to `$1` instead.
 fn install_script() -> String {
-    let apt = apt::APT_GET[..apt::APT_GET.len() - 2].join(" ");
+    let apt = apt::quiet_apt_get().join(" ");
     format!(
         r#"set -e
 {apt} install "$2"
@@ -161,7 +161,7 @@ pub(crate) fn firewall_ports(conf: &str) -> Vec<String> {
 
 /// `purge` takes its system-wide configuration too.
 fn remove_script(purge: bool) -> String {
-    let apt = apt::APT_GET[..apt::APT_GET.len() - 2].join(" ");
+    let apt = apt::quiet_apt_get().join(" ");
     let verb = if purge { "purge" } else { "remove" };
     let copies = PACKAGE_COPIES.join(" ");
     let firewall = sharing::firewall_sync();
@@ -667,8 +667,10 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
                 let finish = move |failure: Option<String>| {
                     busy.set(false);
                     show();
-                    if let Some(err) = failure {
-                        alert::notice(&row, "無法安裝 Sunshine", Some(&err).filter(|err| !err.is_empty()).map(String::as_str));
+                    match failure {
+                        Some(err) => alert::notice(&row, "無法安裝 Sunshine", Some(&err).filter(|err| !err.is_empty()).map(String::as_str)),
+                        // Only an install that worked finishes with none.
+                        None => sharing::tell_firewall_unwatched(&row),
                     }
                 };
                 let package = match downloaded {

@@ -1539,6 +1539,7 @@ fn gio_on_a_thread(what: String, work: impl FnOnce() -> Result<(), gio::glib::Er
 /// `files` to open, if any.
 pub fn launch(desktop_id: &str, files: Vec<PathBuf>) {
     use gio::prelude::*;
+    mark_started();
     let id = desktop_id.to_string();
     gio_on_a_thread(id.clone(), move || {
         let app = gio::DesktopAppInfo::new(&id)
@@ -1550,6 +1551,7 @@ pub fn launch(desktop_id: &str, files: Vec<PathBuf>) {
 
 /// Opens `uri` with the application chosen for its kind.
 pub fn open_uri(uri: &str) {
+    mark_started();
     let uri = uri.to_string();
     gio_on_a_thread(uri.clone(), move || {
         gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
@@ -1587,29 +1589,66 @@ pub fn spawn(command: &str) {
     spawned(command);
 }
 
+/// Starts a shell command the user asked to see something with, as Settings for a page: one
+/// already running that it asks may then come forward.
+pub fn spawn_asked(command: &str) {
+    mark_started();
+    spawned(command);
+}
+
 /// Runs `command` with `sh`, as `spawn` does, and gives the shell's process id.
 pub fn spawned(command: &str) -> Option<u32> {
     let mut shell = Command::new("sh");
     shell.arg("-c").arg(command);
     crate::xsettings::set_qt_style(&mut shell);
-    match shell.spawn() {
-        // Waited for off the compositor's thread, or it would stay a zombie, which a check
-        // such as dictation's `kill -0` takes for still running.
-        Ok(mut child) => {
-            let pid = child.id();
-            let waited = std::thread::Builder::new()
-                .name("nekoland-spawn".into())
-                .spawn(move || child.wait());
-            if let Err(err) = waited {
-                tracing::warn!("{command}: {err}");
-            }
-            Some(pid)
-        }
-        Err(err) => {
-            tracing::warn!("{command}: {err}");
-            None
-        }
+    reaped(&mut shell).inspect_err(|err| tracing::warn!("{command}: {err}")).ok()
+}
+
+/// Starts `command` and gives its process id, waited for off the compositor's thread, or it
+/// would stay a zombie, which a check such as dictation's `kill -0` takes for still running.
+pub fn reaped(command: &mut Command) -> std::io::Result<u32> {
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let waited = std::thread::Builder::new()
+        .name("nekoland-spawn".into())
+        .spawn(move || child.wait());
+    if let Err(err) = waited {
+        tracing::warn!("process {pid} not waited for: {err}");
     }
+    Ok(pid)
+}
+
+/// When the user last had Nekoland start a program or ask one to show something, not yet
+/// spent on a window that came forward.
+static STARTED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Marks that the user just had Nekoland ask a program, which may already be running, to show
+/// something. Only for what the user asked to see: what Nekoland starts on its own, as a
+/// reminder's sound, would let any program in the background come forward.
+pub fn mark_started() {
+    if let Ok(mut started) = STARTED.lock() {
+        *started = Some(std::time::Instant::now());
+    }
+}
+
+/// Whether the user had Nekoland ask a program to show something less than `secs` seconds
+/// ago, as Settings for a page or a browser for a link: one already running comes forward with
+/// a token it made itself, from no input of the user's. One window may come forward for it,
+/// so a true answer spends it.
+// shortcut: Nekoland cannot tell which client it asked, so the first one not holding the
+// keyboard to ask within `secs` is let in, even a program in the background that was not
+// asked; making a token with XdgActivationState::create_external_token and handing it on as
+// XDG_ACTIVATION_TOKEN and DESKTOP_STARTUP_ID, and through GIO's AppLaunchContext, ties it to
+// the program started, and this can then go.
+pub fn take_started(secs: u64) -> bool {
+    let Ok(mut started) = STARTED.lock() else {
+        return false;
+    };
+    let lately = started.is_some_and(|at| at.elapsed().as_secs() < secs);
+    if lately {
+        *started = None;
+    }
+    lately
 }
 
 #[cfg(test)]
@@ -1621,6 +1660,26 @@ mod tests {
         let started = std::thread::spawn(|| ends_with_us(Command::new("sleep").arg("30")).spawn().unwrap());
         let ended = started.join().unwrap().wait().unwrap();
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn what_the_user_asked_to_see_lets_one_window_forward() {
+        mark_started();
+        assert!(take_started(10));
+        assert!(!take_started(10));
+        mark_started();
+        assert!(!take_started(0));
+    }
+
+    #[test]
+    fn a_program_started_leaves_no_zombie() {
+        let pid = reaped(&mut Command::new("true")).unwrap() as libc::pid_t;
+        // A zombie still answers a signal of 0; one waited for is gone.
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            (unsafe { libc::kill(pid, 0) }) != 0
+        });
+        assert!(gone);
     }
 
     #[test]

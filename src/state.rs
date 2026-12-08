@@ -79,7 +79,13 @@ pub struct Nekoland {
     pub loop_handle: LoopHandle<'static, Nekoland>,
     /// Set from when a locker locks the screen until it unlocks it.
     pub lock: Option<crate::lock::Lock>,
+    /// Set from the start of a session that starts locked until a locker locks it: meanwhile
+    /// nothing is drawn and no input reaches programs or shortcuts, as if locked.
+    pub must_lock: bool,
     pub locker_started: Option<std::time::Instant>,
+    /// The shell the last locker was started in, and whether it has ended: until it has been
+    /// waited for its process id, and the group it leads, cannot go to another process.
+    pub locker: Option<(u32, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
     /// Whether the live wallpaper is drawn under the lock, which leaves its backdrop clear.
     pub lock_live: bool,
     /// When sleep was asked for, to sleep once a locker has locked the screen.
@@ -282,7 +288,9 @@ impl Nekoland {
             display_handle: dh,
             loop_handle: event_loop.handle(),
             lock: None,
+            must_lock: false,
             locker_started: None,
+            locker: None,
             lock_live: false,
             sleep_asked: None,
             unshown_locked: None,
@@ -424,10 +432,15 @@ impl Nekoland {
         Some((layer.clone(), layer_loc + output_loc))
     }
 
+    /// Whether the session is locked: by a locker, or, starting locked, before one has locked it.
+    pub fn is_locked(&self) -> bool {
+        self.lock.is_some() || self.must_lock
+    }
+
     /// The surface at a position: overlay and top layers come before windows, the
     /// bottom and background layers after them.
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        if self.lock.is_some() {
+        if self.is_locked() {
             return self.lock_surface_under(pos);
         }
         // The menu bar and its menus are the compositor's own, above everything.

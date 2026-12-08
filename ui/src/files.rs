@@ -1266,7 +1266,7 @@ impl Window {
             && chosen
                 .iter()
                 .all(|i| i.content_type().is_some_and(|t| t.starts_with("image/")));
-        enable("rotate", pictures);
+        enable("rotate", pictures && chosen.iter().all(ops::rotatable));
         enable("wallpaper", pictures && chosen.len() == 1);
         for index in 0..tags::TAGS.len() {
             enable(&format!("tag-{index}"), local && !trash);

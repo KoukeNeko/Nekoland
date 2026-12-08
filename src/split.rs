@@ -146,7 +146,7 @@ impl Nekoland {
     /// panel, with nothing else open over the windows.
     fn divider_at(&self, pos: Point<f64, Logical>) -> Option<Divider> {
         if self.overview.is_some()
-            || self.lock.is_some()
+            || self.is_locked()
             || self.fullscreen_window().is_some()
             || self.switcher.is_some()
             || self.snap_assist.is_some()
