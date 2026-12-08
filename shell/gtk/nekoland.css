@@ -530,6 +530,17 @@ popover.menu modelbutton:selected:focus-visible > arrow {
 popover.menu modelbutton:disabled {
   color: var(--nekoland-ink-3);
 }
+/* What a program puts in a menu of its own, as Files' tags, is laid out as an entry is:
+ * starting 22 in where the labels do, 16 left after it, and as tall as a row, 32, for
+ * something 18 tall. */
+popover.menu box.vertical > widget {
+  padding: 7px 16px 7px 22px;
+}
+/* A menu's hidden scroll bar asks for 44 of height, more than a menu of one entry has, and
+ * that entry would sit in the middle of it, 6 lower than it does in the compositor's. */
+popover.menu > contents > scrolledwindow > scrollbar.vertical slider {
+  min-height: 0;
+}
 /* The check mark's column: 10 wide in every menu, the mark, 14, 6 into the row. */
 popover.menu modelbutton > box {
   min-width: 10px;

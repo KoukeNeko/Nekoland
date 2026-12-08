@@ -61,9 +61,59 @@ struct Gtk {
     set_flags: unsafe extern "C" fn(*mut c_void, c_uint),
     set_has_arrow: unsafe extern "C" fn(*mut c_void, c_int),
     get_has_arrow: unsafe extern "C" fn(*mut c_void) -> c_int,
+    get_parent: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    get_ancestor: unsafe extern "C" fn(*mut c_void, GType) -> *mut c_void,
+    compute_bounds: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Bounds) -> c_int,
+    set_pointing_to: unsafe extern "C" fn(*mut c_void, *const Rect),
     /// The class's own `notify` and `constructed`, if it had them, still called.
     notify: Option<Notify>,
     constructed: Option<Constructed>,
+}
+
+/// GDK's `GdkRectangle`.
+#[repr(C)]
+struct Rect {
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+}
+
+/// Graphene's `graphene_rect_t`.
+#[repr(C)]
+#[derive(Default)]
+struct Bounds {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+/// The compositor's `MENU_PADDING` and `SUBMENU_OVERLAP` (src/menubar.rs): a submenu's first
+/// row level with the row it opens from, and its edge 4 over the menu's, on either side.
+const MENU_PADDING: c_int = 8;
+const SUBMENU_OVERLAP: c_int = 4;
+
+/// GTK puts a submenu's edge at its row's and its top at the row's top; the row is
+/// `MENU_PADDING` in from its menu's edge, so the rectangle it points to, the row's as GTK
+/// takes it when none is given, is made larger.
+unsafe fn place_submenu(gtk: &Gtk, popover: *mut c_void) {
+    let row = (gtk.get_parent)(popover);
+    if row.is_null() || (gtk.get_ancestor)(row, gtk.menu_type).is_null() {
+        return;
+    }
+    let mut bounds = Bounds::default();
+    if (gtk.compute_bounds)(row, row, &mut bounds) == 0 {
+        return;
+    }
+    let side = MENU_PADDING - SUBMENU_OVERLAP;
+    let rect = Rect {
+        x: bounds.x.round() as c_int - side,
+        y: bounds.y.round() as c_int - MENU_PADDING,
+        width: bounds.width.round() as c_int + side * 2,
+        height: bounds.height.round() as c_int + MENU_PADDING * 2,
+    };
+    (gtk.set_pointing_to)(popover, &rect);
 }
 
 static GTK: OnceLock<Gtk> = OnceLock::new();
@@ -106,6 +156,9 @@ unsafe extern "C" fn notify(popover: *mut c_void, pspec: *mut GParamSpec) {
             (gtk.set_flags)(popover, flags | NESTED);
         }
     }
+    if name == b"visible" && (gtk.is_a)(popover, gtk.menu_type) != 0 {
+        place_submenu(gtk, popover);
+    }
     if let Some(notify) = gtk.notify {
         notify(popover, pspec);
     }
@@ -123,6 +176,10 @@ unsafe extern "C" fn init() {
         Some(set_flags),
         Some(get_has_arrow),
         Some(set_has_arrow),
+        Some(get_parent),
+        Some(get_ancestor),
+        Some(compute_bounds),
+        Some(set_pointing_to),
     ) = (
         find(c"gtk_popover_get_type"),
         find(c"gtk_popover_menu_get_type"),
@@ -132,6 +189,10 @@ unsafe extern "C" fn init() {
         find(c"gtk_popover_menu_set_flags"),
         find(c"gtk_popover_get_has_arrow"),
         find(c"gtk_popover_set_has_arrow"),
+        find(c"gtk_widget_get_parent"),
+        find(c"gtk_widget_get_ancestor"),
+        find(c"gtk_widget_compute_bounds"),
+        find(c"gtk_popover_set_pointing_to"),
     )
     else {
         return;
@@ -149,6 +210,10 @@ unsafe extern "C" fn init() {
         set_flags: std::mem::transmute(set_flags),
         get_has_arrow: std::mem::transmute(get_has_arrow),
         set_has_arrow: std::mem::transmute(set_has_arrow),
+        get_parent: std::mem::transmute(get_parent),
+        get_ancestor: std::mem::transmute(get_ancestor),
+        compute_bounds: std::mem::transmute(compute_bounds),
+        set_pointing_to: std::mem::transmute(set_pointing_to),
         notify: (*class).notify,
         constructed: (*class).constructed,
     });

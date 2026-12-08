@@ -120,7 +120,8 @@ button.nf-chip { padding: 0 8px; font-weight: 500; }
 .nf-eject { min-width: 22px; min-height: 22px; padding: 0; margin-right: -3px; }
 .nf-before-after { background-color: var(--window-bg-color); }
 .nf-before-after > row { padding: 4px 8px; }
-.nf-tag-row { padding: 4px 8px; }
+/* Where the row is in its menu is the look's, as for anything a menu holds (shell/gtk/nekoland.css). */
+.nf-tag-row { padding: 0; }
 .nf-tag-menu > contents { padding: 6px; }
 .nf-tag-menu list { background: none; }
 .nf-tag-menu row { min-height: 28px; padding: 0 8px; }
