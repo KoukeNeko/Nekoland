@@ -487,7 +487,14 @@ row.spin spinbutton {
  * submenu is open, and the one moved to with the keyboard. GTK gives a submenu's first
  * entry the focus as it opens, which marks it as chosen; until a key is pressed it stays
  * plain. */
+/* A menu is as Nekoland's own, those of its bar, the Dock and the desktop (src/menubar.rs):
+ * the same gap around its rows, rows as tall, and its corners the inner radius plus that gap. */
+popover.menu > contents {
+  padding: 8px;
+  border-radius: var(--nekoland-radius-menu);
+}
 popover.menu modelbutton {
+  min-height: 32px;
   border-radius: var(--nekoland-radius-inner);
 }
 popover.menu modelbutton:hover,
