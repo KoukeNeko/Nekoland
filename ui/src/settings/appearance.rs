@@ -354,12 +354,15 @@ fn light_color<'a>(palette: &'a str, name: &str) -> Option<&'a str> {
 /// window buttons.
 pub(crate) fn gtk_look() -> String {
     let opacity = GLASS_OPACITY.get() * 100.0;
+    // As Nekoland's own glass keeps 60% of its tint in the dark (glass.rs DARK_SHARE).
+    let dark = opacity * 0.6;
     let font = UI_FONT.with_borrow(|font| css_family(font));
     let buttons = button_palette(WINDOW_BUTTON_STYLE.get())
         .map(|palette| format!("{palette}{BUTTON_RULES}"))
         .unwrap_or_default();
     format!(
         "{GTK_LOOK}\n:root {{ --nekoland-glass-opacity: {opacity:.0}%; \
+         --nekoland-glass-opacity-dark: {dark:.0}%; \
          --nekoland-font: {font}, \"Noto Sans CJK TC\", sans-serif; }}\n{buttons}"
     )
 }

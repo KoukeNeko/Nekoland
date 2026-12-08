@@ -404,7 +404,11 @@ A click opens a menu; then moving across the bar opens the others without clicki
 press dragged onto an entry and let go chooses it. Submenus open beside their entry,
 and stay open while the pointer heads into them. Ctrl+F2 opens the first menu for the
 keyboard: the arrows move, also into and out of submenus, Return chooses, Escape
-closes. It follows the desktop's dark or light setting.
+closes. It follows the desktop's dark or light setting. The menus are the Mac's in macOS 26,
+measured on its screenshots: 24px rows of 13px text, 5px around them, separators from where
+the labels start, 12px corners, and the row pointed at in its blue accent with white
+letters. What is open on the bar lights as on the Mac since Big Sur, a translucent capsule
+of the letters' colour behind them, the letters as they are.
 
 ## Desktop
 
@@ -687,7 +691,9 @@ session that started last.
 Nekoland's design language reaches GTK 4 and libadwaita applications through the system's
 style, as a Mac's controls change when the system does, without changing the applications.
 `shell/gtk/nekoland.css` sets libadwaita's colours to Nekoland's paper and ink, with what
-is selected in solid ink, light and dark, and windows to 14px corners; draws GTK's
+is selected in solid ink, light and dark, but for the row pointed at in a menu, which is the
+Mac's blue as Nekoland's own menus' is, and windows to 14px corners; gives menus Nekoland's
+own and the Mac's sizes, 24px rows of 13px text; draws GTK's
 buttons, switches, sliders, fields, segmented controls, menus, calendars, tabs, sidebar
 selection, dialogs, toasts and tooltips as the design language has them; has what is pressed give and spring back, buttons, switches, sliders, cards and the tiles of a grid; and leaves sidebars see-through, on the glass Nekoland
 draws behind every window. Settings' 設計語言 page shows all of it, after the design,

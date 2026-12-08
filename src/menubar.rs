@@ -62,6 +62,9 @@ const TITLE_PADDING: i32 = 8;
 /// How strongly a bar not in use, on another display, shows its content.
 const INACTIVE_BAR_ALPHA: f32 = 0.5;
 const TITLE_HIGHLIGHT_HEIGHT: i32 = 22;
+/// How much of its letters' colour the bar shows behind what is open: Sequoia's adds 15% of
+/// white to a dark bar, Monterey's takes about 12% from a light one.
+const TITLE_HIGHLIGHT_ALPHA: f64 = 0.15;
 /// How far the clock's highlight goes past its text, each side.
 const CLOCK_PADDING: i32 = 8;
 const CLOCK_FILL_ALPHA: f64 = 0.12;
@@ -70,14 +73,19 @@ const STATUS_ICON: i32 = 18;
 /// What a status item shows when its own icon cannot be found or read.
 const FALLBACK_STATUS_ICON: &str = "application-x-executable-symbolic";
 const LOGO: f64 = 16.0;
-/// A menu's rows, separators and text are as GTK's popover menus are, so that every menu
-/// is one size.
-const ROW_HEIGHT: i32 = 32;
+/// A menu's rows, separators, text and padding are the Mac's in macOS 26, measured on its
+/// screenshots: 24pt rows, 11pt separators, 13pt text (10 of Pango's points) and 5pt around
+/// the rows and between them and the edge. Nekoland's style gives GTK's popover menus the
+/// same, so that every menu is one size.
+const ROW_HEIGHT: i32 = 24;
 /// The Help menu's search row: a field and room around it.
 const SEARCH_HEIGHT: i32 = FIELD_HEIGHT + 6;
-const SEPARATOR_HEIGHT: i32 = 12;
-const MENU_POINTS: f64 = 11.0;
-const MENU_PADDING: i32 = 8;
+const SEPARATOR_HEIGHT: i32 = 11;
+const MENU_POINTS: f64 = 10.0;
+const MENU_PADDING: i32 = 5;
+/// The row pointed at in a menu, in the Mac's blue accent as its menus show it, translucent
+/// over their glass: measured about (71,135,237) on light menus and (54,102,204) on dark ones.
+const MENU_HIGHLIGHT: [Rgb; 2] = [(0.278, 0.529, 0.929), (0.212, 0.4, 0.8)];
 const MENU_MIN_WIDTH: i32 = 220;
 pub(crate) const MENU_RADIUS: i32 = 12;
 /// Room on the left of an entry for its check mark.
@@ -853,6 +861,8 @@ impl MenuBar {
         }
 
         let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
+        // What is open lights as on the Mac since Big Sur: the bar seen through a veil of its
+        // letters' colour, the letters as they are, in the capsule macOS 26 draws.
         let highlight = |cr: &Context, rect: Rectangle<i32, Logical>| {
             let y = (MENU_BAR_HEIGHT - TITLE_HIGHLIGHT_HEIGHT) / 2;
             text::rounded_rectangle(
@@ -861,9 +871,9 @@ impl MenuBar {
                 f64::from(y),
                 f64::from(rect.size.w),
                 f64::from(TITLE_HIGHLIGHT_HEIGHT),
-                6.0,
+                f64::from(TITLE_HIGHLIGHT_HEIGHT) / 2.0,
             );
-            cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+            cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, TITLE_HIGHLIGHT_ALPHA);
             let _ = cr.fill();
         };
 
@@ -887,7 +897,7 @@ impl MenuBar {
             if lit {
                 highlight(&cr, rect);
             }
-            let color = if lit { colors.on_ink } else { colors.ink };
+            let color = colors.ink;
             match &label {
                 None => draw_logo(&cr, f64::from(x + TITLE_PADDING), center - LOGO / 2.0, color),
                 Some(label) => show_text(&cr, label, font, f64::from(x + TITLE_PADDING), center, color),
@@ -910,7 +920,7 @@ impl MenuBar {
             f64::from(bell_rect.loc.x) + icon_at(slot),
             icon_at(MENU_BAR_HEIGHT),
             f64::from(STATUS_ICON),
-            if bell_lit { colors.on_ink } else { colors.ink },
+            colors.ink,
         );
         self.titles.push(Title {
             rect: bell_rect,
@@ -942,7 +952,7 @@ impl MenuBar {
                 let _ = cr.stroke();
             }
         }
-        let clock_ink = if clock_lit { colors.on_ink } else { colors.ink };
+        let clock_ink = colors.ink;
         if let Some(day) = clock.glyph_day {
             crate::clockbar::draw_glyph(&cr, f64::from(right), center, day, clock_ink);
         }
@@ -1086,7 +1096,7 @@ impl MenuBar {
             if lit {
                 highlight(&cr, rect);
             }
-            let tint = if lit { colors.on_ink } else { colors.ink };
+            let tint = colors.ink;
             if let Some(percent) = &percent {
                 let at = f64::from(rect.loc.x + (base - STATUS_ICON) / 2);
                 show_text(&cr, percent, &clock_font, at, center, tint);
@@ -1297,8 +1307,9 @@ impl MenuBar {
             );
             let center = y + h / 2.0;
             if entry.separator {
+                // From where the labels start to as far from the other end, as the Mac's.
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.12);
-                cr.rectangle(x + 4.0, center, w - 8.0, 1.0);
+                cr.rectangle(x + f64::from(LABEL_INSET), center.floor(), w - f64::from(LABEL_INSET * 2), 1.0);
                 let _ = cr.fill();
                 continue;
             }
@@ -1322,13 +1333,15 @@ impl MenuBar {
                 continue;
             }
             let lit = level.highlighted == Some(index);
+            const WHITE: Rgb = (1.0, 1.0, 1.0);
             if lit {
+                let (r, g, b) = MENU_HIGHLIGHT[usize::from(dark)];
                 text::rounded_rectangle(&cr, x, y, w, h, 6.0);
-                cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+                cr.set_source_rgb(r, g, b);
                 let _ = cr.fill();
             }
             let color = match (lit, entry.enabled) {
-                (true, _) => colors.on_ink,
+                (true, _) => WHITE,
                 (false, true) => colors.ink,
                 (false, false) => colors.ink_3,
             };
@@ -1343,11 +1356,11 @@ impl MenuBar {
                 let _ = cr.paint();
             }
             show_text(&cr, &entry.label, &label_font, x + indent, center, color);
-            let trailing_color = if lit { colors.on_ink } else { colors.ink_3 };
+            let trailing_color = if lit { WHITE } else { colors.ink_3 };
             if !entry.children.is_empty() {
                 // The same arrow GTK's menus show, from shell/gtk/nekoland.css.
                 if let Some(arrow) = text::named_icon("nekoland-submenu-symbolic", "", 16, trailing_color) {
-                    let _ = cr.set_source_surface(&arrow, x + w - 22.0, center - 8.0);
+                    let _ = cr.set_source_surface(&arrow, x + w - 26.0, center - 8.0);
                     let _ = cr.paint();
                 }
             } else if !entry.shortcut.is_empty() {
@@ -1356,7 +1369,7 @@ impl MenuBar {
                     &cr,
                     &entry.shortcut,
                     &label_font,
-                    x + w - 10.0 - f64::from(width),
+                    x + w - 14.0 - f64::from(width),
                     center,
                     trailing_color,
                 );
