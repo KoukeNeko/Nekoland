@@ -66,11 +66,9 @@
    * says; Settings writes the one set after this file. */
   --nekoland-glass-opacity: 80%;
   /* The same in the dark, where Nekoland's glass keeps 60% of its tint, as the Mac's dark
-   * menus let about half of what is behind them through. */
+   * menus let about half of what is behind them through; Settings writes it with the other. */
   --nekoland-glass-opacity-dark: 48%;
   --nekoland-glass: var(--nekoland-glass-opacity);
-  /* The row pointed at in a menu: the Mac's blue accent, as its menus show it. */
-  --nekoland-menu-highlight: #4787ed;
   /* Nekoland's `font`, before CJK; Settings writes the one chosen after this file. */
   --nekoland-font: "Ubuntu Sans", "Noto Sans CJK TC", sans-serif;
 }
@@ -476,24 +474,18 @@ row.spin spinbutton {
   background: none;
 }
 
-/* Menus as Nekoland's own and the Mac's in macOS 26: 24px rows of 13px text, 5px around
- * them. The entry pointed at is the Mac's blue with white letters, on 6px corners, and so
- * is the one whose submenu is open, and the one moved to with the keyboard. GTK gives a
- * submenu's first entry the focus as it opens, which marks it as chosen; until a key is
- * pressed it stays plain. */
-popover.menu > contents {
-  padding: 5px;
-}
+/* Menus: the entry pointed at is solid ink, on 6px corners, and so is the one whose
+ * submenu is open, and the one moved to with the keyboard. GTK gives a submenu's first
+ * entry the focus as it opens, which marks it as chosen; until a key is pressed it stays
+ * plain. */
 popover.menu modelbutton {
   border-radius: 6px;
-  min-height: 24px;
-  font-size: 10pt;
 }
 popover.menu modelbutton:hover,
 popover.menu modelbutton:selected:not(:focus),
 popover.menu modelbutton:selected:focus-visible {
-  background-color: var(--nekoland-menu-highlight);
-  color: white;
+  background-color: var(--nekoland-ink);
+  color: var(--nekoland-on-ink);
 }
 popover.menu modelbutton:selected:focus:not(:focus-visible):not(:hover) {
   background-color: transparent;
@@ -938,6 +930,5 @@ flowbox.wallpapers > flowboxchild:selected {
     --nekoland-danger: #ff6b5f;
     --nekoland-on-danger: #17171a;
     --nekoland-glass: var(--nekoland-glass-opacity-dark);
-    --nekoland-menu-highlight: #3666cc;
   }
 }
