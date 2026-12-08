@@ -34,6 +34,12 @@ const PILL_ICON: i32 = 14;
 const PILL_GAP: i32 = 6;
 const PILL_PAD: i32 = 9;
 const PILL_MARGIN: i32 = 4;
+const PILL_ALPHA: f64 = 0.92;
+/// How long the capsule takes to grow into the list, in seconds, as a spring that goes a
+/// little past and settles back, as the island does.
+const GROW_TIME: f64 = 0.38;
+/// The share of the growing after which the rows come in.
+const ROWS_FROM: f64 = 0.45;
 
 /// What each use is called and drawn as, in the order the capsule shows them.
 fn kinds(uses: InUse) -> impl Iterator<Item = (&'static str, &'static str, (f64, f64, f64))> {
@@ -72,7 +78,7 @@ pub(crate) fn draw_pill(cr: &Context, area: Rectangle<i32, Logical>, uses: InUse
     let (x, width) = (f64::from(area.loc.x), f64::from(area.size.w - PILL_MARGIN));
     text::rounded_rectangle(cr, x, center - PILL_HEIGHT / 2.0, width, PILL_HEIGHT, PILL_HEIGHT / 2.0);
     let shade = if open { 0.26 } else { 0.0 };
-    cr.set_source_rgba(shade, shade, shade, 0.92);
+    cr.set_source_rgba(shade, shade, shade, PILL_ALPHA);
     let _ = cr.fill();
     let mut at = x + f64::from(PILL_PAD);
     for (_, icon, color) in kinds(uses) {
@@ -104,11 +110,28 @@ struct Shown {
     dark: bool,
     rows: Vec<User>,
     hovered: Option<Part>,
+    /// How far it has grown out of the capsule, in thousandths.
+    grown: i32,
+}
+
+/// Eased out past the end and back, as a spring that barely swings.
+fn spring(t: f64) -> f64 {
+    let (t, c1) = (t.clamp(0.0, 1.0) - 1.0, 1.4);
+    1.0 + (c1 + 1.0) * t.powi(3) + c1 * t.powi(2)
+}
+
+fn mix(from: i32, to: i32, grown: f64) -> i32 {
+    (f64::from(from) + f64::from(to - from) * grown).round() as i32
 }
 
 pub struct Panel {
     /// Its left edge, from the output's.
     x: i32,
+    /// The capsule it grows out of, from the output's corner, and when it began to.
+    from: Rectangle<i32, Logical>,
+    opened: std::time::Instant,
+    /// How far it had grown when its picture was drawn.
+    drawn: f64,
     rows: Vec<User>,
     pressed: Option<Part>,
     hovered: Option<Part>,
@@ -137,12 +160,40 @@ fn part_at(rows: usize, at: Point<i32, Logical>) -> Option<Part> {
 }
 
 impl Panel {
+    /// How far it has grown, past 1 as it swings; 1 without animations.
+    fn grown(&self, animations: bool) -> f64 {
+        if animations { spring(self.opened.elapsed().as_secs_f64() / GROW_TIME) } else { 1.0 }
+    }
+
+    /// Where it is, from the output's corner, `grown` of the way from the capsule.
+    fn place(&self, grown: f64) -> Rectangle<i32, Logical> {
+        let (height, _) = layout(self.rows.len());
+        let to = rect(self.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR, WIDTH, height);
+        rect(
+            mix(self.from.loc.x, to.loc.x, grown),
+            mix(self.from.loc.y, to.loc.y, grown),
+            mix(self.from.size.w, to.size.w, grown).max(1),
+            mix(self.from.size.h, to.size.h, grown).max(1),
+        )
+    }
+
     fn draw(&mut self, shown: &Shown, faces: &[(String, Option<ImageSurface>)]) {
         let colors = colors(shown.dark);
-        let (height, _) = layout(shown.rows.len());
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, &colors) else {
+        let grown = f64::from(shown.grown) / 1000.0;
+        let size = self.place(grown).size;
+        self.drawn = grown;
+        let Some((surface, cr)) = draw_panel(size.w, size.h, shown.dark, &colors) else {
             return;
         };
+        // What it grows out of: the capsule's black, which gives way to the glass, and the
+        // rows, cut to it, which come in once it has room for them.
+        let (w, h) = (f64::from(size.w), f64::from(size.h));
+        let radius = f64::from(MENU_RADIUS).min(h / 2.0);
+        text::rounded_rectangle(&cr, 0.0, 0.0, w, h, radius);
+        cr.clip_preserve();
+        cr.set_source_rgba(0.0, 0.0, 0.0, PILL_ALPHA * (1.0 - grown).clamp(0.0, 1.0));
+        let _ = cr.fill();
+        cr.push_group();
         let (name_font, small) = (font("Medium", 10.5), font("", 9.0));
         for (index, (user, (name, icon))) in shown.rows.iter().zip(faces).enumerate() {
             let top = PADDING + ROW * index as i32;
@@ -181,6 +232,8 @@ impl Panel {
             let symbol = if user.uses.screen { "media-playback-stop-symbolic" } else { "emblem-system-symbolic" };
             draw_icon(&cr, symbol, bx + (side - SYMBOL) / 2.0, by + side / 2.0, colors.ink);
         }
+        let _ = cr.pop_group_to_source();
+        let _ = cr.paint_with_alpha(((grown - ROWS_FROM) / (1.0 - ROWS_FROM)).clamp(0.0, 1.0));
         drop(cr);
         self.picture = text::picture(surface);
     }
@@ -235,8 +288,12 @@ impl Nekoland {
         };
         let width = self.bar_size().w;
         let middle = anchor.loc.x + (anchor.size.w - PILL_MARGIN) / 2;
+        let top = ((f64::from(MENU_BAR_HEIGHT) - PILL_HEIGHT) / 2.0) as i32;
         self.menu_bar.show(Popup::Island(Panel {
             x: (middle - WIDTH / 2).min(width - WIDTH - 6).max(6),
+            from: rect(anchor.loc.x, top, anchor.size.w - PILL_MARGIN, PILL_HEIGHT as i32),
+            opened: std::time::Instant::now(),
+            drawn: 1.0,
             rows: Vec::new(),
             pressed: None,
             hovered: None,
@@ -257,11 +314,13 @@ impl Nekoland {
             return;
         }
         let dark = self.menu_bar.dark;
+        let animations = self.config.animations;
         let Some(panel) = self.menu_bar.island_mut() else {
             return;
         };
         panel.rows = rows.clone();
-        let shown = Shown { dark, rows, hovered: panel.hovered };
+        let grown = (panel.grown(animations) * 1000.0).round() as i32;
+        let shown = Shown { dark, rows, hovered: panel.hovered, grown };
         if panel.shown.as_ref() == Some(&shown) && panel.picture.is_some() {
             return;
         }
@@ -278,21 +337,23 @@ impl Nekoland {
         let output = self.bar_area()?;
         let panel = self.menu_bar.island()?;
         let picture = panel.picture.as_ref()?;
+        // It grows out of the capsule rather than fading in.
         Some(Overlay {
             id: &panel.id,
-            rect: Rectangle::new(output.loc + Point::from((panel.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR)), picture.size),
-            glass: Some((Tier::Menu, MENU_RADIUS)),
+            rect: Rectangle::new(output.loc + panel.place(panel.drawn).loc, picture.size),
+            glass: Some((Tier::Menu, MENU_RADIUS.min(picture.size.h / 2))),
             alpha: 1.0,
-            fade: self.menu_bar.popup_fade(self.config.animations),
+            fade: 1.0,
             picture,
         })
     }
 
-    /// Where a point of the output is on the list, if it is on it.
+    /// Where a point of the output is on the list, as it is once grown, if it is on it.
     fn island_at(&self, local: Point<i32, Logical>) -> Option<(Point<i32, Logical>, usize)> {
         let panel = self.menu_bar.island()?;
-        let at = local - Point::from((panel.x, MENU_BAR_HEIGHT + GAP_BELOW_BAR));
-        Rectangle::from_size(panel.picture.as_ref()?.size).contains(at).then_some((at, panel.rows.len()))
+        let place = panel.place(1.0);
+        let at = local - place.loc;
+        Rectangle::from_size(place.size).contains(at).then_some((at, panel.rows.len()))
     }
 
     /// A press on the output, at `local`. Returns whether it was on the list.
@@ -366,5 +427,28 @@ mod tests {
         assert_eq!(part_at(2, middle), Some(Part::Button(1)));
         assert_eq!(part_at(2, Point::from((PADDING + 4, PADDING + 4))), Some(Part::Row(0)));
         assert_eq!(parts.len(), 4);
+    }
+
+    #[test]
+    fn the_list_grows_out_of_the_capsule_and_swings_a_little_past() {
+        assert_eq!(spring(0.0), 0.0);
+        assert!((spring(1.0) - 1.0).abs() < 1e-9);
+        let most = (1..100).map(|step| spring(f64::from(step) / 100.0)).fold(0.0, f64::max);
+        assert!(most > 1.0 && most < 1.15, "{most}");
+        let panel = Panel {
+            x: 700,
+            from: rect(900, 4, 60, 22),
+            opened: std::time::Instant::now(),
+            drawn: 0.0,
+            rows: vec![User { pid: None, name: "a".into(), ids: Vec::new(), uses: InUse::default() }],
+            pressed: None,
+            hovered: None,
+            shown: None,
+            picture: None,
+            id: Id::new(),
+        };
+        assert_eq!(panel.place(0.0), rect(900, 4, 60, 22));
+        assert_eq!(panel.place(1.0), rect(700, MENU_BAR_HEIGHT + GAP_BELOW_BAR, WIDTH, PADDING * 2 + ROW));
+        assert!(!panel.grown(false).is_nan() && panel.grown(false) == 1.0);
     }
 }
