@@ -32,6 +32,9 @@ const SPRING: Duration = Duration::from_millis(600);
 /// The springing folder blinks twice, as the CSS animation `nf-spring` does, then opens.
 const SPRING_BLINK: Duration = Duration::from_millis(240);
 const COLUMN_WIDTH: i32 = 232;
+/// Round a crumb's name, so what is lit under the pointer does not touch it; the path bar
+/// starts as much nearer the edge, so the first name still lines up with it.
+pub const CRUMB_PAD: i32 = 8;
 pub const ICON_SIZES: (f64, f64) = (32.0, 128.0);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -241,6 +244,8 @@ pub struct Pane {
     preview_wanted: Cell<bool>,
     facts: Facts,
     crumbs: gtk::Box,
+    path_stack: gtk::Stack,
+    path_entry: gtk::Entry,
     count: gtk::Label,
     zoom: gtk::Scale,
     icon_size: Cell<i32>,
@@ -413,18 +418,29 @@ impl Pane {
         zoom.set_value(prefs.icon_size as f64);
         let path_bar = gtk::Box::builder()
             .spacing(GAP)
-            .margin_start(EDGE)
+            .margin_start(EDGE - CRUMB_PAD)
             .margin_end(EDGE)
             .css_classes(["nf-pathbar"])
             .build();
-        path_bar.append(
+        // The crumbs, or, once the bar is pressed where no crumb is, the real path to type
+        // over, as Windows' address bar does.
+        let path_entry = gtk::Entry::builder()
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .css_classes(["nf-small", "nf-path-entry"])
+            .build();
+        let path_stack = gtk::Stack::builder().hexpand(true).hhomogeneous(false).build();
+        path_stack.add_named(
             &gtk::ScrolledWindow::builder()
                 .child(&crumbs)
                 .hexpand(true)
                 .vscrollbar_policy(gtk::PolicyType::Never)
                 .hscrollbar_policy(gtk::PolicyType::External)
                 .build(),
+            Some("crumbs"),
         );
+        path_stack.add_named(&path_entry, Some("entry"));
+        path_bar.append(&path_stack);
         path_bar.append(&count);
         path_bar.append(&zoom);
 
@@ -505,6 +521,8 @@ impl Pane {
             preview_wanted: Cell::new(prefs.preview),
             facts,
             crumbs,
+            path_stack,
+            path_entry,
             count,
             zoom,
             icon_size: Cell::new(prefs.icon_size),
@@ -1084,6 +1102,34 @@ impl Pane {
     }
 
     fn connect(self: &Rc<Self>) {
+        // A press on the path bar that no crumb takes shows the real path; the crumbs come
+        // back once it is gone to, given up with Escape, or left.
+        let press = gtk::GestureClick::new();
+        press.connect_released(on!(self, |p, _g, _n, _x, _y| p.edit_path()));
+        self.path_stack.add_controller(press);
+        self.path_entry.connect_activate(on!(self, |p, entry| {
+            if !p.go_typed(&entry.text()) {
+                entry.add_css_class("error");
+            }
+        }));
+        self.path_entry.connect_changed(|entry| entry.remove_css_class("error"));
+        {
+            let weak = Rc::downgrade(self);
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key != gdk::Key::Escape {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(pane) = weak.upgrade() {
+                    pane.path_stack.set_visible_child_name("crumbs");
+                }
+                glib::Propagation::Stop
+            });
+            self.path_entry.add_controller(keys);
+        }
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(on!(self, |p, _f| p.path_stack.set_visible_child_name("crumbs")));
+        self.path_entry.add_controller(focus);
         {
             let weak = Rc::downgrade(self);
             self.shown.set_filter_func(move |item| {
@@ -1848,7 +1894,51 @@ impl Pane {
         );
     }
 
+    /// The real path of the folder shown, all chosen, to type over.
+    fn edit_path(self: &Rc<Self>) {
+        if self.path_stack.visible_child_name().as_deref() == Some("entry") {
+            return;
+        }
+        let Some(folder) = self.here().folder() else {
+            return;
+        };
+        let text = folder
+            .path()
+            .map_or_else(|| folder.uri().to_string(), |path| path.to_string_lossy().into_owned());
+        self.path_entry.set_text(&text);
+        self.path_stack.set_visible_child_name("entry");
+        self.path_entry.grab_focus();
+        self.path_entry.select_region(0, -1);
+    }
+
+    /// Goes to a typed path, from home with ~, or to a URI; to a file's folder, with the file
+    /// chosen. False when nothing is there.
+    pub fn go_typed(self: &Rc<Self>, text: &str) -> bool {
+        let text = text.trim();
+        let file = if text.contains("://") {
+            gio::File::for_uri(text)
+        } else {
+            gio::File::for_path(match text.strip_prefix('~') {
+                Some(rest) => home().join(rest.trim_start_matches('/')),
+                None => PathBuf::from(text),
+            })
+        };
+        match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
+            gio::FileType::Directory => self.go(Where::Folder(file), true),
+            gio::FileType::Unknown => return false,
+            _ => {
+                let Some(folder) = file.parent() else {
+                    return false;
+                };
+                self.go(Where::Folder(folder), true);
+                self.select_when_listed(file, |_| {});
+            }
+        }
+        true
+    }
+
     fn fill_crumbs(self: &Rc<Self>) {
+        self.path_stack.set_visible_child_name("crumbs");
         while let Some(child) = self.crumbs.first_child() {
             self.crumbs.remove(&child);
         }

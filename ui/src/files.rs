@@ -61,6 +61,9 @@ mod tags;
 mod thumbs;
 #[path = "files/undo.rs"]
 mod undo;
+#[allow(dead_code)]
+#[path = "../../src/radius.rs"]
+mod radius;
 
 use browse::{home, info_file, GAP};
 use pane::{Pane, View, Where};
@@ -90,12 +93,8 @@ const CSS: &str = "
 .nf-list > listview > row > cell:last-child, .nf-list > header > button:last-child { padding-right: 12px; }
 /* Tiles 8px apart, 4px each side, and 12px from the edge with the grid's own 8px. */
 .nf-grid { padding: 8px; }
-.nf-grid > child { padding: 8px; margin: 4px; border-radius: 10px; }
-.nf-thumb { border-radius: 8px; }
 .nf-strip { padding: 8px; background: none; }
-.nf-strip > row { padding: 4px; margin: 0 4px; border-radius: 8px; }
 .nf-column { background: none; padding: 4px 0; }
-.nf-column > row { padding: 4px 8px; border-radius: 6px; margin: 0 4px; }
 .nf-column-frame { border-right: 1px solid var(--border-color); }
 .nf-facts { background: none; }
 .nf-pathbar { min-height: 30px; }
@@ -112,21 +111,19 @@ headerbar > windowhandle > box { padding-left: 12px; }
 headerbar box.start, headerbar box.end { border-spacing: 2px; }
 /* libadwaita sets an icon button's words bold; the design language sets every button's medium. */
 buttoncontent > box > label { font-weight: inherit; }
-.nf-crumb { min-width: 0; min-height: 22px; padding: 0 4px; font-weight: 500; }
-/* The first crumb's text lines up with the edge. */
-.nf-pathbar box > button.nf-crumb:first-child { padding-left: 0; }
+.nf-crumb { min-width: 0; min-height: 22px; font-weight: 500; }
 .nf-crumb.current { font-weight: 600; }
 .nf-chip { min-height: 22px; padding: 0 8px; border-radius: 11px; background-color: alpha(currentColor, .08); }
 button.nf-chip { padding: 0 8px; font-weight: 500; }
 .nf-chip-remove { min-width: 18px; min-height: 18px; padding: 0; }
 /* Its glyph, not its 22px target, at the row's edge, as the icons at the other end are. */
 .nf-eject { min-width: 22px; min-height: 22px; padding: 0; margin-right: -3px; }
-.nf-before-after { background-color: var(--window-bg-color); border-radius: 10px; padding: 4px; }
+.nf-before-after { background-color: var(--window-bg-color); }
 .nf-before-after > row { padding: 4px 8px; }
 .nf-tag-row { padding: 4px 8px; }
 .nf-tag-menu > contents { padding: 6px; }
 .nf-tag-menu list { background: none; }
-.nf-tag-menu row { min-height: 28px; padding: 0 8px; border-radius: 6px; }
+.nf-tag-menu row { min-height: 28px; padding: 0 8px; }
 .nf-tag-menu row:hover { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); }
 .nf-tag-menu row > separator { margin: 4px 0; }
 .nf-tag-button { min-width: 18px; min-height: 18px; padding: 0; border-radius: 9px; }
@@ -134,12 +131,37 @@ button.nf-chip { padding: 0 8px; font-weight: 500; }
 @keyframes nf-blink { 50% { outline-color: transparent; } }
 .navigation-sidebar > row.nf-insert-above { box-shadow: inset 0 2px var(--accent-bg-color); }
 .navigation-sidebar > row.nf-insert-below { box-shadow: inset 0 -2px var(--accent-bg-color); }
-.nf-spring { outline: 2px solid currentColor; outline-offset: -2px; border-radius: 8px; animation: nf-blink 120ms steps(1) 2; }
+.nf-spring { outline: 2px solid currentColor; outline-offset: -2px; animation: nf-blink 120ms steps(1) 2; }
 .nf-quick-look { background-color: var(--view-bg-color); }
 .nf-drag-count { min-width: 20px; min-height: 20px; padding: 0 6px; border-radius: 10px; background-color: var(--window-fg-color); color: var(--window-bg-color); font-size: 12px; font-weight: 600; }
 @keyframes nf-zoom-in { from { opacity: 0; transform: scale(.92); } }
 .nf-zoom-in { animation: nf-zoom-in 180ms cubic-bezier(.2, .8, .2, 1); }
 ";
+
+/// The path bar's field, as low as the crumbs.
+const PATH_ENTRY_CSS: &str = "entry.nf-path-entry { min-height: 24px; }";
+
+/// The corners: what is lit and the pictures have the inner radius, and what holds a picture
+/// is rounder by its padding.
+fn corners_css() -> String {
+    use pane::CRUMB_PAD;
+    use radius::{around, INNER, WELL, WELL_GAP};
+    const TILE_PADDING: i32 = 8;
+    const STRIP_PADDING: i32 = 4;
+    format!(
+        ".nf-grid > child {{ padding: {TILE_PADDING}px; margin: 4px; border-radius: {tile}px; }}
+.nf-thumb {{ border-radius: {INNER}px; }}
+.nf-strip > row {{ padding: {STRIP_PADDING}px; margin: 0 4px; border-radius: {strip}px; }}
+.nf-column > row {{ padding: 4px 8px; border-radius: {INNER}px; margin: 0 4px; }}
+.nf-before-after {{ border-radius: {WELL}px; padding: {WELL_GAP}px; }}
+.nf-tag-menu row {{ border-radius: {INNER}px; }}
+.nf-spring {{ border-radius: {INNER}px; }}
+.nf-crumb {{ padding: 0 {CRUMB_PAD}px; border-radius: {INNER}px; }}
+",
+        tile = around(INNER, TILE_PADDING),
+        strip = around(INNER, STRIP_PADDING),
+    )
+}
 
 /// What the window remembers between uses.
 pub struct Prefs {
@@ -278,12 +300,21 @@ fn main() -> glib::ExitCode {
     });
     app.connect_startup(move |app| {
         let css = gtk::CssProvider::new();
-        css.load_from_string(&format!("{CSS}{}", tags::CSS));
+        css.load_from_string(&format!("{CSS}{}{}", corners_css(), tags::CSS));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,
                 &css,
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            // Over Nekoland's look, which is the user's and makes every field 36px: the
+            // path's field stays inside the 30px path bar.
+            let over_look = gtk::CssProvider::new();
+            over_look.load_from_string(PATH_ENTRY_CSS);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &over_look,
+                gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
             );
         }
         app.set_menubar(Some(&menubar()));
@@ -1692,28 +1723,8 @@ impl Window {
         let weak = Rc::downgrade(self);
         let entry = alert::prompt(&self.window, "前往檔案夾", &here, -1, "前往", move |text| {
             let Some(win) = weak.upgrade() else { return };
-            let path = match text.strip_prefix('~') {
-                Some(rest) => home().join(rest.trim_start_matches('/')),
-                None => PathBuf::from(&text),
-            };
-            let file = if text.contains("://") {
-                gio::File::for_uri(&text)
-            } else {
-                gio::File::for_path(&path)
-            };
-            match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
-                gio::FileType::Directory => {
-                    if let Some(pane) = win.pane() {
-                        pane.go(Where::Folder(file), true);
-                    }
-                }
-                gio::FileType::Unknown => win.alert(&format!("找不到「{text}」"), None),
-                _ => {
-                    if let (Some(pane), Some(folder)) = (win.pane(), file.parent()) {
-                        pane.go(Where::Folder(folder), true);
-                        pane.select_when_listed(file, |_| {});
-                    }
-                }
+            if win.pane().is_some_and(|pane| !pane.go_typed(&text)) {
+                win.alert(&format!("找不到「{text}」"), None);
             }
         });
         entry.set_placeholder_text(Some("~/文件"));
