@@ -557,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn the_capsule_stretches_to_what_is_in_use_over_frames() {
+        let mut bar = MenuBar::default();
+        bar.in_use = InUse { input: true, ..InUse::default() };
+        let target = pill_width(bar.in_use);
+        // One frame goes part of the way, softly; frames after it land on the width.
+        bar.island_stepped = Instant::now() - std::time::Duration::from_millis(16);
+        let first = bar.stretch_island(true);
+        assert!(first > 0.0 && first < target / 2.0, "{first} of {target}");
+        assert!(bar.island_stretching());
+        for _ in 0..40 {
+            bar.island_stepped = Instant::now() - std::time::Duration::from_millis(16);
+            bar.stretch_island(true);
+        }
+        assert_eq!(bar.island_width, target);
+        assert!(!bar.island_stretching());
+        // Nothing in use, without animations: gone at once.
+        bar.in_use = InUse::default();
+        assert_eq!(bar.stretch_island(false), 0.0);
+    }
+
+    #[test]
     fn the_list_grows_out_of_the_capsule_and_swings_a_little_past() {
         assert_eq!(spring(0.0), 0.0);
         assert!((spring(1.0) - 1.0).abs() < 1e-9);
