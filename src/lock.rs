@@ -382,6 +382,7 @@ impl SessionLockHandler for Nekoland {
         let lock = confirmation.ext_session_lock().clone();
         let surfaces = self.lock.take().map(|lock| lock.surfaces).unwrap_or_default();
         self.lock = Some(Lock { lock, surfaces, guest: None, guest_since: Duration::MAX, guest_shown: false, since: Instant::now() });
+        self.lighting.locked(true);
         if let Some(path) = locked_marker().filter(|_| self.keeps_lock) {
             let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
                 .and_then(|()| std::fs::write(&path, ""));
@@ -418,6 +419,7 @@ impl SessionLockHandler for Nekoland {
 
     fn unlock(&mut self) {
         self.lock = None;
+        self.lighting.locked(false);
         self.unshown_locked = None;
         for path in [locker_pin_tries(), locked_marker().filter(|_| self.keeps_lock)]
             .into_iter()

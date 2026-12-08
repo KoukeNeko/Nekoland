@@ -1924,9 +1924,14 @@ impl Nekoland {
             Event::Launcher { sender, app_id, update } => self.dock_launcher(sender, app_id, update),
             Event::LauncherGone(sender) => self.dock_launcher_gone(&sender),
             Event::Orientation(orientation) => self.orientation_changed(orientation),
-            Event::Sleeping(sleeping) => self.prepare_for_sleep(sleeping),
+            Event::Sleeping(sleeping) => {
+                self.lighting.sleeping(sleeping);
+                self.prepare_for_sleep(sleeping)
+            }
             Event::Sound(mixer) => {
                 let volume = mixer.as_ref().and_then(|mixer| mixer.output()).map(|device| device.volume);
+                let muted = mixer.as_ref().and_then(|mixer| mixer.input()).is_some_and(|input| input.volume.muted);
+                self.lighting.muted(muted);
                 bar.mixer = mixer;
                 // The bar shows the default output's volume only.
                 if bar.sound != volume {

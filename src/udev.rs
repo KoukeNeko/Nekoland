@@ -1300,6 +1300,12 @@ fn draw(
     if !screencopy.is_empty() {
         readings.extend(crate::screencopy::copy(renderer, output, &elements, cursor, screencopy));
     }
+    if state.lighting.wants_screen(&output.name(), state.space.outputs().next() == Some(output)) {
+        match crate::screencopy::edges(renderer, output, &elements[cursor.min(elements.len())..]) {
+            Ok(edges) => state.lighting.screen(edges),
+            Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
+        }
+    }
     if is_empty {
         return Ok((false, shown));
     }

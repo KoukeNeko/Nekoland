@@ -262,6 +262,7 @@ impl Nekoland {
             }
             remember(&mut self.menu_bar.clock_bar.notified, key);
             notify(NOTIFICATION_APP, NOTIFICATION_ICON, &title, &detail);
+            self.lighting.alert();
             if self.config.clock_attention_sound {
                 config::spawn(SOUND_COMMAND);
             }

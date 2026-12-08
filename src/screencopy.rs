@@ -16,7 +16,7 @@ use smithay::{
         allocator::{dmabuf::Dmabuf, Buffer, Fourcc},
         renderer::{
             damage::OutputDamageTracker,
-            element::RenderElement,
+            element::{utils::RescaleRenderElement, RenderElement},
             gles::{GlesMapping, GlesRenderer, GlesTexture},
             Bind, ExportMem, Offscreen, TextureMapping,
         },
@@ -405,6 +405,83 @@ pub fn start<E: RenderElement<GlesRenderer>>(
             None
         }
     }
+}
+
+/// The colors along each edge of what `elements` draw on `output`, for the lights' screen
+/// effect: drawn as a capture is, and only strips along the edges read back, each averaged
+/// into stretches. It waits for the GPU, a few times a second at most.
+pub fn edges<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    elements: &[E],
+) -> Result<crate::lighting::engine::Edges, Box<dyn std::error::Error>> {
+    const ACROSS: usize = 24;
+    const DOWN: usize = 14;
+    let full = output.current_mode().ok_or("the display has no mode")?.size;
+    // Drawn at an eighth of the size, at least 16 pixels across: the strips are averaged into
+    // a few stretches anyway, and the whole display drawn and read back at the lights' rate
+    // costs as much as showing it.
+    let shrink = (full.w.min(full.h) / 16).clamp(1, 8);
+    let size: Size<i32, Physical> = (full.w / shrink, full.h / shrink).into();
+    let small: Vec<_> = elements
+        .iter()
+        .map(|element| RescaleRenderElement::from_element(element, (0, 0).into(), 1.0 / f64::from(shrink)))
+        .collect();
+    let (w, h) = (size.w, size.h);
+    let (deep, wide) = ((h / 12).max(1), (w / 12).max(1));
+    let strips = [rect(0, 0, w, deep), rect(0, h - deep, w, deep), rect(0, 0, wide, h), rect(w - wide, 0, wide, h)];
+    let mut texture = Offscreen::<GlesTexture>::create_buffer(
+        renderer,
+        Fourcc::Abgr8888,
+        size.to_logical(1).to_buffer(1, Transform::Normal),
+    )?;
+    let mappings = {
+        let mut target = renderer.bind(&mut texture)?;
+        OutputDamageTracker::new(size, output.current_scale().fractional_scale(), output.current_transform())
+            .render_output(renderer, &mut target, 0, &small, CLEAR_COLOR)?;
+        let mut mappings = Vec::new();
+        for strip in strips {
+            mappings.push(renderer.copy_framebuffer(&target, strip, Fourcc::Argb8888)?);
+        }
+        mappings
+    };
+    let mut sides: Vec<(Vec<[u8; 3]>, bool)> = Vec::new();
+    for (at, mapping) in mappings.iter().enumerate() {
+        // Read back from a texture, the rows are bottom first unless the mapping says not.
+        let bottom_first = !mapping.flipped();
+        let strip = strips[at];
+        let (sw, sh) = (strip.size.w as usize, strip.size.h as usize);
+        let pixels = renderer.map_texture(mapping)?;
+        let across = at < 2;
+        let bins = if across { ACROSS } else { DOWN };
+        let mut sums = vec![[0u64; 4]; bins];
+        for y in 0..sh {
+            for x in 0..sw {
+                let Some(pixel) = pixels.get((y * sw + x) * 4..(y * sw + x) * 4 + 3) else {
+                    continue;
+                };
+                let row = if bottom_first { sh - 1 - y } else { y };
+                let bin = if across { x * bins / sw } else { row * bins / sh };
+                let sum = &mut sums[bin.min(bins - 1)];
+                // Blue first.
+                sum[0] += u64::from(pixel[2]);
+                sum[1] += u64::from(pixel[1]);
+                sum[2] += u64::from(pixel[0]);
+                sum[3] += 1;
+            }
+        }
+        let colors = sums.iter().map(|sum| [0, 1, 2].map(|part| (sum[part] / sum[3].max(1)) as u8)).collect();
+        sides.push((colors, bottom_first));
+    }
+    let take = |at: usize| sides.get(at).map(|(colors, _)| colors.clone()).unwrap_or_default();
+    // Bottom first, the strip read from the top of the texture is the display's bottom.
+    let swapped = sides.first().is_some_and(|(_, bottom_first)| *bottom_first);
+    let (top, bottom) = if swapped { (take(1), take(0)) } else { (take(0), take(1)) };
+    Ok(crate::lighting::engine::Edges { top, bottom, left: take(2), right: take(3) })
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, smithay::utils::Buffer> {
+    Rectangle::new((x, y).into(), (w, h).into())
 }
 
 /// Draws `elements` over `clear` as `start` does, and starts reading the whole of it

@@ -11,6 +11,10 @@ const ADDRESS: ([u8; 4], u16) = ([127, 0, 0, 1], 6742);
 const PROTOCOL: u32 = 3;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAGIC: &[u8; 4] = b"ORGB";
+/// The longest answer taken, well past what a computer full of devices describes itself in.
+const LONGEST: usize = 16 << 20;
+/// The most of anything an answer counts that is believed: controllers, modes, zones, lights.
+pub const MOST: usize = 4096;
 
 const CONTROLLER_COUNT: u32 = 0;
 const CONTROLLER_DATA: u32 = 1;
@@ -27,6 +31,7 @@ const SAVE_MODE: u32 = 1102;
 
 pub const HAS_SPEED: u32 = 1 << 0;
 pub const HAS_DIRECTION_LR: u32 = 1 << 1;
+pub const HAS_DIRECTION_UD: u32 = 1 << 2;
 pub const HAS_BRIGHTNESS: u32 = 1 << 4;
 pub const HAS_MODE_SPECIFIC_COLOR: u32 = 1 << 6;
 pub const MANUAL_SAVE: u32 = 1 << 8;
@@ -34,6 +39,8 @@ pub const COLOR_PER_LED: u32 = 1;
 pub const COLOR_MODE_SPECIFIC: u32 = 2;
 pub const DIRECTION_LEFT: u32 = 0;
 pub const DIRECTION_RIGHT: u32 = 1;
+pub const DIRECTION_UP: u32 = 2;
+pub const DIRECTION_DOWN: u32 = 3;
 
 /// The kinds of device OpenRGB tells of, by its numbers.
 pub const MOTHERBOARD: i32 = 0;
@@ -133,6 +140,9 @@ impl Sdk {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "not an OpenRGB packet"));
             }
             let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+            if word(12) as usize > LONGEST {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenRGB's answer is too long"));
+            }
             let mut data = vec![0; word(12) as usize];
             self.stream.read_exact(&mut data)?;
             if word(8) == id {
@@ -144,6 +154,9 @@ impl Sdk {
     pub fn controllers(&mut self) -> io::Result<Vec<Controller>> {
         self.send(0, CONTROLLER_COUNT, &[])?;
         let count = Reader::new(&self.receive(CONTROLLER_COUNT)?).u32()?;
+        if count as usize > MOST {
+            return Err(too_many());
+        }
         (0..count)
             .map(|index| {
                 self.send(index, CONTROLLER_DATA, &PROTOCOL.to_le_bytes())?;
@@ -157,7 +170,7 @@ impl Sdk {
         let data = self.receive(PROFILE_LIST)?;
         let mut reader = Reader::new(&data);
         reader.u32()?;
-        (0..reader.u16()?).map(|_| reader.string()).collect()
+        (0..reader.count()?).map(|_| reader.string()).collect()
     }
 
     pub fn save_profile(&mut self, name: &str) -> io::Result<()> {
@@ -197,6 +210,10 @@ impl Sdk {
         data.extend_from_slice(&leds.to_le_bytes());
         self.send(device, RESIZE_ZONE, &data)
     }
+}
+
+fn too_many() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "OpenRGB's answer counts too many")
 }
 
 fn terminated(text: &str) -> Vec<u8> {
@@ -277,6 +294,15 @@ impl<'a> Reader<'a> {
         Ok(self.u32()? as i32)
     }
 
+    /// How many of something follow, up to `MOST`.
+    fn count(&mut self) -> io::Result<u16> {
+        let count = self.u16()?;
+        if usize::from(count) > MOST {
+            return Err(too_many());
+        }
+        Ok(count)
+    }
+
     fn string(&mut self) -> io::Result<String> {
         let length = self.u16()? as usize;
         let bytes = self.take(length)?;
@@ -284,7 +310,7 @@ impl<'a> Reader<'a> {
     }
 
     fn colors(&mut self) -> io::Result<Vec<Rgb>> {
-        let count = self.u16()? as usize;
+        let count = self.count()?;
         (0..count)
             .map(|_| self.take(4).map(|color| [color[0], color[1], color[2]]))
             .collect()
@@ -320,10 +346,10 @@ fn parse_controller(index: u32, data: &[u8]) -> io::Result<Controller> {
     let _version = reader.string()?;
     let serial = reader.string()?;
     let location = reader.string()?;
-    let modes_count = reader.u16()?;
+    let modes_count = reader.count()?;
     let active = reader.i32()?.max(0) as usize;
     let modes = (0..modes_count).map(|_| reader.mode()).collect::<io::Result<Vec<_>>>()?;
-    let zones = (0..reader.u16()?)
+    let zones = (0..reader.count()?)
         .map(|_| {
             let name = reader.string()?;
             let _kind = reader.i32()?;
@@ -334,7 +360,7 @@ fn parse_controller(index: u32, data: &[u8]) -> io::Result<Controller> {
             Ok(Zone { name, leds_min, leds_max, leds })
         })
         .collect::<io::Result<Vec<_>>>()?;
-    for _ in 0..reader.u16()? {
+    for _ in 0..reader.count()? {
         reader.string()?;
         reader.u32()?;
     }

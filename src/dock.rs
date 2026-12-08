@@ -1379,6 +1379,16 @@ impl Nekoland {
         }
     }
 
+    /// How far along the downloads and updates the Dock shows are, the least done of them.
+    pub fn dock_progress(&self) -> Option<f64> {
+        self.dock
+            .launchers
+            .values()
+            .filter(|launcher| launcher.progress_visible)
+            .map(|launcher| launcher.progress.clamp(0.0, 1.0))
+            .min_by(f64::total_cmp)
+    }
+
     /// Forgets what the program that had the bus name `sender` said, now that it is gone.
     pub fn dock_launcher_gone(&mut self, sender: &str) {
         self.dock.launchers.retain(|_, launcher| launcher.sender != sender);

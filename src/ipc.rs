@@ -196,6 +196,8 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             state.reload_config();
             state.forget_icons();
         }
+        // Settings' 燈光 changed lighting.toml.
+        "lighting" => state.reload_lighting(),
         // `action ID`: one of the shortcuts' actions, as its keys would do it: the same
         // actions, whatever program asks for them.
         action if argument(action, "action").is_some() => {

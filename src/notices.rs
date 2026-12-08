@@ -424,6 +424,10 @@ impl Nekoland {
                 if self.is_quiet() {
                     return;
                 }
+                if self.lighting.flashes_notifications() {
+                    let color = self.notification_icon(notification).and_then(|icon| crate::lighting::icon_color(&icon));
+                    self.lighting.notified(color.unwrap_or([255, 255, 255]));
+                }
                 if self.lock.is_some() {
                     let said = match (notification.summary.as_str(), notification.body.as_str()) {
                         (summary, "") => summary.to_string(),

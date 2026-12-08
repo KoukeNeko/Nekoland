@@ -84,11 +84,16 @@ enum Part {
     Previous,
     PlayPause,
     Next,
+    /// The lights' title, which opens Settings' 燈光.
+    Lights,
+    LightsOn,
+    LightsBrightness,
+    LightsProfile(usize),
 }
 
 impl Part {
     fn is_slider(self) -> bool {
-        matches!(self, Part::Brightness | Part::Volume | Part::Microphone)
+        matches!(self, Part::Brightness | Part::Volume | Part::Microphone | Part::LightsBrightness)
     }
 
     fn is_tile(self) -> bool {
@@ -129,6 +134,7 @@ struct Shown {
     sinks: Vec<Device>,
     sources: Vec<Device>,
     player: Option<Player>,
+    lights: Option<Lights>,
     /// How far each list is open, in thousandths.
     wifi_open: u32,
     output_open: u32,
@@ -137,9 +143,29 @@ struct Shown {
     hovered: Option<Part>,
 }
 
+/// The lights, once they have been set in Settings: whether on, how bright in thousandths, the
+/// effect, the profiles and the one set.
+#[derive(Clone, PartialEq)]
+struct Lights {
+    on: bool,
+    brightness: u32,
+    effect: &'static str,
+    profiles: Vec<String>,
+    current: Option<String>,
+}
+
+/// A profile's pill, about as wide as its name.
+fn profile_width(name: &str) -> i32 {
+    let wide: i32 = name.chars().map(|letter| if letter.is_ascii() { 7 } else { 13 }).sum();
+    (wide + 20).min(WIDTH - PADDING * 2 - 24)
+}
+
+const PROFILE_ROW: i32 = 26;
+
 pub struct ControlCenter {
     /// Its left edge, from the output's.
     x: i32,
+    lights: Option<Lights>,
     found: Option<Receiver<Found>>,
     // What decides where everything is, as of the last refresh.
     in_use: InUse,
@@ -238,6 +264,7 @@ impl ControlCenter {
             x: (anchor.loc.x + anchor.size.w / 2 - WIDTH / 2)
                 .min(output_width - WIDTH - 6)
                 .max(6),
+            lights: None,
             found: spawned.is_ok().then_some(found),
             in_use: InUse::default(),
             night_available: false,
@@ -368,6 +395,28 @@ impl ControlCenter {
             for (_, icon, track) in sliders.iter().filter(|(shown, ..)| *shown) {
                 slider(&mut parts, Some(*icon), *track, at);
                 at += SLIDER_ROW;
+            }
+            y += height + GAP;
+        }
+
+        if let Some(lights) = &self.lights {
+            let mut chips = Vec::new();
+            let mut left = PADDING + 12;
+            for (index, name) in lights.profiles.iter().enumerate() {
+                let width = profile_width(name);
+                if left + width > PADDING + inner - 12 {
+                    break;
+                }
+                chips.push((Part::LightsProfile(index), left, width));
+                left += width + 6;
+            }
+            let height = GROUP_HEIGHT + if chips.is_empty() { 0 } else { PROFILE_ROW + 4 };
+            groups.push((rect(PADDING, y, inner, height), None));
+            parts.push((Part::Lights, rect(PADDING, y, inner - 56, 28)));
+            parts.push((Part::LightsOn, rect(PADDING + inner - 50, y + 6, 38, 20)));
+            slider(&mut parts, None, Part::LightsBrightness, y + 30);
+            for (part, left, width) in chips {
+                parts.push((part, rect(left, y + GROUP_HEIGHT - 4, width, PROFILE_ROW - 4)));
             }
             y += height + GAP;
         }
@@ -598,13 +647,53 @@ impl ControlCenter {
                     };
                     draw_icon(&cr, icon, x + 4.0, center, colors.ink);
                 }
+                Part::Lights => {
+                    let title = match &shown.lights {
+                        Some(lights) if lights.on => format!("燈光 · {}", lights.effect),
+                        _ => "燈光 · 已關閉".to_string(),
+                    };
+                    show_text(&cr, &title, &small, x + 12.0, y + 18.0, colors.ink_3);
+                }
+                Part::LightsOn => {
+                    let on = shown.lights.as_ref().is_some_and(|lights| lights.on);
+                    draw_switch(&cr, &colors, (x, y, w, h), on);
+                }
+                Part::LightsProfile(index) => {
+                    let Some(lights) = &shown.lights else {
+                        continue;
+                    };
+                    let Some(name) = lights.profiles.get(index) else {
+                        continue;
+                    };
+                    let current = lights.current.as_ref() == Some(name);
+                    let color = if current {
+                        text::rounded_rectangle(&cr, x, y, w, h, h / 2.0);
+                        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+                        let _ = cr.fill();
+                        colors.on_ink
+                    } else {
+                        well(&cr, *area, h / 2.0);
+                        if shown.hovered == Some(*part) {
+                            well(&cr, *area, h / 2.0);
+                        }
+                        colors.ink
+                    };
+                    show_line(&cr, name, &small, (x + 10.0, center, w - 20.0), color);
+                }
                 slider if slider.is_slider() => {
+                    let left = f64::from(PADDING + 12);
                     if slider == Part::Brightness {
-                        let left = f64::from(PADDING + 12);
                         draw_icon(&cr, "display-brightness-symbolic", left, center, colors.ink);
+                    }
+                    if slider == Part::LightsBrightness {
+                        draw_icon(&cr, "keyboard-brightness-symbolic", left, center, colors.ink);
                     }
                     let (level, muted) = match slider {
                         Part::Brightness => (shown.brightness.unwrap_or(0), false),
+                        Part::LightsBrightness => shown
+                            .lights
+                            .as_ref()
+                            .map_or((0, false), |lights| (lights.brightness / 10, !lights.on)),
                         Part::Volume => shown
                             .volume
                             .map_or((0, false), |volume| (volume.percent, volume.muted)),
@@ -754,6 +843,20 @@ pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, colors: &Colors) -
     cr.set_line_width(1.0);
     let _ = cr.stroke();
     Some((surface, cr))
+}
+
+/// A switch, lit in ink when on, its knob at the end it is turned to.
+fn draw_switch(cr: &Context, colors: &Colors, (x, y, w, h): (f64, f64, f64, f64), on: bool) {
+    text::rounded_rectangle(cr, x, y, w, h, h / 2.0);
+    let alpha = if on { 1.0 } else { 0.18 };
+    cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, alpha);
+    let _ = cr.fill();
+    let radius = h / 2.0 - 2.0;
+    let knob = if on { x + w - h / 2.0 } else { x + h / 2.0 };
+    cr.arc(knob, y + h / 2.0, radius, 0.0, std::f64::consts::TAU);
+    let fill = if on { colors.on_ink } else { (1.0, 1.0, 1.0) };
+    cr.set_source_rgb(fill.0, fill.1, fill.2);
+    let _ = cr.fill();
 }
 
 /// The well a panel's parts sit in.
@@ -1000,9 +1103,19 @@ impl Nekoland {
         let (night, night_available) = (self.night_shift, self.night_shift_available);
         // The sound is the bar's, which hears of it as it changes.
         let mixer = self.menu_bar.mixer.clone().unwrap_or_default();
+        let lights = self.lighting.shown().map(|(on, brightness, effect, profiles, current)| Lights {
+            on,
+            brightness: (brightness * 1000.0).round() as u32,
+            effect,
+            profiles,
+            current,
+        });
         let Some(control) = self.menu_bar.control_mut() else {
             return;
         };
+        if control.dragging.map(|(part, _)| part) != Some(Part::LightsBrightness) {
+            control.lights = lights;
+        }
         control.microphone = mixer.input().map(|device| device.volume);
         (control.sinks, control.sources) = (mixer.sinks, mixer.sources);
         if let Some(found) = control.found.as_ref().and_then(|found| found.try_iter().last()) {
@@ -1031,6 +1144,7 @@ impl Nekoland {
             sinks: control.sinks.clone(),
             sources: control.sources.clone(),
             player: control.player.clone(),
+            lights: control.lights.clone(),
             wifi_open: (control.expansion(List::Wifi) * 1000.0).round() as u32,
             output_open: (control.expansion(List::Output) * 1000.0).round() as u32,
             input_open: (control.expansion(List::Input) * 1000.0).round() as u32,
@@ -1161,6 +1275,14 @@ impl Nekoland {
                     config::spawn(&format!("brightnessctl --class=backlight set {percent}%"));
                 }
             }
+            Part::LightsBrightness => {
+                if let Some(lights) = control.lights.as_mut() {
+                    lights.brightness = (level * 1000.0).round() as u32;
+                }
+                if tell {
+                    self.lighting.set_brightness(level);
+                }
+            }
             Part::Microphone => self.set_sound_volume(Target::Input, percent, tell),
             _ => self.set_sound_volume(Target::Output, percent, tell),
         }
@@ -1217,6 +1339,27 @@ impl Nekoland {
                 self.menu_bar.popup = None;
                 config::spawn(SCREENSHOT);
             }
+            Part::Lights => {
+                self.menu_bar.popup = None;
+                config::spawn("NEKOLAND_SETTINGS_PAGE=燈光 nekoland-settings");
+            }
+            Part::LightsOn => {
+                let on = control.lights.as_ref().is_some_and(|lights| lights.on);
+                if let Some(lights) = control.lights.as_mut() {
+                    lights.on = !on;
+                }
+                self.lighting.set_on(!on);
+            }
+            Part::LightsProfile(index) => {
+                let Some(lights) = control.lights.as_mut() else {
+                    return;
+                };
+                let Some(name) = lights.profiles.get(index).cloned() else {
+                    return;
+                };
+                lights.current = Some(name.clone());
+                self.lighting.switch_profile(&name);
+            }
             Part::Sound => self.toggle_sound_panel(),
             Part::Mute => self.toggle_sound_mute(Target::Output),
             Part::MicrophoneMute => self.toggle_sound_mute(Target::Input),
@@ -1245,6 +1388,7 @@ impl Nekoland {
             Part::InUse
             | Part::Bluetooth
             | Part::Brightness
+            | Part::LightsBrightness
             | Part::Volume
             | Part::Microphone
             | Part::Player => {}

@@ -104,6 +104,8 @@ pub struct Nekoland {
     pub night_shift_available: bool,
     /// What the setting and schedule last said, for Night Shift to follow when it changes.
     pub night_shift_wanted: Option<bool>,
+    /// The lights of the boards, strips and keyboards; see lighting.rs.
+    pub lighting: crate::lighting::Lighting,
     /// Which corner the pointer is in, for a hot corner to act only as it comes in.
     pub in_hot_corner: Option<u8>,
     /// When a recorder last took a frame of the screen.
@@ -292,6 +294,7 @@ impl Nekoland {
             night_shift: false,
             night_shift_available: false,
             night_shift_wanted: None,
+            lighting: crate::lighting::Lighting::new(),
             in_hot_corner: None,
             screen_shared_at: None,
             idle_inhibitors: Vec::new(),

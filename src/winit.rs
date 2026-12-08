@@ -288,6 +288,12 @@ pub fn init_winit(
                     }
                     backend.submit(Some(&changed)).unwrap();
                 }
+                if state.lighting.wants_screen(&output.name(), true) {
+                    match crate::screencopy::edges(backend.renderer(), &output, &elements) {
+                        Ok(edges) => state.lighting.screen(edges),
+                        Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
+                    }
+                }
                 let frames = state.take_screencopy(&output);
                 if !frames.is_empty() {
                     let readings = crate::screencopy::copy(backend.renderer(), &output, &elements, 0, frames);

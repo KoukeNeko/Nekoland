@@ -106,6 +106,9 @@ impl Nekoland {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time_msec(&event);
                 let key_state = event.state();
+                if key_state == KeyState::Pressed {
+                    self.lighting.key();
+                }
 
                 self.seat.get_keyboard().unwrap().input::<(), _>(
                     self,

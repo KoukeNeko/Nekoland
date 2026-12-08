@@ -60,6 +60,22 @@ pub fn sun_text() -> String {
     }
 }
 
+/// Whether the sun is down here now; where the time zone has no place, from 18:00 to 07:00.
+pub fn is_dark_now() -> bool {
+    let now = LocalTime::now();
+    match sun_today(&now) {
+        Some(Sun::Rises(rise, set)) => in_window(now.minute, set, rise),
+        Some(Sun::Up) => false,
+        Some(Sun::Down) => true,
+        None => in_window(now.minute, TimeOfDay(18 * 60), TimeOfDay(7 * 60)),
+    }
+}
+
+/// The minutes since midnight, here.
+pub fn minute_now() -> u16 {
+    LocalTime::now().minute
+}
+
 /// Whether `minute` is from `from` up to `to`, through midnight when `to` is earlier.
 pub fn in_window(minute: u16, from: TimeOfDay, to: TimeOfDay) -> bool {
     if from.0 <= to.0 {

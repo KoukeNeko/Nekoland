@@ -28,6 +28,7 @@ mod ime;
 mod grabs;
 mod input;
 mod ipc;
+mod lighting;
 mod lock;
 mod lyric_sources;
 mod lyrics;
@@ -258,6 +259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("no control socket: {err}");
     }
     lock::watch_idle(&event_loop.handle());
+    lighting::watch(&event_loop.handle());
     // glibc keeps what was freed inside its heap: after the graphics driver has compiled the
     // shaders that is 4 MB, and more once windows have come and gone. And the driver's
     // compiler, which ran for those shaders alone, stays mapped: over 100 MB of it.
@@ -384,6 +386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(None, &mut data, move |_| {
         // Nekoland is running
     })?;
+    data.lighting.finish();
     if owns_session {
         // The graphical session ends with it, and the units bound to it.
         let stopped = std::process::Command::new("systemctl")
