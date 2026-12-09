@@ -14,6 +14,8 @@
 mod apps;
 #[path = "launcher/calc.rs"]
 mod calc;
+#[path = "launcher/clock.rs"]
+mod clock;
 #[path = "launcher/commands.rs"]
 mod commands;
 #[path = "launcher/contents.rs"]
@@ -633,6 +635,8 @@ impl State {
                     .glyph("=")
                     .accessory("計算機"),
             );
+        } else if let Some((time, read)) = clock::answer(query) {
+            top.push(Found::new(time.clone(), Target::Answer(time)).subtitle(read).glyph("🕒").accessory("世界時鐘"));
         } else if let Some(found) = self.money(query) {
             top.push(found);
         }

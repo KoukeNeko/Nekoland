@@ -376,7 +376,9 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   `/pdf invoice`. `200 eur in usd`, `nt$1500 to jpy` or
   `100 美元 換成 台幣` converts money at [ExchangeRate-API](https://www.exchangerate-api.com)'s
   rates of the day, asked for when one is typed and kept half a day; only the base
-  currency is sent. Once typing pauses, what was
+  currency is sent. `time in Paris`, `Japan local time` or `東京時間` gives the time
+  there, its day and how far it is from here, from the system's time-zone tables. Once
+  typing pauses, what was
   typed is sent to Google, as Spotlight sends it to Apple, and its suggestions are listed
   under Google 建議; Settings' 隱私 page, under Spotlight, and the command
   開啟或關閉 Google 建議 stop or resume this, the command's preview saying which it is now. A 字典 group and its pane are there for definitions, with no
