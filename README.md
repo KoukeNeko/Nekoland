@@ -248,7 +248,12 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   Trash is emptied from its right-click menu after asking.
 - Notifications are shown by Nekoland, which serves `org.freedesktop.Notifications`:
   banners on glass under the menu bar, which go when their time is up unless pointed
-  at; a click does what the program offers for it. What is not transient is kept after
+  at; a click does what the program offers for it, and its other actions are buttons
+  down the banner's right side. A program that offers KDE's `inline-reply` gets a 回覆
+  button that opens a field on the banner, typed into with Fcitx too: Return sends what
+  was typed back as `NotificationReplied`, and Escape or a click elsewhere leaves it. A
+  banner asking to be answered, urgency critical, stays until it is, and comes through
+  Do Not Disturb. What is not transient is kept after
   its banner for the Notification Center, the newest 50 of them, until Nekoland
   restarts; one its program closes or replaces goes from there too.
 - The Notification Center, as the Mac's, opens from the bell or the clock in the menu bar, on the
@@ -1065,8 +1070,9 @@ it in effect, or says why not; `'unset KEY'` puts one back at its default.
   which is drawn into a dmabuf when the program gives one, as Sunshine does; and the
   screen does not turn off when idle.
 - X11 windows have no title bars.
-- Notifications show no buttons for their actions, and the Notification Center forgets
-  them when Nekoland restarts.
+- A notification's actions and reply field are on its banner only, not in the
+  Notification Center, which forgets notifications when Nekoland restarts. A reply is
+  sent with Return; the field has no send button.
 
 ## Origin
 

@@ -20,6 +20,10 @@ mod commands;
 mod emoji;
 #[path = "launcher/files.rs"]
 mod files;
+#[path = "launcher/kinds.rs"]
+mod kinds;
+#[path = "launcher/rates.rs"]
+mod rates;
 #[path = "launcher/store.rs"]
 mod store;
 mod atomic_write;
@@ -32,7 +36,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -96,6 +100,8 @@ enum Target {
     Definition(String),
     SearchMenus(String),
     SearchFiles(String),
+    /// A kind to narrow to, as `/` lists them.
+    Narrow(&'static kinds::Filter),
     Create(Does),
 }
 
@@ -207,6 +213,9 @@ struct State {
     suggested: Arc<Mutex<Suggested>>,
     /// Counts what was typed, so that a thread asking for an older query gives up.
     asked: Arc<AtomicU64>,
+    /// The exchange rates kept, and whether newer ones are being asked for.
+    rates: Arc<Mutex<Option<rates::Rates>>>,
+    fetching: Arc<AtomicBool>,
     /// How far back ↑ has gone in what was searched for, 1 for the last; 0 when it hasn't.
     recalled: usize,
 }
@@ -520,6 +529,9 @@ impl State {
         if typed.is_empty() {
             return Vec::new();
         }
+        if let Some(found) = self.narrowing(query) {
+            return found;
+        }
         // What is worked out or looked up for what was typed comes before what is found.
         let mut top = Vec::new();
         if let Some((result, read)) = calc::answer(query) {
@@ -529,6 +541,8 @@ impl State {
                     .glyph("=")
                     .accessory("計算機"),
             );
+        } else if let Some(found) = self.money(query) {
+            top.push(found);
         }
 
         let links = self.store.quicklinks();
@@ -659,6 +673,92 @@ impl State {
                 .icon(Some("help-browser".into())),
         );
         found
+    }
+
+    /// `kind:pdf report` or `/pdf report`: only that kind; `/` with no kind yet: the kinds it
+    /// could become, to choose from.
+    fn narrowing(&self, query: &str) -> Option<Vec<Found>> {
+        if let Some((filter, rest)) = kinds::narrowed(query) {
+            return Some(self.narrowed(filter, &rest));
+        }
+        let kinds = kinds::choosing(query);
+        if kinds.is_empty() {
+            return None;
+        }
+        let mut found = vec![Found::header("篩選")];
+        found.extend(kinds.into_iter().map(|filter| {
+            Found::new(filter.title, Target::Narrow(filter))
+                .subtitle(format!("/{}", filter.name))
+                .icon(Some(filter.icon.into()))
+        }));
+        Some(found)
+    }
+
+    /// What the root finds of one kind.
+    fn narrowed(&self, filter: &kinds::Filter, rest: &str) -> Vec<Found> {
+        let typed = rest.trim().to_lowercase();
+        let mut found = vec![Found::header(filter.title)];
+        match filter.kind {
+            kinds::Kind::Apps => {
+                let mut apps: Vec<(Option<u8>, &str, usize)> = self
+                    .apps
+                    .iter()
+                    .enumerate()
+                    .map(|(index, app)| {
+                        let key = format!("app:{}", app.id);
+                        (score(&typed, &app.name, &app.words, self.alias(&key)), app.name.as_str(), index)
+                    })
+                    .filter(|(score, ..)| typed.is_empty() || score.is_some())
+                    .collect();
+                apps.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+                found.extend(apps.into_iter().take(VIEW_MOST).map(|(_, _, index)| {
+                    let app = &self.apps[index];
+                    Found::new(&app.name, Target::App(index)).subtitle(&app.detail).accessory("應用程式")
+                }));
+            }
+            kinds::Kind::Commands => found.extend(
+                COMMANDS
+                    .iter()
+                    .filter(|command| typed.is_empty() || score(&typed, command.title, command.words, None).is_some())
+                    .map(Self::command_found),
+            ),
+            _ => found.extend(
+                files::kept(&self.files, &typed, VIEW_MOST, |path, folder| filter.keeps(path, folder))
+                    .into_iter()
+                    .map(|(path, folder)| Self::file_found(&path, folder)),
+            ),
+        }
+        if found.len() == 1 {
+            found.push(Found::new(format!("沒有{}符合「{}」", filter.title, rest.trim()), Target::Header));
+        }
+        found
+    }
+
+    /// `200 eur in usd`: the amount in the other currency, from the rates kept, which are asked
+    /// for again on a thread of their own when there are none or they are old.
+    fn money(&self, query: &str) -> Option<Found> {
+        let (amount, from, to) = calc::currency(query)?;
+        let rates = self.rates.lock().unwrap();
+        if rates.as_ref().is_none_or(rates::Rates::stale) && !self.fetching.swap(true, Ordering::SeqCst) {
+            let (kept, fetching, ui) = (self.rates.clone(), self.fetching.clone(), self.ui.clone());
+            std::thread::spawn(move || {
+                if let Some(rates) = rates::fetch() {
+                    *kept.lock().unwrap() = Some(rates);
+                    let _ = ui.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
+                }
+                fetching.store(false, Ordering::SeqCst);
+            });
+        }
+        let rates = rates.as_ref()?;
+        let value = rates.convert(amount, &from, &to)?;
+        let one = rates.convert(1.0, &from, &to)?;
+        let result = format!("{} {to}", calc::format((value * 100.0).round() / 100.0));
+        Some(
+            Found::new(result.clone(), Target::Answer(result))
+                .subtitle(format!("1 {from} = {} {to}（{}）", calc::format((one * 1e4).round() / 1e4), rates.day()))
+                .glyph("$")
+                .accessory("貨幣換算"),
+        )
     }
 
     fn file_found(path: &Path, folder: bool) -> Found {
@@ -1029,6 +1129,9 @@ impl State {
                 let url = self.store.quicklinks().get(*link).map(|link| link.url.clone()).unwrap_or_default();
                 (url, vec![fact("類型", "快速連結".into())], None)
             }
+            Target::Answer(_) if found.accessory == "貨幣換算" => {
+                (found.subtitle.clone(), vec![fact("匯率來源", "ExchangeRate-API".into())], None)
+            }
             _ => (found.subtitle.clone(), Vec::new(), None),
         }
     }
@@ -1209,6 +1312,7 @@ impl State {
             Target::Url(_) | Target::SearchFiles(_) | Target::SearchMenus(_) => {
                 vec![(named("開啟"), "↵", Action::Open)]
             }
+            Target::Narrow(_) => vec![(named("篩選"), "↵", Action::Open)],
             Target::Create(does) => vec![(named("建立"), "↵", Action::Create(*does))],
         }
     }
@@ -1299,6 +1403,12 @@ impl State {
                 self.store.save();
                 Self::quit();
             }
+            Does::ClearSearches => {
+                self.store.recent.clear();
+                self.store.save();
+                self.recalled = 0;
+                Self::quit();
+            }
             Does::ClearClipboard => {
                 self.clipboard = store::clipboard();
                 self.ask("清除剪貼簿紀錄");
@@ -1352,10 +1462,11 @@ impl State {
         };
         ui.set_actions_open(false);
         let query = ui.get_query();
-        if self.view == View::Root && !query.trim().is_empty() {
+        let target = self.found[current].target.clone();
+        // A kind chosen from `/`'s list is only half a search; what it finds is kept.
+        if self.view == View::Root && !query.trim().is_empty() && !matches!(target, Target::Narrow(_)) {
             self.store.searched(query.trim());
         }
-        let target = self.found[current].target.clone();
         match action {
             Action::Open => self.open_target(&target),
             Action::Copy(text) => {
@@ -1521,6 +1632,10 @@ impl State {
                 let query = query.clone();
                 self.open_view(View::Files);
                 self.ui().set_query(query.into());
+                self.show();
+            }
+            Target::Narrow(filter) => {
+                self.ui().set_query(format!("/{} ", filter.name).into());
                 self.show();
             }
             _ => {}
@@ -1722,6 +1837,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         confirming: false,
         suggested: Arc::default(),
         asked: Arc::default(),
+        rates: Arc::new(Mutex::new(rates::kept())),
+        fetching: Arc::default(),
         recalled: 0,
     }));
 

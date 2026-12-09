@@ -122,6 +122,49 @@ fn convert(query: &str) -> Option<(String, String)> {
     value.is_finite().then(|| (format!("{} {}", format(value), to.names[0]), query.to_string()))
 }
 
+/// Currencies by their ISO code and what else they are written as; other three-letter codes
+/// are taken as they are, and are known if the rates list them.
+const CURRENCIES: &[(&str, &[&str])] = &[
+    ("USD", &["$", "us$", "美元", "美金"]),
+    ("EUR", &["€", "歐元"]),
+    ("TWD", &["nt$", "ntd", "台幣", "臺幣", "新台幣", "新臺幣"]),
+    ("JPY", &["¥", "円", "日圓", "日元", "日幣"]),
+    ("CNY", &["rmb", "人民幣"]),
+    ("HKD", &["hk$", "港幣"]),
+    ("GBP", &["£", "英鎊"]),
+    ("KRW", &["₩", "韓元", "韓幣"]),
+];
+
+fn currency_code(name: &str) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    if let Some((code, _)) =
+        CURRENCIES.iter().find(|(code, names)| code.eq_ignore_ascii_case(&name) || names.contains(&name.as_str()))
+    {
+        return Some((*code).to_string());
+    }
+    (name.len() == 3 && name.chars().all(|c| c.is_ascii_alphabetic())).then(|| name.to_uppercase())
+}
+
+/// `200 eur in usd`, `€200 to $`, `100 美元 換成 台幣`: the amount and the currencies' codes.
+pub fn currency(query: &str) -> Option<(f64, String, String)> {
+    let lower = query.trim().to_lowercase();
+    let (from, to) =
+        [" to ", " in ", " > ", " 換成 ", "換成", "→"].iter().find_map(|word| lower.split_once(word))?;
+    let from = from.trim();
+    // The amount is from the first digit to the last; the currency is what is on one side.
+    let first = from.find(|c: char| c.is_ascii_digit())?;
+    let last = from.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let (before, after) = (from[..first].trim(), from[last..].trim());
+    let name = match (before.is_empty(), after.is_empty()) {
+        (false, true) => before,
+        (true, false) => after,
+        _ => return None,
+    };
+    let amount: f64 = from[first..last].replace(',', "").parse().ok()?;
+    let (from, to) = (currency_code(name)?, currency_code(to)?);
+    (from != to).then_some((amount, from, to))
+}
+
 /// A number as people write it: commas between thousands, at most ten significant digits.
 pub fn format(value: f64) -> String {
     if value == 0.0 {
@@ -398,5 +441,18 @@ mod tests {
         assert_eq!(result("1 gib to mb").as_deref(), Some("1,073.741824 mb"));
         assert_eq!(result("2 h to min").as_deref(), Some("120 min"));
         assert_eq!(result("5 km to kg"), None);
+    }
+
+    #[test]
+    fn currencies_are_read_as_written() {
+        let read = super::currency;
+        assert_eq!(read("200 eur in usd"), Some((200.0, "EUR".into(), "USD".into())));
+        assert_eq!(read("€200 to $"), Some((200.0, "EUR".into(), "USD".into())));
+        assert_eq!(read("nt$1,500 to jpy"), Some((1500.0, "TWD".into(), "JPY".into())));
+        assert_eq!(read("100 美元 換成 台幣"), Some((100.0, "USD".into(), "TWD".into())));
+        assert_eq!(read("50 sek to nok"), Some((50.0, "SEK".into(), "NOK".into())));
+        assert_eq!(read("5 km to mi"), None);
+        assert_eq!(read("100 usd to usd"), None);
+        assert_eq!(read("$5 usd to eur"), None);
     }
 }

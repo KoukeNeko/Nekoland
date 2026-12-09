@@ -65,12 +65,18 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<File>) {
 /// The files whose names hold what was typed: those that start with it first, then the
 /// shallowest.
 pub fn matching(index: &Index, query: &str, most: usize) -> Vec<(PathBuf, bool)> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() {
+    if query.trim().is_empty() {
         return Vec::new();
     }
+    kept(index, query, most, |_, _| true)
+}
+
+/// The same for only the files `keep` keeps, and all of them when nothing was typed.
+pub fn kept(index: &Index, query: &str, most: usize, keep: impl Fn(&Path, bool) -> bool) -> Vec<(PathBuf, bool)> {
+    let query = query.trim().to_lowercase();
     let files = index.lock().unwrap();
-    let mut found: Vec<&File> = files.iter().filter(|file| file.name.contains(&query)).collect();
+    let mut found: Vec<&File> =
+        files.iter().filter(|file| file.name.contains(&query) && keep(&file.path, file.folder)).collect();
     found.sort_by_key(|file| (!file.name.starts_with(&query), file.path.components().count()));
     found.into_iter().take(most).map(|file| (file.path.clone(), file.folder)).collect()
 }

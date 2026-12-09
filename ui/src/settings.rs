@@ -3589,16 +3589,13 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
         "remember-recent-files",
     ));
     page.add(&history);
+    let spotlight = group("Spotlight");
+    spotlight.add(&suggestions_row());
+    spotlight.add(&searches_row());
+    page.add(&spotlight);
     page
 }
 
-/// Each application's permissions for one entry, by application ID; none when nothing has
-    let spotlight = group("Spotlight");
-    spotlight.add(&suggestions_row());
-    page.add(&spotlight);
-/// asked for it yet.
-fn app_permissions(bus: &gio::DBusConnection, table: &str, id: &str) -> Vec<(String, Vec<String>)> {
-    let reply = bus.call_sync(
 /// Whether Spotlight sends what is typed to Google for its suggestions, kept as the
 /// launcher keeps it: `no_suggestions` in its launcher.json, beside what else it keeps there.
 fn suggestions_row() -> adw::SwitchRow {
@@ -3621,6 +3618,36 @@ fn suggestions_row() -> adw::SwitchRow {
     row
 }
 
+/// What Spotlight's ↑ brings back, forgotten with 清除.
+fn searches_row() -> adw::ActionRow {
+    let path = calendar_data::event::data_dir().map(|dir| dir.join("launcher.json"));
+    let kept = path
+        .as_deref()
+        .and_then(launcher_store)
+        .and_then(|store| store.get("recent").and_then(serde_json::Value::as_array).map(Vec::len))
+        .unwrap_or(0);
+    let row = adw::ActionRow::builder()
+        .title("搜尋紀錄")
+        .subtitle(if kept == 0 { "沒有搜尋紀錄".to_string() } else { format!("{kept} 筆，在空白的搜尋欄按 ↑ 叫回") })
+        .build();
+    let clear = gtk::Button::builder().label("清除").valign(gtk::Align::Center).sensitive(kept > 0).build();
+    clear.connect_clicked(glib::clone!(
+        #[weak]
+        row,
+        move |clear| {
+            if let Some(path) = &path {
+                edit_launcher_store(path, |store| {
+                    store.remove("recent");
+                });
+            }
+            clear.set_sensitive(false);
+            row.set_subtitle("沒有搜尋紀錄");
+        }
+    ));
+    row.add_suffix(&clear);
+    row
+}
+
 /// The launcher's launcher.json as it is; None when it is there but unreadable, so that it
 /// is never written over.
 fn launcher_store(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -3635,13 +3662,19 @@ fn launcher_store(path: &Path) -> Option<serde_json::Map<String, serde_json::Val
 }
 
 fn set_suggestions(path: &Path, on: bool) {
+    edit_launcher_store(path, |store| {
+        if on {
+            store.remove("no_suggestions");
+        } else {
+            store.insert("no_suggestions".into(), true.into());
+        }
+    });
+}
+
+fn edit_launcher_store(path: &Path, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) {
     // Read again, so what the launcher wrote since is kept.
     let Some(mut store) = launcher_store(path) else { return };
-    if on {
-        store.remove("no_suggestions");
-    } else {
-        store.insert("no_suggestions".into(), true.into());
-    }
+    edit(&mut store);
     let written = serde_json::to_vec_pretty(&store)
         .map_err(std::io::Error::other)
         .and_then(|bytes| atomic_write::write_atomic(path, bytes));
@@ -3650,6 +3683,10 @@ fn set_suggestions(path: &Path, on: bool) {
     }
 }
 
+/// Each application's permissions for one entry, by application ID; none when nothing has
+/// asked for it yet.
+fn app_permissions(bus: &gio::DBusConnection, table: &str, id: &str) -> Vec<(String, Vec<String>)> {
+    let reply = bus.call_sync(
         Some(PERMISSION_STORE),
         PERMISSION_STORE_PATH,
         PERMISSION_STORE,
@@ -3924,10 +3961,6 @@ mod tests {
     }
 
     #[test]
-    fn disks_are_the_system_and_people_s() {
-        let listed = "Mounted on     1B-blocks        Used\n/ 32021266432 22749257728\n/boot 2040373248 128360448\n/boot/efi 1124995072 6840320\n/home 100 40\n/media/usb 10 5\n/homework 1 1\n";
-        assert_eq!(
-    #[test]
     fn the_suggestions_switch_keeps_what_else_the_launcher_keeps() {
         let dir = std::env::temp_dir().join(format!("nekoland-suggestions-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3948,6 +3981,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn disks_are_the_system_and_people_s() {
+        let listed = "Mounted on     1B-blocks        Used\n/ 32021266432 22749257728\n/boot 2040373248 128360448\n/boot/efi 1124995072 6840320\n/home 100 40\n/media/usb 10 5\n/homework 1 1\n";
+        assert_eq!(
             disks(listed),
             [("/".into(), 32021266432, 22749257728), ("/home".into(), 100, 40), ("/media/usb".into(), 10, 5)]
         );

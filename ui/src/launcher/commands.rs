@@ -26,6 +26,7 @@ pub enum Does {
     Open(View),
     DarkMode,
     Suggestions,
+    ClearSearches,
     ClearClipboard,
     SearchMenus,
     NewSnippet,
@@ -134,6 +135,13 @@ pub const COMMANDS: &[Command] = &[
         "toggle google suggestions privacy 搜尋建議 隱私",
         "web-browser",
         Does::Suggestions,
+    ),
+    command(
+        "clear-searches",
+        "清除搜尋紀錄",
+        "clear search history recent 搜尋紀錄 隱私",
+        "edit-clear-history",
+        Does::ClearSearches,
     ),
     command(
         "settings",
