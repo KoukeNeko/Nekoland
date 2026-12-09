@@ -112,9 +112,9 @@ const BROWSERS: [Browser; 9] = [
         icon_name: "app.searchbrowser.Search",
         sources: &[Source::Release(
             "search-browser",
-            "https://github.com/KoukeNeko/Search/releases/download/linux-continuous/search-browser_amd64.deb",
+            "https://github.com/KoukeNeko/Search-Linux/releases/download/linux-continuous/search-browser_amd64.deb",
             "app.searchbrowser.Search.desktop",
-            "https://raw.githubusercontent.com/KoukeNeko/Search/main/Linux/data/app.searchbrowser.Search.svg",
+            "https://raw.githubusercontent.com/KoukeNeko/Search-Linux/main/Linux/data/app.searchbrowser.Search.svg",
         )],
     },
 ];
