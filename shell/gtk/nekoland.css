@@ -318,6 +318,14 @@ toggle-group > toggle:active:not(:checked) > * {
     background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
     color 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
+/* As wide as a group's toggles at least: 28 inside a word's padding, and 28 for an icon. */
+.linked:not(.vertical) > button.toggle > label {
+  min-width: 28px;
+}
+.linked:not(.vertical) > button.toggle.image-button > image {
+  min-width: 28px;
+  padding: 0;
+}
 .linked:not(.vertical) > button.toggle:hover > * {
   color: var(--nekoland-ink);
 }
@@ -351,6 +359,19 @@ toggle-group > toggle:active:not(:checked) > * {
   border-radius: var(--nekoland-radius-inner);
   background: none;
   color: var(--nekoland-on-ink);
+  /* A group's ring when the keyboard is on one, shown at once as a group's is. */
+  outline: 0 solid transparent;
+  outline-offset: 0;
+  transition: none;
+}
+/* 3 apart, where a group has its separator and a pixel each side of it; the library draws
+ * the separator there. */
+.linked.nekoland-segmented:not(.vertical) > button.toggle:not(:first-child) {
+  margin-left: 3px;
+}
+.linked.nekoland-segmented:not(.vertical) > button.toggle:focus:focus-visible {
+  outline-width: 2px;
+  outline-color: color-mix(in srgb, var(--accent-color) 50%, transparent);
 }
 .linked.nekoland-segmented:not(.vertical) > button.toggle > *,
 .linked.nekoland-segmented:not(.vertical) > button.toggle:active > *,
@@ -359,10 +380,23 @@ toggle-group > toggle:active:not(:checked) > * {
   color: var(--nekoland-ink-2);
   font-weight: 400;
   transform: none;
-  transition: none;
+  transition: transform 260ms cubic-bezier(0.2, 1.6, 0.4, 1);
 }
 .linked.nekoland-segmented:not(.vertical) > button.toggle:hover > * {
   color: var(--nekoland-ink);
+}
+/* Disabled, what is in it fades as in a group, not the whole button as libadwaita's. */
+.linked.nekoland-segmented:not(.vertical) > button.toggle:disabled {
+  filter: none;
+}
+.linked.nekoland-segmented:not(.vertical) > button.toggle:disabled > * {
+  filter: opacity(30%);
+}
+/* Pressed, one not chosen gives under the press as a group's does; the chosen one's pill gives. */
+.linked.nekoland-segmented:not(.vertical) > button.toggle:active:not(:checked) > * {
+  transform: scale(0.95);
+  transition-duration: 90ms;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 toggle-group.nekoland-segmented {
   color: var(--nekoland-ink);

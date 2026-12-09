@@ -36,8 +36,10 @@ const ANIMATIONS: &CStr = c"gtk-enable-animations";
 
 /// `GTK_ORIENTATION_HORIZONTAL`.
 const HORIZONTAL: c_int = 0;
-/// `GTK_STATE_FLAG_ACTIVE` and `GTK_STATE_FLAG_CHECKED`.
+/// `GTK_STATE_FLAG_ACTIVE`, `_PRELIGHT`, `_INSENSITIVE` and `_CHECKED`.
 const HELD: c_uint = 1 << 0;
+const POINTED: c_uint = 1 << 1;
+const DISABLED: c_uint = 1 << 3;
 const CHECKED: c_uint = 1 << 11;
 /// `GTK_PHASE_CAPTURE`: a row hears of a press before the button under it does.
 const CAPTURE: c_int = 1;
@@ -63,6 +65,15 @@ const DRAG_SLACK: f64 = 4.0;
 const LONGEST_FRAME: f64 = 0.05;
 /// The pill's corners, as nekoland.css rounds what is chosen in a group.
 const PILL_RADIUS: f64 = 6.0;
+/// A joined row's separators, as a toggle group has between two not chosen: 1 wide, 4 in
+/// from the buttons' top and bottom (nekoland.css), libadwaita's border opacity of the row's
+/// colour, fading in or out in as long as a group's do.
+const LINE_INSET: f32 = 4.0;
+const LINE_OPACITY: f32 = 0.15;
+/// libadwaita's disabled opacity, which a disabled row's separators take.
+// shortcut: the normal contrast's 15% and 50%, not the 50% and 40% of high contrast; read the look's if that is asked for.
+const DISABLED_OPACITY: f32 = 0.5;
+const LINE_FADE_SECONDS: f64 = 0.2;
 const MICROSECONDS: f64 = 1_000_000.0;
 
 /// How many pointers long GLib's `GObjectClass` is, which `GtkWidgetClass` starts with.
@@ -194,6 +205,19 @@ struct Slide {
     held: Option<Rect>,
     /// Where the pointer has taken it, once it has come along.
     dragged: Option<Rect>,
+    /// How much each separator of a joined row is shown, from 0 to 1, between button i and i + 1.
+    lines: Vec<f64>,
+}
+
+/// A separator's way from how much it was shown towards `goal`, a frame of so many
+/// seconds on.
+// shortcut: linear, where libadwaita eases the fade; the curve if the two are told apart.
+fn fade(shown: f64, goal: f64, seconds: f64, animated: bool) -> f64 {
+    if !animated {
+        return goal;
+    }
+    let step = seconds / LINE_FADE_SECONDS;
+    shown + (goal - shown).clamp(-step, step)
 }
 
 /// A function of the program's by its name, as the type it is called with.
@@ -362,6 +386,7 @@ impl Gtk {
             draggable: false,
             held: None,
             dragged: None,
+            lines: Vec::new(),
         }));
         (self.set_data)(row, SLIDE_KEY.as_ptr(), slide as *mut c_void, Some(drop_slide));
         slide
@@ -394,7 +419,7 @@ impl Gtk {
 
     /// Where the pill is this frame, on its way to the chosen button, and how far it has
     /// given under a press; starts the frames that take it the rest of the way.
-    unsafe fn step(&self, row: *mut c_void, chosen: *mut c_void, goal: Rect) -> Rect {
+    unsafe fn step(&self, row: *mut c_void, chosen: *mut c_void, goal: Rect, fading: bool) -> Rect {
         let slide = &mut *self.slide_of(row);
         let clock = (self.frame_clock)(row);
         let now = if clock.is_null() { slide.last_frame } else { (self.frame_time)(clock) };
@@ -426,12 +451,54 @@ impl Gtk {
         slide.given += (held - slide.given).clamp(-step, step);
         slide.last_frame = now;
 
-        slide.moving = slide.from.is_some() || slide.given != held;
+        slide.moving = slide.from.is_some() || slide.given != held || fading;
         if slide.moving && !slide.ticking {
             slide.ticking = true;
             (self.add_tick)(row, tick, std::ptr::null_mut(), None);
         }
         scaled(place, 1.0 - (1.0 - HELD_SCALE) * slide.given)
+    }
+
+    /// A joined row's separators, which a toggle group has as widgets of its own: one in the
+    /// gap between two buttons not chosen, drawn before the pill so that it slides over
+    /// them. Whether any is still on its way in or out.
+    unsafe fn draw_lines(&self, row: *mut c_void, toggles: &[*mut c_void], snapshot: *mut c_void) -> bool {
+        let slide = &mut *self.slide_of(row);
+        if (self.has_class)(row, LINKED.as_ptr()) == 0 {
+            return false;
+        }
+        // As a group's: gone beside the chosen one and the one under the pointer.
+        let off = |toggle: *mut c_void| (self.state_flags)(toggle) & (CHECKED | POINTED) == 0;
+        let goals: Vec<f64> = toggles.windows(2).map(|pair| f64::from(u8::from(off(pair[0]) && off(pair[1])))).collect();
+        // A row drawn for the first time, or with other buttons, shows them as they are.
+        if slide.lines.len() != goals.len() {
+            slide.lines.clone_from(&goals);
+        }
+        let clock = (self.frame_clock)(row);
+        let now = if clock.is_null() { slide.last_frame } else { (self.frame_time)(clock) };
+        let seconds = ((now - slide.last_frame) as f64 / MICROSECONDS).clamp(0.0, LONGEST_FRAME);
+        let animated = self.animated();
+        let ink = self.colour_of(row);
+        let dimmed = if (self.state_flags)(row) & DISABLED != 0 { DISABLED_OPACITY } else { 1.0 };
+        for (index, (pair, goal)) in toggles.windows(2).zip(&goals).enumerate() {
+            let shown = fade(slide.lines[index], *goal, seconds, animated);
+            slide.lines[index] = shown;
+            let (Some(left), Some(right)) = (self.place_of(pair[0], row), self.place_of(pair[1], row)) else {
+                continue;
+            };
+            if shown <= 0.0 {
+                continue;
+            }
+            let line = Rect {
+                x: ((left.x + left.width + right.x) / 2.0 - 0.5).floor(),
+                y: left.y + LINE_INSET,
+                width: 1.0,
+                height: left.height - LINE_INSET * 2.0,
+            };
+            let colour = Rgba { alpha: ink.alpha * LINE_OPACITY * dimmed * shown as f32, ..ink };
+            (self.append_color)(snapshot, &colour, &line);
+        }
+        slide.lines != goals
     }
 
     /// The pill over a row already drawn, and the row's buttons again inside it in the
@@ -441,7 +508,8 @@ impl Gtk {
         if (self.bounds)(chosen, row, &mut goal) == 0 {
             return;
         }
-        let pill = self.step(row, chosen, goal);
+        let fading = self.draw_lines(row, toggles, snapshot);
+        let pill = self.step(row, chosen, goal, fading);
         let radius = (PILL_RADIUS as f32).min(pill.width / 2.0).min(pill.height / 2.0);
         let shape = RoundedRect { bounds: pill, corners: [[radius, radius]; 4] };
         // The row's own colour is the pill's, and a button's the one that reads on it; what
@@ -690,6 +758,14 @@ mod tests {
         let to = Rect { x: 100.0, y: 2.0, width: 60.0, height: 28.0 };
         let halfway = between(from, to, 0.5);
         assert_eq!((halfway.x, halfway.width, halfway.y, halfway.height), (50.0, 50.0, 2.0, 28.0));
+    }
+
+    #[test]
+    fn a_separator_fades_in_its_time_and_stops_at_its_goal() {
+        assert_eq!(fade(0.0, 1.0, LINE_FADE_SECONDS / 2.0, true), 0.5);
+        assert_eq!(fade(0.9, 1.0, LINE_FADE_SECONDS, true), 1.0);
+        assert_eq!(fade(1.0, 0.0, LINE_FADE_SECONDS / 4.0, true), 0.75);
+        assert_eq!(fade(1.0, 0.0, 0.001, false), 0.0);
     }
 
     #[test]
