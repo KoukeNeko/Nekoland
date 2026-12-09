@@ -45,6 +45,8 @@ const HEADER: i32 = 28;
 /// How long the panel takes to come in, in seconds: longer than a menu, as Windows' is, for
 /// the blur of half a display to be seen arriving.
 const OPEN: f64 = 0.25;
+/// How long it takes to go, faster than it came, as a menu's.
+const CLOSE: f64 = 0.15;
 const ICON: i32 = 20;
 
 struct Candidate {
@@ -76,6 +78,8 @@ pub struct SnapAssist {
         Point<i32, Logical>,
     )>,
     opened: Instant,
+    /// When it began to fade out; closing, it is only drawn.
+    closing: Option<Instant>,
 }
 
 /// The parts of the layout `command` is of, but its own, in the order they are filled.
@@ -142,7 +146,25 @@ impl Nekoland {
             cells: Vec::new(),
             thumbnails: Vec::new(),
             opened: Instant::now(),
+            closing: None,
         });
+    }
+
+    /// The panel, while it is open rather than fading out.
+    pub(crate) fn snap_assist_open(&self) -> Option<&SnapAssist> {
+        self.snap_assist.as_ref().filter(|assist| assist.closing.is_none())
+    }
+
+    /// Fades the panel out, or takes it away at once when it was never drawn or nothing
+    /// is animated.
+    fn close_snap_assist(&mut self) {
+        let animations = self.config.animations;
+        match self.snap_assist.as_mut() {
+            Some(assist) if animations && assist.picture.is_some() => {
+                assist.closing.get_or_insert_with(Instant::now);
+            }
+            _ => self.snap_assist = None,
+        }
     }
 
     /// The windows that can fill a part, the one used last first, minimized ones last: not
@@ -185,7 +207,7 @@ impl Nekoland {
     /// Puts the window chosen in the part shown, and goes on to the next part left, if
     /// there are windows still to place.
     fn pick_snap_assist(&mut self) {
-        let Some(mut assist) = self.snap_assist.take() else {
+        let Some(mut assist) = self.snap_assist.take().filter(|assist| assist.closing.is_none()) else {
             return;
         };
         let Some(candidate) =
@@ -201,6 +223,8 @@ impl Nekoland {
         }
         self.raise_and_focus(&window);
         if assist.zones.is_empty() || assist.candidates.is_empty() {
+            self.snap_assist = Some(assist);
+            self.close_snap_assist();
             return;
         }
         assist.selected = 0;
@@ -212,14 +236,14 @@ impl Nekoland {
     /// The arrows and Tab go from window to window, Return puts the one chosen in the part,
     /// Esc closes. Any other key closes it and goes on. Returns whether the key was taken.
     pub fn snap_assist_key(&mut self, sym: Keysym, shift: bool) -> bool {
-        let Some(assist) = self.snap_assist.as_mut() else {
+        let Some(assist) = self.snap_assist.as_mut().filter(|assist| assist.closing.is_none()) else {
             return false;
         };
         let count = assist.cells.len().max(1);
         let next = (assist.selected + 1) % count;
         let previous = (assist.selected + count - 1) % count;
         match sym {
-            Keysym::Escape => self.snap_assist = None,
+            Keysym::Escape => self.close_snap_assist(),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => self.pick_snap_assist(),
             Keysym::Right | Keysym::Down => assist.selected = next,
             Keysym::Left | Keysym::Up => assist.selected = previous,
@@ -231,7 +255,7 @@ impl Nekoland {
                 };
             }
             _ => {
-                self.snap_assist = None;
+                self.close_snap_assist();
                 return false;
             }
         }
@@ -239,7 +263,7 @@ impl Nekoland {
     }
 
     fn snap_assist_cell_at(&self, pos: Point<f64, Logical>) -> Option<usize> {
-        let assist = self.snap_assist.as_ref()?;
+        let assist = self.snap_assist_open()?;
         let at = pos.to_i32_round() - assist.rect.loc;
         assist.cells.iter().position(|cell| cell.contains(at))
     }
@@ -254,15 +278,14 @@ impl Nekoland {
     }
 
     pub fn snap_assist_covers(&self, pos: Point<f64, Logical>) -> bool {
-        self.snap_assist
-            .as_ref()
+        self.snap_assist_open()
             .is_some_and(|assist| assist.rect.contains(pos.to_i32_round()))
     }
 
     /// A press on a window puts it in the part; one anywhere else closes it. Returns whether
     /// the panel took the press.
     pub fn snap_assist_press(&mut self, pos: Point<f64, Logical>) -> bool {
-        if self.snap_assist.is_none() {
+        if self.snap_assist_open().is_none() {
             return false;
         }
         match self.snap_assist_cell_at(pos) {
@@ -275,12 +298,12 @@ impl Nekoland {
             }
             // On the panel but on no window: closed, and the press goes no further, as Windows'.
             None if self.snap_assist_covers(pos) => {
-                self.snap_assist = None;
+                self.close_snap_assist();
                 true
             }
             None => {
                 // The press closes it and goes on to what is under it, as Windows' does.
-                self.snap_assist = None;
+                self.close_snap_assist();
                 false
             }
         }
@@ -296,10 +319,17 @@ impl Nekoland {
         let Some(assist) = self.snap_assist.as_mut() else {
             return;
         };
+        // Fading out, it is drawn as it was until it is gone.
+        if let Some(closing) = assist.closing {
+            if closing.elapsed().as_secs_f64() >= CLOSE {
+                self.snap_assist = None;
+            }
+            return;
+        }
         assist.candidates.retain(|candidate| candidate.window.alive());
         // Closed, the window placed leaves no layout to fill the rest of.
         if assist.candidates.is_empty() || !assist.beside.alive() {
-            self.snap_assist = None;
+            self.close_snap_assist();
             return;
         }
         assist.selected = assist.selected.min(assist.candidates.len() - 1);
@@ -401,14 +431,19 @@ impl Nekoland {
         self.snap_assist.as_ref().map_or(&[], |assist| &assist.thumbnails)
     }
 
-    /// How far the panel has come in: its glass, its picture and the windows on it alike.
+    /// How far the panel has come in, or not yet gone: its glass, its picture and the
+    /// windows on it alike.
     pub fn snap_assist_fade(&self) -> f32 {
         if !self.config.animations {
             return 1.0;
         }
-        self.snap_assist
-            .as_ref()
-            .map_or(1.0, |assist| ease_out(assist.opened.elapsed().as_secs_f64() / OPEN) as f32)
+        self.snap_assist.as_ref().map_or(1.0, |assist| {
+            let opened = ease_out(assist.opened.elapsed().as_secs_f64() / OPEN);
+            let gone = assist
+                .closing
+                .map_or(0.0, |closing| ease_out(closing.elapsed().as_secs_f64() / CLOSE));
+            (opened * (1.0 - gone)) as f32
+        })
     }
 
     pub fn snap_assist_overlay(&self) -> Option<Overlay<'_>> {

@@ -149,7 +149,7 @@ impl Nekoland {
             || self.is_locked()
             || self.fullscreen_window().is_some()
             || self.switcher.is_some()
-            || self.snap_assist.is_some()
+            || self.snap_assist_open().is_some()
             || self.menu_bar_covers(pos)
             || self.dock_covers(pos)
             || self.layer_under(pos, &crate::state::ABOVE_WINDOWS).is_some()
