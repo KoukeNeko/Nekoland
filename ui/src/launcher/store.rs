@@ -56,6 +56,9 @@ pub struct Store {
     /// How often each thing found was chosen, by its key, so the most used come first.
     #[serde(default)]
     pub uses: HashMap<String, u32>,
+    /// What is typed is not sent to Google for suggestions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_suggestions: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

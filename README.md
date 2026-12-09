@@ -361,7 +361,8 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   icon takes the field's, and the field writes the rest of its name after what was
   typed, which → fills in; Ctrl+B searches the web for it. Once typing pauses, what was
   typed is sent to Google, as Spotlight sends it to Apple, and its suggestions are listed
-  under Google 建議. A 字典 group and its pane are there for definitions, with no
+  under Google 建議; the command 開啟或關閉 Google 建議 stops or resumes this, its
+  preview saying which it is now. A 字典 group and its pane are there for definitions, with no
   dictionary behind them yet. Beside the empty field, applications, files, commands and
   the clipboard's history open with Ctrl+1 to 4, applications as a grid. Its
   commands lock, sleep, restart and shut down, toggle dark mode, put the window under it

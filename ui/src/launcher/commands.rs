@@ -25,6 +25,7 @@ pub enum Does {
     Window(&'static str),
     Open(View),
     DarkMode,
+    Suggestions,
     ClearClipboard,
     SearchMenus,
     NewSnippet,
@@ -126,6 +127,13 @@ pub const COMMANDS: &[Command] = &[
         "toggle dark mode appearance 外觀 淺色",
         "preferences-desktop-theme",
         Does::DarkMode,
+    ),
+    command(
+        "suggestions",
+        "開啟或關閉 Google 建議",
+        "toggle google suggestions privacy 搜尋建議 隱私",
+        "web-browser",
+        Does::Suggestions,
     ),
     command(
         "settings",

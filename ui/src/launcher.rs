@@ -485,7 +485,7 @@ impl State {
     fn ask_suggestions(&self, query: &str) {
         let query = query.trim().to_string();
         let asking = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        if query.is_empty() {
+        if query.is_empty() || self.store.no_suggestions {
             return;
         }
         let (suggested, asked, ui) = (self.suggested.clone(), self.asked.clone(), self.ui.clone());
@@ -1015,7 +1015,14 @@ impl State {
                 .then(|| path.clone());
                 (kind, facts, picture)
             }
-            Target::Command(_) => (found.accessory.clone(), vec![fact("類型", "指令".into())], None),
+            Target::Command(command) => {
+                let mut facts = vec![fact("類型", "指令".into())];
+                if command.does == Does::Suggestions {
+                    let now = if self.store.no_suggestions { "關閉" } else { "開啟" };
+                    facts.push(fact("目前", now.into()));
+                }
+                (found.accessory.clone(), facts, None)
+            }
             Target::Quicklink(link, None) => {
                 let url = self.store.quicklinks().get(*link).map(|link| link.url.clone()).unwrap_or_default();
                 (url, vec![fact("類型", "快速連結".into())], None)
@@ -1283,6 +1290,11 @@ impl State {
                     .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dark"));
                 let scheme = if dark { "default" } else { "prefer-dark" };
                 spawn("gsettings", &["set", "org.gnome.desktop.interface", "color-scheme", scheme]);
+                Self::quit();
+            }
+            Does::Suggestions => {
+                self.store.no_suggestions = !self.store.no_suggestions;
+                self.store.save();
                 Self::quit();
             }
             Does::ClearClipboard => {
