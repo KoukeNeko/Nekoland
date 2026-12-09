@@ -16,6 +16,8 @@ mod apps;
 mod calc;
 #[path = "launcher/commands.rs"]
 mod commands;
+#[path = "launcher/contents.rs"]
+mod contents;
 #[path = "launcher/emoji.rs"]
 mod emoji;
 #[path = "launcher/files.rs"]
@@ -70,6 +72,10 @@ const CELL: f32 = 72.0;
 /// How long typing pauses before what was typed is sent for suggestions, and how many show.
 const SUGGEST_AFTER: Duration = Duration::from_millis(250);
 const SUGGESTED: usize = 4;
+/// The content index is on this computer: it is asked sooner. And how many of the files it
+/// finds are listed when a kind is narrowed to, the root showing fewer.
+const CONTENTS_AFTER: Duration = Duration::from_millis(120);
+const CONTENTS_MOST: usize = 50;
 
 /// What Google suggests for a query, as Spotlight's suggestions: filled on a thread of its
 /// own, so typing never waits for the network.
@@ -77,6 +83,14 @@ const SUGGESTED: usize = 4;
 struct Suggested {
     query: String,
     found: Vec<String>,
+}
+
+/// The files whose words hold a query, from the content index, filled on a thread of its own
+/// as Google's suggestions are.
+#[derive(Default)]
+struct Contained {
+    query: String,
+    hits: Vec<contents::Hit>,
 }
 
 /// What an item stands for, and so what its actions do.
@@ -211,6 +225,7 @@ struct State {
     /// The deletion the action panel asks about.
     confirming: bool,
     suggested: Arc<Mutex<Suggested>>,
+    contained: Arc<Mutex<Contained>>,
     /// Counts what was typed, so that a thread asking for an older query gives up.
     asked: Arc<AtomicU64>,
     /// The exchange rates kept, and whether newer ones are being asked for.
@@ -525,12 +540,16 @@ impl State {
         found
     }
 
-    /// Asks Google what it suggests for what was typed, once typing pauses; `refresh` shows
-    /// it. Only the latest query's answer is kept.
+    /// Asks Google what it suggests for what was typed, and the content index which files
+    /// say it, once typing pauses; `refresh` shows them. Only the latest query's are kept.
     fn ask_suggestions(&self, query: &str) {
         let query = query.trim().to_string();
         let asking = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
-        if query.is_empty() || self.store.no_suggestions {
+        if query.is_empty() {
+            return;
+        }
+        self.ask_contents(&query, asking);
+        if self.store.no_suggestions {
             return;
         }
         let (suggested, asked, ui) = (self.suggested.clone(), self.asked.clone(), self.ui.clone());
@@ -555,6 +574,45 @@ impl State {
             *suggested.lock().unwrap() = Suggested { query, found };
             let _ = ui.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
         });
+    }
+
+    /// Asks the content index for the files whose words hold `query`, or what a kind narrowed
+    /// to is searched for, unless `asking` is no longer the latest query by then.
+    fn ask_contents(&self, query: &str, asking: u64) {
+        let words = kinds::narrowed(query).map_or_else(|| query.to_string(), |(_, rest)| rest);
+        let words = words.trim().to_string();
+        if words.chars().count() < 2 {
+            return;
+        }
+        let (contained, asked, ui) = (self.contained.clone(), self.asked.clone(), self.ui.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(CONTENTS_AFTER);
+            if asked.load(Ordering::SeqCst) != asking {
+                return;
+            }
+            let hits = contents::search(&words, CONTENTS_MOST);
+            if asked.load(Ordering::SeqCst) != asking {
+                return;
+            }
+            *contained.lock().unwrap() = Contained { query: words, hits };
+            let _ = ui.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
+        });
+    }
+
+    /// The files whose words hold `words`, once the index has answered for them: those `keep`
+    /// keeps and not listed already, as rows whose subtitle is the words found.
+    fn contained(&self, words: &str, listed: &[Found], keep: impl Fn(&Path) -> bool) -> Vec<Found> {
+        let contained = self.contained.lock().unwrap();
+        if contained.query != words.trim() {
+            return Vec::new();
+        }
+        let shown = |path: &Path| listed.iter().any(|found| matches!(&found.target, Target::File(at) if at == path));
+        contained
+            .hits
+            .iter()
+            .filter(|hit| keep(&hit.path) && !shown(&hit.path))
+            .map(|hit| Self::file_found(&hit.path, false).subtitle(&hit.snippet).accessory("檔案內容"))
+            .collect()
     }
 
     /// What the root finds for what was typed.
@@ -669,6 +727,12 @@ impl State {
                     found.push(Self::file_found(&path, folder));
                 }
             }
+            let contained: Vec<Found> =
+                self.contained(query, &found, |_| true).into_iter().take(FILES_AT_ROOT).collect();
+            if !contained.is_empty() {
+                found.push(Found::header("檔案內容"));
+                found.extend(contained);
+            }
         }
 
         let query = query.trim();
@@ -756,11 +820,16 @@ impl State {
                     .filter(|command| typed.is_empty() || score(&typed, command.title, command.words, None).is_some())
                     .map(Self::command_found),
             ),
-            _ => found.extend(
-                files::kept(&self.files, &typed, VIEW_MOST, |path, folder| filter.keeps(path, folder))
-                    .into_iter()
-                    .map(|(path, folder)| Self::file_found(&path, folder)),
-            ),
+            _ => {
+                found.extend(
+                    files::kept(&self.files, &typed, VIEW_MOST, |path, folder| filter.keeps(path, folder))
+                        .into_iter()
+                        .map(|(path, folder)| Self::file_found(&path, folder)),
+                );
+                // And those of the kind whose words hold it, as Spotlight's `kind:pdf invoice`.
+                let contained = self.contained(rest, &found, |path| filter.keeps(path, false));
+                found.extend(contained);
+            }
         }
         if found.len() == 1 {
             found.push(Found::new(format!("沒有{}符合「{}」", filter.title, rest.trim()), Target::Header));
@@ -1875,6 +1944,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         form: None,
         confirming: false,
         suggested: Arc::default(),
+        contained: Arc::default(),
         asked: Arc::default(),
         rates: Arc::new(Mutex::new(rates::kept())),
         fetching: Arc::default(),

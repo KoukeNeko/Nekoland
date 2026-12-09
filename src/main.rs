@@ -380,10 +380,11 @@ fn watch_and_serve(
 fn portal_restart(remote: bool) -> String {
     let renderer = std::env::var_os(GTK_RENDERER).map_or("", |_| GTK_RENDERER);
     // Told in the script that starts the portal again, rather than waited for here,
-    // where systemd, busy at login, can take a second to answer.
+    // where systemd, busy at login, can take a second to answer. The session's class is
+    // what the content index's unit waits for, as it is told in GNOME.
     let environment = format!(
         "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
-         {SESSION_TYPE} LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
+         {SESSION_TYPE} XDG_SESSION_CLASS LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
          || echo 'D-Bus services will not find this display' >&2"
     );
     // The portal, and units such as the person's own, start in a graphical session

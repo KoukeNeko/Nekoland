@@ -370,7 +370,10 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   back what was last searched for, and ↑ again the searches before it; 清除搜尋紀錄, or
   清除 in Settings' 隱私 page, forgets them. `kind:pdf report` or `/pdf report` keeps only
   that kind (apps, commands, files, folders, pdf, images, documents, music, movies, or
-  their Chinese names), and `/` alone lists them. `200 eur in usd`, `nt$1500 to jpy` or
+  their Chinese names), and `/` alone lists them. Files are found by what they say too,
+  from the index LocalSearch keeps of the home folder (Nautilus's, started with the
+  session): under 檔案內容, with the words around what was typed, and within a kind, as
+  `/pdf invoice`. `200 eur in usd`, `nt$1500 to jpy` or
   `100 美元 換成 台幣` converts money at [ExchangeRate-API](https://www.exchangerate-api.com)'s
   rates of the day, asked for when one is typed and kept half a day; only the base
   currency is sent. Once typing pauses, what was

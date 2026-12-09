@@ -5,3 +5,5 @@ Description=Nekoland session
 BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
+# The index of what files say, which Spotlight and Nautilus search, as GNOME's session starts it.
+Wants=localsearch-3.service
