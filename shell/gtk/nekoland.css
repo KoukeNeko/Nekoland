@@ -591,6 +591,42 @@ popover.menu modelbutton:selected:focus-visible {
 popover.menu modelbutton:selected:focus:not(:focus-visible):not(:hover) {
   background-color: transparent;
 }
+/* A list to choose from, as a drop-down's or a combo row's, is a menu: its rows laid out,
+ * lit and marked as a menu's entries. GTK puts its mark after the label; the menu's mark is
+ * drawn where a menu has it instead, on the row that is chosen, and GTK's hidden. */
+popover.menu listview {
+  padding: 0;
+  background: none;
+}
+popover.menu listview > row {
+  min-height: 32px;
+  margin: 0;
+  padding: 0 10px 0 22px;
+  font-size: 11pt;
+  font-weight: 500;
+  border-radius: var(--nekoland-radius-inner);
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-position: 6px center;
+  background-size: 14px 14px;
+  transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 0s linear 20ms;
+}
+popover.menu listview > row:selected {
+  background-image: -gtk-icontheme("nekoland-check-symbolic");
+}
+popover.menu listview > row:hover,
+popover.menu listview > row:focus-visible {
+  background-color: var(--nekoland-ink);
+  color: var(--nekoland-on-ink);
+}
+popover.menu listview > row > box > image {
+  opacity: 0;
+  -gtk-icon-size: 0;
+}
+popover.menu listview > row > box > label {
+  margin-right: 6px;
+}
 /* A submenu's arrow is the one Nekoland's own menus draw. */
 popover.menu modelbutton arrow.right {
   -gtk-icon-source: -gtk-icontheme("nekoland-submenu-symbolic");
