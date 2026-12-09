@@ -196,6 +196,9 @@ fn tokens(text: &str) -> Option<Vec<Token>> {
                 }
             }
             tokens.push(Token::Word(word.to_lowercase()));
+        } else if c == '√' {
+            tokens.push(Token::Word("sqrt".into()));
+            chars.next();
         } else {
             let op = match c {
                 '×' | '*' => '*',
@@ -375,6 +378,8 @@ mod tests {
         assert_eq!(result("sqrt(16)%").as_deref(), Some("0.04"));
         assert_eq!(result("sin -30").as_deref(), Some("-0.5"));
         assert_eq!(result("3 × 4 ÷ 2").as_deref(), Some("6"));
+        assert_eq!(result("√144").as_deref(), Some("12"));
+        assert_eq!(result("120 × 1.08").as_deref(), Some("129.6"));
     }
 
     #[test]

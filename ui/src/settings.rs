@@ -3593,9 +3593,63 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
 }
 
 /// Each application's permissions for one entry, by application ID; none when nothing has
+    let spotlight = group("Spotlight");
+    spotlight.add(&suggestions_row());
+    page.add(&spotlight);
 /// asked for it yet.
 fn app_permissions(bus: &gio::DBusConnection, table: &str, id: &str) -> Vec<(String, Vec<String>)> {
     let reply = bus.call_sync(
+/// Whether Spotlight sends what is typed to Google for its suggestions, kept as the
+/// launcher keeps it: `no_suggestions` in its launcher.json, beside what else it keeps there.
+fn suggestions_row() -> adw::SwitchRow {
+    let path = calendar_data::event::data_dir().map(|dir| dir.join("launcher.json"));
+    let off = path
+        .as_deref()
+        .and_then(launcher_store)
+        .and_then(|store| store.get("no_suggestions").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false);
+    let row = adw::SwitchRow::builder()
+        .title("Google 建議")
+        .subtitle("輸入停頓時，把輸入的文字傳給 Google，列出它的建議")
+        .active(!off)
+        .build();
+    row.connect_active_notify(move |row| {
+        if let Some(path) = &path {
+            set_suggestions(path, row.is_active());
+        }
+    });
+    row
+}
+
+/// The launcher's launcher.json as it is; None when it is there but unreadable, so that it
+/// is never written over.
+fn launcher_store(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).inspect_err(|err| eprintln!("{}: {err}", path.display())).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Default::default()),
+        Err(err) => {
+            eprintln!("{}: {err}", path.display());
+            None
+        }
+    }
+}
+
+fn set_suggestions(path: &Path, on: bool) {
+    // Read again, so what the launcher wrote since is kept.
+    let Some(mut store) = launcher_store(path) else { return };
+    if on {
+        store.remove("no_suggestions");
+    } else {
+        store.insert("no_suggestions".into(), true.into());
+    }
+    let written = serde_json::to_vec_pretty(&store)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| atomic_write::write_atomic(path, bytes));
+    if let Err(err) = written {
+        eprintln!("{}: {err}", path.display());
+    }
+}
+
         Some(PERMISSION_STORE),
         PERMISSION_STORE_PATH,
         PERMISSION_STORE,
@@ -3873,6 +3927,27 @@ mod tests {
     fn disks_are_the_system_and_people_s() {
         let listed = "Mounted on     1B-blocks        Used\n/ 32021266432 22749257728\n/boot 2040373248 128360448\n/boot/efi 1124995072 6840320\n/home 100 40\n/media/usb 10 5\n/homework 1 1\n";
         assert_eq!(
+    #[test]
+    fn the_suggestions_switch_keeps_what_else_the_launcher_keeps() {
+        let dir = std::env::temp_dir().join(format!("nekoland-suggestions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.json");
+        let read = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, r#"{"notes":[{"text":"keep me","changed":1}],"uses":{"cmd:lock":3}}"#).unwrap();
+        super::set_suggestions(&path, false);
+        let store: serde_json::Value = serde_json::from_str(&read()).unwrap();
+        assert_eq!(store["no_suggestions"], true);
+        assert_eq!(store["notes"][0]["text"], "keep me");
+        assert_eq!(store["uses"]["cmd:lock"], 3);
+        super::set_suggestions(&path, true);
+        assert!(!read().contains("no_suggestions") && read().contains("keep me"));
+        // A file that can't be read is left as it is, not replaced by the switch alone.
+        std::fs::write(&path, "{ not json").unwrap();
+        super::set_suggestions(&path, false);
+        assert_eq!(read(), "{ not json");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
             disks(listed),
             [("/".into(), 32021266432, 22749257728), ("/home".into(), 100, 40), ("/media/usb".into(), 10, 5)]
         );

@@ -59,7 +59,12 @@ pub struct Store {
     /// What is typed is not sent to Google for suggestions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_suggestions: bool,
+    /// What was searched for, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<String>,
 }
+
+const SEARCHES_KEPT: usize = 20;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Copied {
@@ -138,6 +143,14 @@ impl Store {
 
     pub fn used(&mut self, key: &str) {
         *self.uses.entry(key.to_string()).or_default() += 1;
+        self.save();
+    }
+
+    /// Keeps what was searched for, newest first, for ↑ to bring back.
+    pub fn searched(&mut self, query: &str) {
+        self.recent.retain(|kept| kept != query);
+        self.recent.insert(0, query.to_string());
+        self.recent.truncate(SEARCHES_KEPT);
         self.save();
     }
 }

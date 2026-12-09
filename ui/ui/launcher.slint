@@ -190,6 +190,8 @@ export component Launcher inherits Window {
     // Opens applications (0), files (1), commands (2) or the clipboard's history (3).
     callback mode(int);
     callback search-web();
+    // ↑ at the empty field brings back what was searched for; false when ↑ is to move.
+    callback recall() -> bool;
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -294,7 +296,15 @@ export component Launcher inherits Window {
             return accept;
         }
         if event.text == Key.DownArrow { root.move(0, 1); return accept; }
-        if event.text == Key.UpArrow { root.move(0, -1); return accept; }
+        if event.text == Key.UpArrow {
+            if root.view-title == "" && root.recall() {
+                field.set-selection-offsets(2147483647, 2147483647);
+                list.content-y = 0;
+            } else {
+                root.move(0, -1);
+            }
+            return accept;
+        }
         if event.text == Key.Tab { root.move(0, event.modifiers.shift ? -1 : 1); return accept; }
         if event.text == Key.RightArrow && root.items.length > 0 && root.items[root.current].kind == "cell" {
             root.move(1, 0);

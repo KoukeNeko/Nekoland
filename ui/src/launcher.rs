@@ -207,6 +207,8 @@ struct State {
     suggested: Arc<Mutex<Suggested>>,
     /// Counts what was typed, so that a thread asking for an older query gives up.
     asked: Arc<AtomicU64>,
+    /// How far back ↑ has gone in what was searched for, 1 for the last; 0 when it hasn't.
+    recalled: usize,
 }
 
 fn spawn(program: &str, arguments: &[&str]) {
@@ -1349,6 +1351,10 @@ impl State {
             return;
         };
         ui.set_actions_open(false);
+        let query = ui.get_query();
+        if self.view == View::Root && !query.trim().is_empty() {
+            self.store.searched(query.trim());
+        }
         let target = self.found[current].target.clone();
         match action {
             Action::Open => self.open_target(&target),
@@ -1529,6 +1535,28 @@ impl State {
         }
     }
 
+    /// ↑ in the empty field brings back the last search, as Spotlight's, and ↑ again on the
+    /// first of what it found the one before; false when ↑ is to move instead.
+    fn recall(&mut self) -> bool {
+        let ui = self.ui();
+        let query = ui.get_query();
+        let recalling = self.recalled > 0 && self.store.recent.get(self.recalled - 1).is_some_and(|kept| kept == query.as_str());
+        let first = self.found.iter().position(|found| !matches!(found.target, Target::Header));
+        let on_first = first.is_none_or(|first| ui.get_current() as usize <= first);
+        if self.view != View::Root || !(query.is_empty() || (recalling && on_first)) {
+            return false;
+        }
+        let next = if recalling { self.recalled } else { 0 };
+        let Some(text) = self.store.recent.get(next).cloned() else {
+            return recalling;
+        };
+        self.recalled = next + 1;
+        ui.set_query(text.as_str().into());
+        self.ask_suggestions(&text);
+        self.show();
+        true
+    }
+
     /// Moves the item in hand: by rows in a list, and in a grid by columns too.
     fn step(&mut self, columns: i32, rows: i32) {
         let ui = self.ui();
@@ -1694,6 +1722,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         confirming: false,
         suggested: Arc::default(),
         asked: Arc::default(),
+        recalled: 0,
     }));
 
     macro_rules! on {
@@ -1732,6 +1761,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         State::quit();
     });
+    let recalling = state.clone();
+    launcher.on_recall(move || recalling.borrow_mut().recall());
     on!(on_back, |state| state.back());
     on!(on_save_form, |state| state.save_form());
     on!(on_refresh, |state| {
