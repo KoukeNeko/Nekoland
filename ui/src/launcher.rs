@@ -31,6 +31,11 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use gtk::{gio, glib, prelude::*};
@@ -58,6 +63,18 @@ const HEADER: f32 = 32.0;
 const COLUMNS: usize = 8;
 const CELL: f32 = 72.0;
 
+/// How long typing pauses before what was typed is sent for suggestions, and how many show.
+const SUGGEST_AFTER: Duration = Duration::from_millis(250);
+const SUGGESTED: usize = 4;
+
+/// What Google suggests for a query, as Spotlight's suggestions: filled on a thread of its
+/// own, so typing never waits for the network.
+#[derive(Default)]
+struct Suggested {
+    query: String,
+    found: Vec<String>,
+}
+
 /// What an item stands for, and so what its actions do.
 #[derive(Clone)]
 enum Target {
@@ -75,6 +92,8 @@ enum Target {
     /// A window `windows` listed, by its place there and its application.
     Window(usize, String),
     Url(String),
+    /// A word's definition.
+    Definition(String),
     SearchMenus(String),
     SearchFiles(String),
     Create(Does),
@@ -185,6 +204,9 @@ struct State {
     form: Option<Form>,
     /// The deletion the action panel asks about.
     confirming: bool,
+    suggested: Arc<Mutex<Suggested>>,
+    /// Counts what was typed, so that a thread asking for an older query gives up.
+    asked: Arc<AtomicU64>,
 }
 
 fn spawn(program: &str, arguments: &[&str]) {
@@ -384,6 +406,22 @@ fn web_search(query: &str) -> String {
     format!("https://www.google.com/search?q={}", glib::Uri::escape_string(query.trim(), None, false))
 }
 
+/// The suggestions in Google's answer: `["query", ["suggestion", …], …]`.
+fn parse_suggestions(answer: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(answer)
+        .ok()
+        .and_then(|answer| answer.get(1)?.as_array().cloned())
+        .map(|found| found.iter().filter_map(|text| text.as_str().map(String::from)).collect())
+        .unwrap_or_default()
+}
+
+/// What a word means, for the root's 字典 group.
+/// shortcut: no dictionary yet, so nothing is defined; a source (dictd's WordNet, or one
+/// online) goes here, and the group, its preview and its action already show what it gives.
+fn define(_word: &str) -> Option<String> {
+    None
+}
+
 impl State {
     fn ui(&self) -> Launcher {
         self.ui.upgrade().expect("the launcher's window outlives its state")
@@ -440,6 +478,38 @@ impl State {
             found.icon = Some(command.icon.into());
         }
         found
+    }
+
+    /// Asks Google what it suggests for what was typed, once typing pauses; `refresh` shows
+    /// it. Only the latest query's answer is kept.
+    fn ask_suggestions(&self, query: &str) {
+        let query = query.trim().to_string();
+        let asking = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if query.is_empty() {
+            return;
+        }
+        let (suggested, asked, ui) = (self.suggested.clone(), self.asked.clone(), self.ui.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(SUGGEST_AFTER);
+            if asked.load(Ordering::SeqCst) != asking {
+                return;
+            }
+            let url = format!(
+                "https://suggestqueries.google.com/complete/search?client=firefox&ie=utf-8&oe=utf-8&q={}",
+                glib::Uri::escape_string(&query, None, false)
+            );
+            let answer = std::process::Command::new("curl").args(["-fsS", "--max-time", "3", &url]).output();
+            let found = match answer {
+                Ok(answer) if answer.status.success() => parse_suggestions(&String::from_utf8_lossy(&answer.stdout)),
+                Ok(answer) => return eprintln!("suggestions: {}", String::from_utf8_lossy(&answer.stderr).trim()),
+                Err(err) => return eprintln!("suggestions: curl: {err}"),
+            };
+            if asked.load(Ordering::SeqCst) != asking {
+                return;
+            }
+            *suggested.lock().unwrap() = Suggested { query, found };
+            let _ = ui.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
+        });
     }
 
     /// What the root finds for what was typed.
@@ -527,6 +597,20 @@ impl State {
             found.extend(inside);
         }
 
+        // One word typed, as Spotlight: what it means.
+        let word = query.trim();
+        if !word.is_empty() && !word.contains(char::is_whitespace) {
+            if let Some(meaning) = define(word) {
+                found.push(Found::header("字典"));
+                found.push(
+                    Found::new(word, Target::Definition(meaning.clone()))
+                        .subtitle(first_line(&meaning))
+                        .icon(Some("accessories-dictionary".into()))
+                        .accessory("字典"),
+                );
+            }
+        }
+
         if typed.chars().count() >= 2 {
             let files = files::matching(&self.files, &typed, FILES_AT_ROOT);
             if !files.is_empty() {
@@ -538,6 +622,27 @@ impl State {
         }
 
         let query = query.trim();
+        // What Google suggested for this, once it has come.
+        let suggested = self.suggested.lock().unwrap();
+        if suggested.query == query {
+            let rows: Vec<&String> = suggested
+                .found
+                .iter()
+                .filter(|text| !text.eq_ignore_ascii_case(query))
+                .take(SUGGESTED)
+                .collect();
+            if !rows.is_empty() {
+                found.push(Found::header("Google 建議"));
+            }
+            for text in rows {
+                found.push(
+                    Found::new(text, Target::Url(web_search(text)))
+                        .icon(Some("web-browser".into()))
+                        .accessory("Google 建議"),
+                );
+            }
+        }
+        drop(suggested);
         found.push(Found::header("其他搜尋"));
         found.push(
             Found::new(format!("用 Google 搜尋「{query}」"), Target::Url(web_search(query)))
@@ -941,8 +1046,12 @@ impl State {
         let ui = self.ui();
         self.confirming = false;
         ui.set_actions_open(false);
+        // A definition is read as text beside the list, as what was copied is.
         let previewing = self.view == View::Root
-            && self.found.get(index).is_some_and(|found| !matches!(found.target, Target::Header));
+            && self
+                .found
+                .get(index)
+                .is_some_and(|found| !matches!(found.target, Target::Header | Target::Definition(_)));
         let (said, preview_facts, preview_picture) =
             if previewing { self.preview(index) } else { Default::default() };
         ui.set_previewing(previewing);
@@ -986,6 +1095,7 @@ impl State {
                 self.store.snippets.get(*snippet).map(|snippet| snippet.text.clone())
             }
             Some(Target::Note(note)) => self.store.notes.get(*note).map(|note| note.text.clone()),
+            Some(Target::Definition(meaning)) => Some(meaning.clone()),
             Some(Target::Emoji(_)) => self.found.get(index).map(|found| found.title.clone()),
             _ => None,
         };
@@ -1086,6 +1196,7 @@ impl State {
                 ]
             }
             Target::Window(..) => vec![(named("切換"), "↵", Action::Open)],
+            Target::Definition(meaning) => vec![(named("複製定義"), "↵", Action::Copy(meaning.clone()))],
             Target::Url(_) | Target::SearchFiles(_) | Target::SearchMenus(_) => {
                 vec![(named("開啟"), "↵", Action::Open)]
             }
@@ -1569,6 +1680,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         found: Vec::new(),
         form: None,
         confirming: false,
+        suggested: Arc::default(),
+        asked: Arc::default(),
     }));
 
     macro_rules! on {
@@ -1580,7 +1693,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }};
     }
-    on!(on_edited, |state, _query| state.show());
+    on!(on_edited, |state, query| {
+        if state.view == View::Root {
+            state.ask_suggestions(&query);
+        }
+        state.show();
+    });
     on!(on_move, |state, columns, rows| state.step(columns, rows));
     on!(on_activate, |state, index| state.activate(index as usize));
     on!(on_act, |state, index| state.act(index as usize));
@@ -1649,6 +1767,14 @@ mod tests {
         assert_eq!(complete("終端", "終端機", "應用程式"), ("機".into(), " — 應用程式".into()));
         assert_eq!(complete("fire", "Files", "應用程式"), (String::new(), " — Files".into()));
         assert_eq!(complete("", "Files", "應用程式"), Default::default());
+    }
+
+    #[test]
+    fn suggestions_are_read_from_googles_answer() {
+        let answer = r#"["cat",["cat","cats","cat food"],[],{"google:suggesttype":[]}]"#;
+        assert_eq!(parse_suggestions(answer), ["cat", "cats", "cat food"]);
+        assert!(parse_suggestions("<html>").is_empty());
+        assert!(parse_suggestions("[]").is_empty());
     }
 
     #[test]
