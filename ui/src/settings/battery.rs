@@ -1,7 +1,7 @@
 //! The battery's history as Settings charts it, as the Mac's Battery settings do: over the
 //! last 24 hours its level, the times on the adapter shaded, and how long the screen was on
-//! each hour; over the last 10 days how much of it was used and how long the screen was on
-//! each day. The compositor writes the history, a line every five minutes.
+//! each hour; over the last 10 or 30 days how much of it was used and how long the screen was
+//! on each day. The compositor writes the history, a line every five minutes.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -138,12 +138,12 @@ fn back_from(end: i64, step: i64, count: i64) -> Vec<i64> {
     (0..=count).map(|index| end - (count - index) * step).collect()
 }
 
-/// The bounds of the last ten days, each from its local midnight, today's last.
-fn last_days(now: i64) -> Vec<i64> {
+/// The bounds of the last `count` days, each from its local midnight, today's last.
+fn last_days(now: i64, count: usize) -> Vec<i64> {
     // Each midnight is found from an hour past or before the one next to it, as a day the
     // clocks change on is not 24 hours long.
     let mut bounds = vec![midnight(midnight(now) + DAY + HOUR)];
-    while bounds.len() < 11 {
+    while bounds.len() <= count {
         let before = midnight(bounds[bounds.len() - 1] - HOUR);
         bounds.push(before);
     }
@@ -283,9 +283,10 @@ fn slot_text(bounds: &[i64], index: usize, days: bool) -> String {
     }
 }
 
-/// Draws the history over the last day, or the last ten days with `days`, with what the bar
-/// under the pointer at `hover` stands for.
-fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, samples: &[Sample], (days, hover): (bool, Option<(f64, f64)>)) {
+/// Draws the history over the last day, or over the last `count` days when it is not 0, with
+/// what the bar under the pointer at `hover` stands for.
+fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, samples: &[Sample], (count, hover): (usize, Option<(f64, f64)>)) {
+    let days = count > 0;
     let color = area.color();
     let pen = Pen { cr, area, ink: (color.red().into(), color.green().into(), color.blue().into()) };
     let now = glib::real_time() / 1_000_000;
@@ -297,7 +298,7 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, samples: &[Sam
     let level_color: fn(f64) -> (f64, f64, f64) = |value| if value <= LOW { RED } else { GREEN };
     let percent: fn(f64) -> String = |value| format!("{value:.0}%");
     let (level_bounds, screen_bounds) = if days {
-        let bounds = last_days(now);
+        let bounds = last_days(now, count);
         (bounds.clone(), bounds)
     } else {
         // Up to the next quarter of an hour and the next hour, as the bars are.
@@ -356,11 +357,17 @@ fn draw(area: &gtk::DrawingArea, cr: &cairo::Context, width: f64, samples: &[Sam
     }
 }
 
-/// Under a chart, the hours every six, or each day's date under its bar.
+/// Under a chart, the hours every six, or the days' dates under their bars: each day's over
+/// ten days, every third over thirty, today's always.
 fn time_labels(pen: &Pen, bounds: &[i64], days: bool, (width, y): (f64, f64)) {
-    let slot = width / (bounds.len().saturating_sub(1)).max(1) as f64;
-    for (index, at) in bounds.iter().enumerate().take(bounds.len().saturating_sub(1)) {
+    let count = bounds.len().saturating_sub(1);
+    let slot = width / count.max(1) as f64;
+    let every = count.div_ceil(10).max(1);
+    for (index, at) in bounds.iter().enumerate().take(count) {
         if days {
+            if !(count - 1 - index).is_multiple_of(every) {
+                continue;
+            }
             let label = local(*at, "%-m/%-d");
             let layout = pen.area.create_pango_layout(Some(&label));
             let center = index as f64 * slot + slot / 2.0 - f64::from(layout.pixel_size().0) * 0.45;
@@ -371,20 +378,19 @@ fn time_labels(pen: &Pen, bounds: &[i64], days: bool, (width, y): (f64, f64)) {
     }
 }
 
-/// The group of the battery's history: its charts with a switch between the last day and the
-/// last ten days, and when it was last charged.
+/// The group of the battery's history: its charts with a switch between the last day, the
+/// last ten days and the last thirty, and when it was last charged.
 pub fn usage_group() -> adw::PreferencesGroup {
     let samples = Rc::new(read_history());
     let group = adw::PreferencesGroup::builder().title("使用情形").build();
     let day = gtk::ToggleButton::builder().label("最近 24 小時").active(true).build();
-    let ten = gtk::ToggleButton::builder().label("最近 10 天").group(&day).build();
     let switch = gtk::Box::builder().css_classes(["linked"]).valign(gtk::Align::Center).build();
     switch.append(&day);
-    switch.append(&ten);
     group.set_header_suffix(Some(&switch));
 
     let area = gtk::DrawingArea::builder().content_height(HEIGHT as i32).hexpand(true).build();
-    let days = Rc::new(Cell::new(false));
+    // The days charted, 0 for the last 24 hours.
+    let days = Rc::new(Cell::new(0));
     let hover: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
     area.set_draw_func(glib::clone!(
         #[strong]
@@ -414,14 +420,24 @@ pub fn usage_group() -> adw::PreferencesGroup {
         }
     });
     area.add_controller(motion);
-    ten.connect_toggled(glib::clone!(
-        #[weak]
-        area,
-        move |ten| {
-            days.set(ten.is_active());
-            area.queue_draw();
-        }
-    ));
+    for count in [10, 30] {
+        let button = gtk::ToggleButton::builder().label(format!("最近 {count} 天")).group(&day).build();
+        button.connect_toggled(glib::clone!(
+            #[weak]
+            area,
+            #[strong]
+            days,
+            move |button| {
+                if button.is_active() {
+                    days.set(count);
+                } else if days.get() == count {
+                    days.set(0);
+                }
+                area.queue_draw();
+            }
+        ));
+        switch.append(&button);
+    }
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["card"])
@@ -488,11 +504,13 @@ mod tests {
     }
 
     #[test]
-    fn ten_days_end_with_today() {
+    fn the_days_end_with_today() {
         let now = glib::real_time() / 1_000_000;
-        let bounds = last_days(now);
-        assert_eq!(bounds.len(), 11);
-        assert!(bounds.windows(2).all(|day| (day[1] - day[0] - DAY).abs() <= HOUR));
-        assert!(bounds[9] <= now && now < bounds[10]);
+        for count in [10, 30] {
+            let bounds = last_days(now, count);
+            assert_eq!(bounds.len(), count + 1);
+            assert!(bounds.windows(2).all(|day| (day[1] - day[0] - DAY).abs() <= HOUR));
+            assert!(bounds[count - 1] <= now && now < bounds[count]);
+        }
     }
 }

@@ -42,7 +42,8 @@ const WARNING_APP: &str = "電池";
 
 /// How often a line is added to the battery's history, and how long one is kept.
 const HISTORY_EVERY: Duration = Duration::from_secs(300);
-const HISTORY_KEPT: u64 = 10 * 24 * 3600;
+// A day past the 30 Settings charts, so the first of them is whole.
+const HISTORY_KEPT: u64 = 31 * 24 * 3600;
 /// Under the state folder; Settings reads it for its chart.
 const HISTORY_FILE: &str = "nekoland/battery-history";
 
@@ -59,7 +60,8 @@ const HELD_AT: u8 = 80;
 const FULL_BEFORE: u32 = 90;
 /// How many times, within `USUAL_WITHIN` minutes of the day of each other, the adapter must
 /// have been pulled for that to be a usual time.
-// shortcut: the Mac learns over about two weeks; ten days of history are what is kept here.
+// shortcut: the Mac learns over about two weeks; this learns over the whole month kept, so an old
+// habit takes longer to be forgotten. Learn from the last 14 days only if that bites.
 const LEARNT_AFTER: usize = 3;
 const USUAL_WITHIN: u32 = 45;
 const DAY_MINUTES: u32 = 24 * 60;
