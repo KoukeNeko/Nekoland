@@ -5,7 +5,6 @@
 
 mod alert;
 mod apt;
-mod arrowless;
 mod atomic_write;
 mod program;
 mod rest;
@@ -412,7 +411,6 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::SEND_ENVIRONMENT)
         .build();
-    app.connect_startup(|_| arrowless::drop_arrows());
     app.connect_activate(build);
     app.connect_command_line(|app, line| {
         if let Some(page) = line.getenv(PAGE_ENV) {
