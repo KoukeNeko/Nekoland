@@ -11,6 +11,8 @@ use std::{
 
 use gtk::{gio, glib, prelude::*};
 
+use crate::kinds::Field;
+
 /// A file whose words hold what was typed, and those words around it.
 pub struct Hit {
     pub path: PathBuf,
@@ -107,8 +109,7 @@ fn one_line(text: &str) -> String {
 
 /// The files whose words hold what was typed, the best first; none without the index.
 pub fn search(typed: &str, most: usize) -> Vec<Hit> {
-    static INDEX: OnceLock<Option<Index>> = OnceLock::new();
-    let (Some(index), Some(fts)) = (INDEX.get_or_init(open).as_ref(), fts_query(typed)) else {
+    let Some(fts) = fts_query(typed) else {
         return Vec::new();
     };
     let sparql = format!(
@@ -116,7 +117,54 @@ pub fn search(typed: &str, most: usize) -> Vec<Hit> {
          WHERE {{ ?content fts:match ~query ; nie:isStoredAs ?file . ?file nie:url ?url }} \
          ORDER BY DESC(fts:rank(?content)) LIMIT {most}"
     );
-    let (Ok(sparql), Ok(fts)) = (CString::new(sparql), CString::new(fts)) else {
+    run(&sparql, &[(c"query", fts.as_str())])
+}
+
+/// The files a field keyword asks for: `author:` and `title:` as the index read them from the
+/// files, `tag:` as they were tagged, `contains:` as `search`, and with what else was typed
+/// among their words.
+pub fn fielded(field: Field, value: &str, rest: &str, most: usize) -> Vec<Hit> {
+    let (shown, label) = match field {
+        Field::Author => ("?doc nco:creator ?who . ?who nco:fullname ?shown", "作者"),
+        Field::Title => ("?doc nie:title ?shown", "標題"),
+        // Tags are on the file, not on what the file holds.
+        Field::Tag => ("?file nao:hasTag ?tag . ?tag nao:prefLabel ?shown", "標籤"),
+        Field::Contains => return search(&format!("{value} {rest}"), most),
+        Field::Name => return Vec::new(),
+    };
+    let fts = fts_query(rest);
+    let words = if fts.is_some() { "?doc fts:match ~query ." } else { "" };
+    let sparql = format!(
+        "SELECT DISTINCT ?url ?shown WHERE {{ ?doc nie:isStoredAs ?file . ?file nie:url ?url . {shown} . {words} \
+         FILTER(CONTAINS(LCASE(?shown), ~value)) }} LIMIT {most}"
+    );
+    let value = value.to_lowercase();
+    let mut binds = vec![(c"value", value.as_str())];
+    if let Some(fts) = &fts {
+        binds.push((c"query", fts.as_str()));
+    }
+    let mut hits = run(&sparql, &binds);
+    for hit in &mut hits {
+        hit.snippet = format!("{label} {}", hit.snippet);
+    }
+    hits
+}
+
+/// Runs a query whose first column is a file's URL and second what to show of it, with
+/// `binds` bound as its `~` parameters; nothing without the index.
+fn run(sparql: &str, binds: &[(&CStr, &str)]) -> Vec<Hit> {
+    static INDEX: OnceLock<Option<Index>> = OnceLock::new();
+    let Some(index) = INDEX.get_or_init(open).as_ref() else {
+        return Vec::new();
+    };
+    let Ok(sparql) = CString::new(sparql) else {
+        return Vec::new();
+    };
+    let Ok(binds) = binds
+        .iter()
+        .map(|(name, value)| CString::new(*value).map(|value| (*name, value)))
+        .collect::<Result<Vec<_>, _>>()
+    else {
         return Vec::new();
     };
     let mut hits = Vec::new();
@@ -128,7 +176,9 @@ pub fn search(typed: &str, most: usize) -> Vec<Hit> {
             eprintln!("contents: {}", take_error(error));
             return hits;
         }
-        (index.bind_string)(statement, c"query".as_ptr(), fts.as_ptr());
+        for (name, value) in &binds {
+            (index.bind_string)(statement, name.as_ptr(), value.as_ptr());
+        }
         let cursor = (index.execute)(statement, std::ptr::null_mut(), &mut error);
         glib::gobject_ffi::g_object_unref(statement.cast());
         if cursor.is_null() {

@@ -581,7 +581,13 @@ impl State {
     /// Asks the content index for the files whose words hold `query`, or what a kind narrowed
     /// to is searched for, unless `asking` is no longer the latest query by then.
     fn ask_contents(&self, query: &str, asking: u64) {
-        let words = kinds::narrowed(query).map_or_else(|| query.to_string(), |(_, rest)| rest);
+        let fielded = kinds::fielded(query);
+        let words = match &fielded {
+            Some((kinds::Field::Name, ..)) => return,
+            // Kept under the whole query, which is what the list then looks for.
+            Some(_) => query.to_string(),
+            None => kinds::narrowed(query).map_or_else(|| query.to_string(), |(_, rest)| rest),
+        };
         let words = words.trim().to_string();
         if words.chars().count() < 2 {
             return;
@@ -592,7 +598,10 @@ impl State {
             if asked.load(Ordering::SeqCst) != asking {
                 return;
             }
-            let hits = contents::search(&words, CONTENTS_MOST);
+            let hits = match &fielded {
+                Some((field, value, rest)) => contents::fielded(*field, value, rest, CONTENTS_MOST),
+                None => contents::search(&words, CONTENTS_MOST),
+            };
             if asked.load(Ordering::SeqCst) != asking {
                 return;
             }
@@ -625,6 +634,9 @@ impl State {
         }
         if let Some(found) = self.narrowing(query) {
             return found;
+        }
+        if let Some((field, value, rest)) = kinds::fielded(query) {
+            return self.fielded(query, field, &value, &rest);
         }
         // What is worked out or looked up for what was typed comes before what is found.
         let mut top = Vec::new();
@@ -794,6 +806,27 @@ impl State {
                 .icon(Some(filter.icon.into()))
         }));
         Some(found)
+    }
+
+    /// `name:notes`, `contains:budget`, `author:wang` or `title:plan`: the files whose field
+    /// holds it, and what else was typed.
+    fn fielded(&self, query: &str, field: kinds::Field, value: &str, rest: &str) -> Vec<Found> {
+        let mut found = vec![Found::header(field.title())];
+        if field == kinds::Field::Name {
+            let words: Vec<String> = rest.split_whitespace().map(str::to_lowercase).collect();
+            let named = files::kept(&self.files, value, VIEW_MOST, |path, _| {
+                let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+                words.iter().all(|word| name.contains(word.as_str()))
+            });
+            found.extend(named.into_iter().map(|(path, folder)| Self::file_found(&path, folder)));
+        } else {
+            let hits = self.contained(query, &[], |_| true);
+            found.extend(hits.into_iter().map(|hit| hit.accessory(field.title())));
+        }
+        if found.len() == 1 {
+            found.push(Found::new(format!("沒有{}符合「{value}」的檔案", field.title()), Target::Header));
+        }
+        found
     }
 
     /// What the root finds of one kind.
@@ -2001,8 +2034,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Files found while something was typed show up under it.
         if state.form.is_none() && matches!(state.view, View::Root | View::Files) {
             let current = state.ui().get_current();
+            // Only a row in hand is kept in hand; a list of headers alone had none.
+            let held = usize::try_from(current)
+                .ok()
+                .and_then(|index| state.found.get(index))
+                .is_some_and(|found| !matches!(found.target, Target::Header));
             state.show();
-            if current < state.found.len() as i32 && current != state.ui().get_current() {
+            if held && current < state.found.len() as i32 && current != state.ui().get_current() {
                 state.ui().set_current(current);
                 state.chose(current as usize);
             }

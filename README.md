@@ -374,7 +374,10 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   their Chinese names), and `/` alone lists them. Files are found by what they say too,
   from the index LocalSearch keeps of the home folder (Nautilus's, started with the
   session): under 檔案內容, with the words around what was typed, and within a kind, as
-  `/pdf invoice`. `200 eur in usd`, `nt$1500 to jpy` or
+  `/pdf invoice`. Spotlight's field keywords narrow it as well: `name:`, `contains:`,
+  `author:`, `title:` and `tag:` (or 檔名, 內容, 作者, 標題 and 標籤), the author and title as
+  the index read them from the files and the tags as `localsearch tag` gives them, with
+  what else was typed among the words, as `author:wang budget`. `200 eur in usd`, `nt$1500 to jpy` or
   `100 美元 換成 台幣` converts money at [ExchangeRate-API](https://www.exchangerate-api.com)'s
   rates of the day, asked for when one is typed and kept half a day; only the base
   currency is sent. `time in Paris`, `Japan local time` or `東京時間` gives the time
