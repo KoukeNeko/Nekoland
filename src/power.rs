@@ -236,7 +236,8 @@ fn dim_for_battery(on_battery: bool) {
                 _ => return,
             }
         };
-        if output_of("brightnessctl", &["-q", "set", &format!("{target}%")]).is_none() {
+        // The same device as read_brightness reads, not a keyboard's lights.
+        if output_of("brightnessctl", &["--class=backlight", "-q", "set", &format!("{target}%")]).is_none() {
             tracing::debug!("brightnessctl could not set the backlight");
         }
     });
