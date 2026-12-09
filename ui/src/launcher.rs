@@ -32,7 +32,7 @@ mod ipc;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -367,12 +367,16 @@ fn tilde(path: &Path) -> String {
     }
 }
 
-/// The theme icons for a file, by its kind as its name tells it.
+/// The theme icons for a file, by its kind as its name tells it, or when the name could be
+/// more than one kind, as `.png` can, by how it starts.
 fn file_icon(path: &Path, folder: bool) -> Vec<String> {
     if folder {
         return vec!["folder".into()];
     }
-    let (kind, _) = gio::content_type_guess(Some(path), &[]);
+    let (mut kind, _) = gio::content_type_guess(Some(path), &[]);
+    if kind == "application/x-zerosize" {
+        kind = sniff(path).0;
+    }
     gio::content_type_get_icon(&kind)
         .downcast::<gio::ThemedIcon>()
         .map(|icon| icon.names().iter().map(ToString::to_string).collect())
@@ -418,6 +422,36 @@ fn web_search(query: &str) -> String {
 }
 
 /// The suggestions in Google's answer: `["query", ["suggestion", …], …]`.
+/// How much of a file is read to tell what it is, and to show a text file's start.
+const SNIFFED: u64 = 4096;
+
+/// A file's type, by its name and how it starts, and that start. GIO takes no bytes at all
+/// for an empty file when the name could be more than one kind, so they are read.
+fn sniff(path: &Path) -> (glib::GString, Vec<u8>) {
+    let mut start = Vec::new();
+    if let Err(err) = std::fs::File::open(path).and_then(|file| file.take(SNIFFED).read_to_end(&mut start)) {
+        eprintln!("{}: {err}", path.display());
+    }
+    (gio::content_type_guess(Some(path), &start).0, start)
+}
+
+/// The start of a text file, for Quick Look; nothing for what is not text.
+fn text_start(path: &Path) -> String {
+    if path.is_dir() {
+        return String::new();
+    }
+    let (content, start) = sniff(path);
+    if !gio::content_type_is_a(&content, "text/plain") {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&start);
+    // Cut where a line ends, unless the file was read whole.
+    match text.rfind('\n') {
+        Some(end) if start.len() as u64 == SNIFFED => text[..end].to_string(),
+        _ => text.into_owned(),
+    }
+}
+
 fn parse_suggestions(answer: &str) -> Vec<String> {
     serde_json::from_str::<serde_json::Value>(answer)
         .ok()
@@ -1096,7 +1130,7 @@ impl State {
             Target::File(path) => {
                 let metadata = std::fs::metadata(path).ok();
                 let folder = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
-                let (content, _) = gio::content_type_guess(Some(path), &[]);
+                let content = if folder { "inode/directory".into() } else { sniff(path).0 };
                 let kind =
                     if folder { "檔案夾".to_string() } else { gio::content_type_get_description(&content).to_string() };
                 let mut facts = vec![fact("種類", kind.clone())];
@@ -1179,6 +1213,11 @@ impl State {
             ui.set_preview(item);
             ui.set_preview_said(said.into());
         }
+        let text = match self.found.get(index).map(|found| &found.target) {
+            Some(Target::File(path)) if previewing => text_start(path),
+            _ => String::new(),
+        };
+        ui.set_look_text(text.into());
         let facts = match self.found.get(index).map(|found| &found.target) {
             Some(Target::Copied(copied)) => self.clipboard.get(*copied).map_or_else(Vec::new, |copied| {
                 let fact = |label: &str, value: String| Fact { label: label.into(), value: value.into() };

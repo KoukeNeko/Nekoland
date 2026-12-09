@@ -364,7 +364,9 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   (Ctrl+↑/↓ moves between the groups), the chosen item is shown beside them, large, with
   what is known of it (a file's kind, size, date and folder, a picture as itself), its
   icon takes the field's, and the field writes the rest of its name after what was
-  typed, which → fills in; Ctrl+B searches the web for it. ↑ in the empty field brings
+  typed, which → fills in; Ctrl+B searches the web for it. Ctrl+Y, as Quick Look's ⌘Y,
+  shows the item in hand across the whole panel, a picture large and a text file's start
+  as text, the arrows going on through what was found; Ctrl+Y or Escape goes back. ↑ in the empty field brings
   back what was last searched for, and ↑ again the searches before it; 清除搜尋紀錄, or
   清除 in Settings' 隱私 page, forgets them. `kind:pdf report` or `/pdf report` keeps only
   that kind (apps, commands, files, folders, pdf, images, documents, music, movies, or

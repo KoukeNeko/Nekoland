@@ -172,6 +172,11 @@ export component Launcher inherits Window {
     in property <image> field-icon;
     in property <string> completion;
     in property <string> hint;
+    // Quick Look, as Finder's ⌘Y: Ctrl+Y shows the item in hand across the whole panel, a
+    // text file's start as text; the arrows go on moving, Ctrl+Y or Escape go back.
+    in property <string> look-text;
+    property <bool> looking;
+    property <bool> look: looking && previewing;
 
     callback edited(string);
     // Moves the item in hand by columns and rows.
@@ -208,7 +213,7 @@ export component Launcher inherits Window {
     property <length> icon-column: 24px;
     property <length> footer-height: 40px;
     // The root's list is tall enough for the preview beside it.
-    property <length> list-height: fixed ? 380px : min(max(content-height, previewing ? 340px : 0px), 520px);
+    property <length> list-height: look ? 520px : fixed ? 380px : min(max(content-height, previewing ? 340px : 0px), 520px);
     property <bool> shows-list: form || fixed || query != "";
     // Whether the list leaves room beside it.
     property <bool> side: detail != "" || previewing;
@@ -252,6 +257,14 @@ export component Launcher inherits Window {
                 root.act(root.action-current);
                 return accept;
             }
+            return accept;
+        }
+        if root.look && (event.text == Key.Escape || (event.modifiers.control && event.text == "y")) {
+            root.looking = false;
+            return accept;
+        }
+        if event.modifiers.control && event.text == "y" {
+            root.looking = root.previewing;
             return accept;
         }
         if event.text == Key.Escape {
@@ -425,6 +438,7 @@ export component Launcher inherits Window {
                     accessible-label: root.placeholder;
                     edited => {
                         list.content-y = 0;
+                        root.looking = false;
                         root.edited(self.text);
                     }
                     key-pressed(event) => { return root.keys(event); }
@@ -553,7 +567,7 @@ export component Launcher inherits Window {
         }
 
         list := Flickable {
-            visible: !root.form && root.shows-list;
+            visible: !root.form && root.shows-list && !root.look;
             x: 0;
             y: root.field-height + 1px;
             width: root.side ? 340px : parent.width;
@@ -751,11 +765,11 @@ export component Launcher inherits Window {
 
         // What the item in hand holds, or at the root, the item itself.
         if !root.form && root.side: pane := Rectangle {
-            x: 340px;
+            x: root.look ? 0 : 340px;
             y: root.field-height + 1px;
-            width: parent.width - 340px;
+            width: parent.width - self.x;
             height: root.list-height;
-            Rectangle {
+            if !root.look: Rectangle {
                 x: 0;
                 width: 1px;
                 background: Theme.ink.with-alpha(0.1);
@@ -775,9 +789,27 @@ export component Launcher inherits Window {
                 if root.detail-picture.width > 0: Image {
                     source: root.detail-picture;
                     image-fit: contain;
-                    height: min(180px, parent.height / 2);
+                    height: root.look ? parent.height - 2 * root.edge - 90px : min(180px, parent.height / 2);
                 }
-                if root.detail-picture.width == 0: HorizontalLayout {
+                if root.look && root.detail-picture.width == 0 && root.look-text != "": Rectangle {
+                    height: parent.height - 2 * root.edge - 90px;
+                    border-radius: Theme.radius-well;
+                    background: Theme.ink.with-alpha(0.05);
+                    clip: true;
+                    Text {
+                        x: root.edge;
+                        y: root.edge;
+                        width: parent.width - 2 * root.edge;
+                        height: parent.height - 2 * root.edge;
+                        text: root.look-text;
+                        font-family: "monospace";
+                        font-size: 12px;
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        vertical-alignment: top;
+                    }
+                }
+                if root.detail-picture.width == 0 && !(root.look && root.look-text != ""): HorizontalLayout {
                     alignment: center;
                     if root.preview.glyph == "" && !root.preview.framed: Image {
                         source: root.preview.icon;
