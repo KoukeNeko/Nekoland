@@ -24,7 +24,10 @@ pub const FLAG: &str = "--choose-browser";
 const APP_ID: &str = "io.github.koukeneko.Nekoland.BrowserChoice";
 const PROGRAM: &str = "nekoland-store";
 const WIDTH: i32 = 560;
-const ICON_SIZE: i32 = 36;
+const ICON_SIZE: i32 = 40;
+/// The tallest the list grows before it scrolls: seven rows and a half, so that a cut row says
+/// there are more.
+const LIST_HEIGHT: i32 = 460;
 /// Where skipping is remembered, under the state directory.
 const SKIPPED_FILE: &str = "nekoland/browser-choice-skipped";
 
@@ -95,7 +98,7 @@ fn present(app: &adw::Application, apps: Vec<App>) {
     let install = gtk::Button::builder()
         .label("安裝")
         .sensitive(false)
-        .css_classes(["suggested-action"])
+        .css_classes(["suggested-action", "store-choice-go"])
         .build();
     let skip = gtk::Button::builder().label("略過").css_classes(["flat"]).build();
     let progress = gtk::Box::builder()
@@ -157,14 +160,22 @@ fn layout(
             .css_classes(["dim-label"])
             .build(),
     );
-    list.set_margin_top(12);
-    content.append(list);
+    // 16 from the line above, 18 to the buttons, with the column's 8 between each. Past about
+    // seven browsers the list scrolls, so that the buttons stay clear of the Dock.
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(LIST_HEIGHT)
+        .margin_top(8)
+        .child(list)
+        .build();
+    content.append(&scroller);
     content.append(progress);
 
     let footer = gtk::Box::builder()
         .spacing(8)
         .halign(gtk::Align::End)
-        .margin_top(16)
+        .margin_top(10)
         .build();
     footer.append(skip);
     footer.append(install);

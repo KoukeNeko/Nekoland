@@ -6,7 +6,6 @@
 
 mod alert;
 mod apt;
-mod program;
 #[path = "store/browsers.rs"]
 mod browsers;
 #[path = "store/choice.rs"]
@@ -17,20 +16,21 @@ mod focus;
 mod ipc;
 #[path = "store/pling.rs"]
 mod pling;
+mod program;
+mod removal;
 mod selfupdate;
 #[path = "store/sources.rs"]
 mod sources;
-mod removal;
 mod split;
 // Where the Dock finds an app's icon.
 #[allow(dead_code)]
 #[path = "launcher/apps.rs"]
 mod apps;
-mod themes;
-mod web;
 #[allow(dead_code)]
 #[path = "../../src/radius.rs"]
 mod radius;
+mod themes;
+mod web;
 
 use std::{
     cell::{Cell, RefCell},
@@ -130,11 +130,10 @@ const CATEGORIES: [(&str, &str, &[&str]); 7] = [
     ),
 ];
 
-
 const CSS: &str = "
 .store-tile { border-radius: 22%; background: var(--nekoland-fill, alpha(currentColor, .08)); }
 .store-tile label { font-weight: 600; color: alpha(currentColor, .7); }
-.store-name { font-size: 22px; font-weight: 600; }
+.store-name { font-size: 30px; font-weight: 700; }
 .store-mono { font-family: monospace; }
 .store-head-row { min-height: 30px; }
 .store-head-row label { font-size: 12px; opacity: .7; }
@@ -146,20 +145,34 @@ row.store-source.picked { background: alpha(currentColor, .08); }
 .store-command { font-family: monospace; font-size: 15px; }
 .store-fact-label { font-size: 12px; opacity: .7; }
 .store-section { font-weight: 600; }
-.store-category { min-height: 0; padding: 4px 12px; border-radius: 999px; font-weight: normal; }
-.store-theme { padding: 0; }
+.store-card, .store-theme { padding: 0; }
+flowbox.store-grid > flowboxchild { padding: 0; }
+.store-get { font-size: 13px; font-weight: 600; padding: 4px 14px; border-radius: 999px; background: alpha(currentColor, .08); }
+.store-get.installed { font-weight: 500; background: none; opacity: .6; }
+.store-strip { min-height: 44px; padding: 0 8px 0 16px; background: alpha(currentColor, .05); }
+.store-feature { padding: 22px 24px; background: @window_fg_color; color: @window_bg_color; }
+.store-feature-kicker { font-size: 11px; opacity: .6; letter-spacing: .06em; }
+.store-feature-title { font-size: 26px; font-weight: 700; }
+.store-feature-line { opacity: .72; }
+.store-feature .store-get { background: @window_bg_color; color: @window_fg_color; }
+.store-facts { border-top: 1px solid alpha(currentColor, .1); border-bottom: 1px solid alpha(currentColor, .1); }
+.store-facts > box { padding: 12px 16px; }
+.store-facts > box:first-child { padding-left: 0; }
+.store-facts > box + box { border-left: 1px solid alpha(currentColor, .1); }
 .store-preview { background: alpha(currentColor, .04); border-bottom: 1px solid alpha(currentColor, .1); }
 .store-zone { min-height: 120px; transition: background 120ms ease-out; }
 .store-zone:hover { background: alpha(currentColor, .06); }
 .store-zone + .store-zone { border-left: 1px solid alpha(currentColor, .1); }
 .store-using { padding: 6px 14px; border-radius: 999px; background: alpha(currentColor, .08); font-weight: 600; }
 .store-dock { padding: 12px 16px; border-radius: 18px; background: alpha(currentColor, .06); }
-.store-hero { padding: 0 40px; min-height: 220px; background: @window_fg_color; color: @window_bg_color; }
+.store-hero { padding: 0 40px; min-height: 168px; background: @window_fg_color; color: @window_bg_color; }
 .store-hero-title { font-size: 36px; font-weight: 700; }
 .store-hero-line { opacity: .72; }
 row.store-choice { min-height: 56px; }
 row.store-choice.picked { background: @window_fg_color; color: @window_bg_color; }
 row.store-choice.picked .store-chip { border-color: alpha(currentColor, .3); }
+/* The choice's install: a pill at a button's height, where libadwaita's pill is taller. */
+button.store-choice-go { padding: 5px 22px; border-radius: 999px; }
 ";
 
 /// How the 瀏覽器 page's banner fans its icons: how big, how far apart, how much each tilts
@@ -233,7 +246,11 @@ fn main() -> glib::ExitCode {
         }
         app.activate_action(REMOVE_OPTION, Some(&id.to_variant()));
         // -1 goes on to run; a Market already open was asked, and this one is done.
-        if app.is_remote() { 0 } else { -1 }
+        if app.is_remote() {
+            0
+        } else {
+            -1
+        }
     });
     app.connect_activate(glib::clone!(
         #[strong]
@@ -265,9 +282,12 @@ fn open_files(store: &Rc<Store>, files: &[gio::File]) {
     for file in files {
         match file.path() {
             Some(path) => store.nav.push(&deb_page(store, path)),
-            None => store
-                .toasts
-                .add_toast(adw::Toast::builder().title(format!("無法讀取 {}", file.uri())).use_markup(false).build()),
+            None => store.toasts.add_toast(
+                adw::Toast::builder()
+                    .title(format!("無法讀取 {}", file.uri()))
+                    .use_markup(false)
+                    .build(),
+            ),
         }
     }
 }
@@ -275,9 +295,11 @@ fn open_files(store: &Rc<Store>, files: &[gio::File]) {
 fn load_css() {
     let css = gtk::CssProvider::new();
     css.load_from_string(&format!(
-        "{CSS}.store-chip {{ border-radius: {}px; }}\n.store-screenshot, .store-hero {{ border-radius: {}px; }}\n",
+        "{CSS}.store-chip {{ border-radius: {}px; }}\n.store-screenshot, .store-hero, .store-feature {{ border-radius: {}px; }}\n.store-card, .store-strip {{ border-radius: {}px; }}\n.store-feature picture {{ border-radius: {}px; }}\n",
         radius::INNER,
         radius::WINDOW,
+        radius::WELL,
+        radius::INNER,
     ));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -550,8 +572,9 @@ fn page(title: &str, content: &impl IsA<gtk::Widget>, end: Option<&gtk::Widget>)
     let view = adw::ToolbarView::new();
     view.add_top_bar(&header);
     let clamp = adw::Clamp::builder()
+        // No tightening below the maximum, so that the page's margin is PAGE_PAD on every page.
         .maximum_size(920)
-        .tightening_threshold(700)
+        .tightening_threshold(920)
         .child(content)
         .build();
     let scroller = gtk::ScrolledWindow::builder()
@@ -566,35 +589,55 @@ fn column() -> gtk::Box {
     gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
-        .margin_top(12)
-        .margin_bottom(32)
-        .margin_start(24)
-        .margin_end(24)
+        .margin_top(8)
+        .margin_bottom(28)
+        .margin_start(PAGE_PAD)
+        .margin_end(PAGE_PAD)
         .build()
 }
 
+/// The page's side margin, and what a card and a strip keep between their edge and what is in them.
+const PAGE_PAD: i32 = 28;
+const CARD_PAD: i32 = 14;
+
 fn loading() -> gtk::Widget {
-    let spinner = gtk::Spinner::builder()
-        .spinning(true)
-        .width_request(24)
-        .height_request(24)
+    let line = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
         .margin_top(48)
         .halign(gtk::Align::Center)
         .build();
-    spinner.upcast()
+    line.append(
+        &gtk::Spinner::builder()
+            .spinning(true)
+            .width_request(28)
+            .height_request(28)
+            .build(),
+    );
+    line.append(
+        &gtk::Label::builder()
+            .label("載入中")
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    line.upcast()
 }
 
-fn empty(text: &str) -> gtk::Widget {
-    gtk::Label::builder()
-        .label(text)
-        .css_classes(["dim-label"])
-        .margin_top(48)
-        .build()
-        .upcast()
+/// Nothing to show, as the other Nekoland programs say it: libadwaita's status page.
+fn empty(icon: &str, title: &str, hint: &str) -> adw::StatusPage {
+    let page = adw::StatusPage::builder()
+        .icon_name(icon)
+        .title(title)
+        .css_classes(["compact"])
+        .build();
+    if !hint.is_empty() {
+        page.set_description(Some(hint));
+    }
+    page
 }
 
 fn section(title: &str, end: &str) -> gtk::Box {
-    let line = gtk::Box::builder().margin_top(12).build();
+    let line = gtk::Box::builder().margin_top(6).build();
     line.append(
         &gtk::Label::builder()
             .label(title)
@@ -706,8 +749,14 @@ thread_local! {
 /// without .svg or .png.
 // shortcut: made once, not again when icon-overrides.json changes; delete the folder to redo them.
 fn restyled(source: &Path) -> PathBuf {
-    let name = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = name.strip_suffix(".svg").or_else(|| name.strip_suffix(".png")).unwrap_or(&name);
+    let name = source
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = name
+        .strip_suffix(".svg")
+        .or_else(|| name.strip_suffix(".png"))
+        .unwrap_or(&name);
     restyled_dir().join(format!("{name}.svg"))
 }
 
@@ -743,14 +792,21 @@ fn restyle_later(source: PathBuf, holder: &gtk::Box, size: i32) {
             },
             move |_| {
                 for (source, holder, size) in queued {
-                    let (Some(holder), made) = (holder.upgrade(), restyled(&source)) else { continue };
+                    let (Some(holder), made) = (holder.upgrade(), restyled(&source)) else {
+                        continue;
+                    };
                     if !made.is_file() {
                         continue;
                     }
                     while let Some(child) = holder.first_child() {
                         holder.remove(&child);
                     }
-                    holder.append(&gtk::Image::builder().file(made.to_string_lossy()).pixel_size(size).build());
+                    holder.append(
+                        &gtk::Image::builder()
+                            .file(made.to_string_lossy())
+                            .pixel_size(size)
+                            .build(),
+                    );
                 }
             },
         );
@@ -764,19 +820,33 @@ fn local_icon(app: &App, size: i32) -> gtk::Widget {
         .filter(|name| !name.is_empty() && !name.starts_with('/'))
         .collect();
     if let Some(path) = dock_icon(&names) {
-        return gtk::Image::builder().file(path.to_string_lossy()).pixel_size(size).build().upcast();
+        return gtk::Image::builder()
+            .file(path.to_string_lossy())
+            .pixel_size(size)
+            .build()
+            .upcast();
     }
     if let Some(path) = &app.icon {
-        let own = gtk::Image::builder().file(path.to_string_lossy()).pixel_size(size).build();
+        let own = gtk::Image::builder()
+            .file(path.to_string_lossy())
+            .pixel_size(size)
+            .build();
         if !RESTYLES.with(|on| *on) {
             return own.upcast();
         }
         let made = restyled(path);
         if made.is_file() {
-            return gtk::Image::builder().file(made.to_string_lossy()).pixel_size(size).build().upcast();
+            return gtk::Image::builder()
+                .file(made.to_string_lossy())
+                .pixel_size(size)
+                .build()
+                .upcast();
         }
         // Its own icon until Nekoland's is made from it.
-        let holder = gtk::Box::builder().halign(gtk::Align::Start).valign(gtk::Align::Center).build();
+        let holder = gtk::Box::builder()
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
+            .build();
         holder.append(&own);
         restyle_later(path.clone(), &holder, size);
         return holder.upcast();
@@ -876,6 +946,107 @@ fn app_list(
     list
 }
 
+/// Apps as a table, each its name over its summary, then its version, where it is from and
+/// its size in columns that line up under a head row; each row opens the app's page.
+fn app_table(store: &Rc<Store>, apps: Vec<App>, with_source: bool) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    let groups: [gtk::SizeGroup; 3] =
+        std::array::from_fn(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal));
+    let cell = |text: &str, at: usize, chars: i32| {
+        let label = gtk::Label::builder()
+            .label(text)
+            .xalign(0.0)
+            .width_chars(chars)
+            .max_width_chars(chars + 4)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "numeric"])
+            .build();
+        groups[at].add_widget(&label);
+        label
+    };
+    // An ActionRow's suffixes are 6 apart inside its 12 of padding; the head's cells match.
+    let head = gtk::Box::builder()
+        .spacing(6)
+        .margin_start(CARD_PAD)
+        .margin_end(12)
+        .css_classes(["store-head-row"])
+        .build();
+    head.append(
+        &gtk::Label::builder()
+            .label("名稱")
+            .xalign(0.0)
+            .hexpand(true)
+            .build(),
+    );
+    head.append(&cell("版本", 0, 10));
+    if with_source {
+        head.append(&cell("來源", 1, 8));
+    }
+    head.append(&cell("大小", 2, 7));
+    list.append(
+        &gtk::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .child(&head)
+            .build(),
+    );
+    // Where some are installed and some not, the installed say so.
+    let mixed = apps.iter().any(|app| app.installed().is_none());
+    for app in apps {
+        let offer = app.installed().unwrap_or(&app.offers[0]).clone();
+        let mut line = if app.summary.is_empty() {
+            app.developer.clone()
+        } else {
+            app.summary.clone()
+        };
+        if mixed && app.installed().is_some() {
+            line = [line.as_str(), "已安裝"]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&app.name))
+            .subtitle(glib::markup_escape_text(&line))
+            .activatable(true)
+            .build();
+        row.set_subtitle_lines(1);
+        row.add_prefix(&icon(&app, 40));
+        if app.cli {
+            row.add_css_class("store-mono-title");
+        }
+        let version = offer.installed.clone().unwrap_or_else(|| offer.version.clone());
+        row.add_suffix(&cell(&or_dash(&version), 0, 10));
+        if with_source {
+            let place = gtk::Box::builder().valign(gtk::Align::Center).build();
+            place.append(&chip(&place_name(&offer), false));
+            groups[1].add_widget(&place);
+            row.add_suffix(&place);
+        }
+        row.add_suffix(&cell(&or_dash(&offer.size), 2, 7));
+        let app = Rc::new(app);
+        row.connect_activated(glib::clone!(
+            #[weak]
+            store,
+            move |_| store.nav.push(&detail_page(&store, (*app).clone()))
+        ));
+        list.append(&row);
+    }
+    list
+}
+
+/// A search result's end: the places that have it, and the same pill as its card.
+fn chips_and_pill(app: &App) -> gtk::Widget {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&chips(app));
+    line.append(&get_pill(app));
+    line.upcast()
+}
+
 fn chips(app: &App) -> gtk::Widget {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     for offer in &app.offers {
@@ -888,16 +1059,18 @@ fn chips(app: &App) -> gtk::Widget {
 
 fn explore_page(store: &Rc<Store>) -> adw::NavigationPage {
     let content = column();
-    let chooser = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let grid_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    // Joined toggle buttons are a toggle group in Nekoland's look.
+    let chooser = gtk::Box::builder()
+        .css_classes(["linked"])
+        .halign(gtk::Align::Start)
+        .build();
+    let grid_holder = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.append(&chooser);
+    content.append(&updates_strip(store));
     content.append(&grid_holder);
     let mut first: Option<gtk::ToggleButton> = None;
     for (label, category, known) in CATEGORIES {
-        let button = gtk::ToggleButton::builder()
-            .label(label)
-            .css_classes(["store-category"])
-            .build();
+        let button = gtk::ToggleButton::builder().label(label).build();
         if let Some(first) = &first {
             button.set_group(Some(first));
         }
@@ -910,7 +1083,7 @@ fn explore_page(store: &Rc<Store>) -> adw::NavigationPage {
                 if !button.is_active() {
                     return;
                 }
-                show_category(&store, &grid_holder, category, known);
+                show_category(&store, &grid_holder, label, category, known);
             }
         ));
         chooser.append(&button);
@@ -923,9 +1096,137 @@ fn explore_page(store: &Rc<Store>) -> adw::NavigationPage {
     page
 }
 
+/// A line, while updates wait, that opens the Updates page; its count is the sidebar's.
+fn updates_strip(store: &Rc<Store>) -> gtk::Widget {
+    let strip = gtk::Box::builder()
+        .spacing(12)
+        .css_classes(["store-strip"])
+        .build();
+    let text = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["heading"])
+        .build();
+    let open = gtk::Button::builder().label("查看").css_classes(["flat"]).build();
+    strip.append(&text);
+    strip.append(&open);
+    store
+        .updates_label
+        .bind_property("label", &text, "label")
+        .transform_to(|_, count: String| Some(format!("{count} 個更新可用")))
+        .sync_create()
+        .build();
+    store
+        .updates_label
+        .bind_property("label", &strip, "visible")
+        .transform_to(|_, count: String| Some(!count.is_empty()))
+        .sync_create()
+        .build();
+    open.connect_clicked(glib::clone!(
+        #[weak]
+        store,
+        move |_| store
+            .sidebar
+            .select_row(store.sidebar.row_at_index(UPDATES_ROW).as_ref())
+    ));
+    strip.upcast()
+}
+
+/// Where the Updates page is in the sidebar.
+const UPDATES_ROW: i32 = 3;
+
+/// The pill at a card's end: what the app's page offers.
+fn get_pill(app: &App) -> gtk::Label {
+    let installed = app.installed().is_some();
+    let pill = gtk::Label::builder()
+        .label(if installed { "已安裝" } else { "取得" })
+        .valign(gtk::Align::Center)
+        .css_classes(["store-get"])
+        .build();
+    if installed {
+        pill.add_css_class("installed");
+    }
+    pill
+}
+
+/// The first app of a category, large, in ink, with its picture beside it.
+fn feature(store: &Rc<Store>, app: App) -> gtk::Widget {
+    let card = gtk::Box::builder()
+        .spacing(24)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["store-feature"])
+        .build();
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .hexpand(true)
+        .build();
+    text.append(
+        &gtk::Label::builder()
+            .label("精選")
+            .xalign(0.0)
+            .css_classes(["store-feature-kicker"])
+            .build(),
+    );
+    let who = gtk::Box::builder().spacing(16).margin_top(8).build();
+    who.append(&icon(&app, 76));
+    let names = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .valign(gtk::Align::Center)
+        .build();
+    names.append(
+        &gtk::Label::builder()
+            .label(&app.name)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["store-feature-title"])
+            .build(),
+    );
+    names.append(
+        &gtk::Label::builder()
+            .label(&app.summary)
+            .xalign(0.0)
+            .wrap(true)
+            .max_width_chars(36)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["store-feature-line"])
+            .build(),
+    );
+    who.append(&names);
+    text.append(&who);
+    let go = gtk::Box::builder().spacing(12).margin_top(14).build();
+    go.append(&get_pill(&app));
+    go.append(
+        &gtk::Label::builder()
+            .label(format!("{} 個來源", app.offers.len()))
+            .css_classes(["store-feature-line"])
+            .build(),
+    );
+    text.append(&go);
+    card.append(&text);
+    if !app.screenshot.is_empty() {
+        let shot = web_picture(&app.screenshot, 150);
+        shot.set_width_request(260);
+        shot.set_valign(gtk::Align::End);
+        card.append(&shot);
+    }
+    let click = gtk::GestureClick::new();
+    click.connect_released(glib::clone!(
+        #[weak]
+        store,
+        move |_, _, _, _| store.nav.push(&detail_page(&store, app.clone()))
+    ));
+    card.add_controller(click);
+    card.set_cursor_from_name(Some("pointer"));
+    card.upcast()
+}
+
 fn show_category(
     store: &Rc<Store>,
     holder: &gtk::Box,
+    title: &'static str,
     category: &'static str,
     known: &'static [&'static str],
 ) {
@@ -940,36 +1241,49 @@ fn show_category(
             store,
             #[weak]
             holder,
-            move |apps: Vec<App>| {
+            move |mut apps: Vec<App>| {
                 while let Some(child) = holder.first_child() {
                     holder.remove(&child);
                 }
                 if apps.is_empty() {
-                    holder.append(&empty("沒有軟體"));
+                    holder.append(&empty("system-software-install-symbolic", "沒有軟體", ""));
                     return;
                 }
-                holder.append(&card_grid(&store, apps));
+                holder.append(&feature(&store, apps.remove(0)));
+                if !apps.is_empty() {
+                    holder.append(&section(title, &format!("{} 個", apps.len())));
+                    holder.append(&card_grid(&store, apps, None));
+                }
             }
         ),
     );
 }
 
-fn card(store: &Rc<Store>, app: App) -> gtk::Widget {
-    let button = gtk::Button::builder().css_classes(["card"]).build();
+/// An app's card; `default` marks the default browser, which opens rather than installs.
+fn card(store: &Rc<Store>, app: App, default: bool) -> gtk::Widget {
+    let button = gtk::Button::builder().css_classes(["card", "store-card"]).build();
     let line = gtk::Box::builder()
         .spacing(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
+        .margin_top(CARD_PAD)
+        .margin_bottom(CARD_PAD)
+        .margin_start(CARD_PAD)
+        .margin_end(CARD_PAD)
         .build();
-    line.append(&icon(&app, 44));
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    line.append(&icon(&app, 52));
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    // A grid lays its cards out at their natural width, so the labels ask for little and
+    // ellipsize in whatever the card is given: three fit a row in Market's first size.
     text.append(
         &gtk::Label::builder()
             .label(&app.name)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(10)
             .css_classes(["heading"])
             .build(),
     );
@@ -978,13 +1292,18 @@ fn card(store: &Rc<Store>, app: App) -> gtk::Widget {
             .label(&app.summary)
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(12)
             .css_classes(["caption", "dim-label"])
             .build(),
     );
-    let chips = chips(&app);
-    chips.set_margin_top(6);
-    text.append(&chips);
+    text.append(&card_chips(&app, default));
     line.append(&text);
+    let pill = get_pill(&app);
+    if default {
+        pill.set_label("開啟");
+        pill.remove_css_class("installed");
+    }
+    line.append(&pill);
     button.set_child(Some(&line));
     button.connect_clicked(glib::clone!(
         #[weak]
@@ -992,6 +1311,31 @@ fn card(store: &Rc<Store>, app: App) -> gtk::Widget {
         move |_| store.nav.push(&detail_page(&store, app.clone()))
     ));
     button.upcast()
+}
+
+/// A card's places, after 預設 on the default browser's: past two, the first and how many
+/// more. They take no width of their own, so that one card with long names does not widen
+/// every card in its grid; what does not fit is cut off.
+fn card_chips(app: &App, default: bool) -> gtk::Widget {
+    let shown = gtk::Box::builder().spacing(4).halign(gtk::Align::Start).build();
+    if default {
+        shown.append(&chip("預設", true));
+    }
+    let more = app.offers.len().saturating_sub(1);
+    let take = if app.offers.len() > 2 { 1 } else { 2 };
+    for offer in app.offers.iter().take(take) {
+        shown.append(&chip(&place_name(offer), offer.installed.is_some()));
+    }
+    if app.offers.len() > 2 {
+        shown.append(&chip(&format!("+{more}"), false));
+    }
+    // An empty chip, unseen, gives the row its height and nothing of its width.
+    let height = chip("", false);
+    height.set_opacity(0.0);
+    let places = gtk::Overlay::builder().child(&height).margin_top(6).build();
+    places.add_overlay(&shown);
+    places.set_clip_overlay(&shown, true);
+    places.upcast()
 }
 
 // Browsers: Nekoland comes with none.
@@ -1017,11 +1361,19 @@ fn browsers_page(store: &Rc<Store>) -> adw::NavigationPage {
                     grid_holder.remove(&child);
                 }
                 if apps.is_empty() {
-                    grid_holder.append(&empty("沒有可安裝的瀏覽器"));
+                    grid_holder.append(&empty("web-browser-symbolic", "沒有可安裝的瀏覽器", ""));
                     return;
                 }
                 fill_fan(&fan, &apps);
-                grid_holder.append(&card_grid(&store, apps));
+                let default = web::default().and_then(|app| app.id());
+                let default = apps
+                    .iter()
+                    .find(|app| {
+                        default.is_some()
+                            && app.installed().and_then(browsers::entry_of).and_then(|e| e.id()) == default
+                    })
+                    .map(|app| app.key.clone());
+                grid_holder.append(&card_grid(&store, apps, default.as_deref()));
             }
         ),
     );
@@ -1030,7 +1382,10 @@ fn browsers_page(store: &Rc<Store>) -> adw::NavigationPage {
 
 /// The banner: what the default browser is, and the browsers fanned out.
 fn browsers_hero(fan: &gtk::Fixed) -> gtk::Widget {
-    let hero = gtk::Box::builder().css_classes(["store-hero"]).spacing(24).build();
+    let hero = gtk::Box::builder()
+        .css_classes(["store-hero"])
+        .spacing(24)
+        .build();
     let text = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .valign(gtk::Align::Center)
@@ -1086,20 +1441,26 @@ fn fill_fan(fan: &gtk::Fixed, apps: &[App]) {
         fan.set_child_transform(&widget, Some(&transform));
     }
     let reach = (shown.len() as f32 - 1.0) * FAN_STEP + FAN_ICON as f32;
-    fan.set_size_request(reach as i32, (FAN_ICON as f32 + middle * FAN_DROP * 2.0 + FAN_DROP) as i32);
+    fan.set_size_request(
+        reach as i32,
+        (FAN_ICON as f32 + middle * FAN_DROP * 2.0 + FAN_DROP) as i32,
+    );
 }
 
-fn card_grid(store: &Rc<Store>, apps: Vec<App>) -> gtk::FlowBox {
+/// `default` is the key of the default browser's app, on the browsers page.
+fn card_grid(store: &Rc<Store>, apps: Vec<App>, default: Option<&str>) -> gtk::FlowBox {
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .min_children_per_line(2)
-        .max_children_per_line(4)
+        .max_children_per_line(3)
         .column_spacing(10)
         .row_spacing(10)
         .homogeneous(true)
+        .css_classes(["store-grid"])
         .build();
     for app in apps {
-        grid.append(&card(store, app));
+        let is_default = default == Some(app.key.as_str());
+        grid.append(&card(store, app, is_default));
     }
     grid
 }
@@ -1270,11 +1631,23 @@ fn theme_card(store: &Rc<Store>, theme: Theme, using: &str) -> gtk::Widget {
         );
     }
     meta.append(&text);
-    if theme.folders.iter().any(|folder| folder == using) {
-        meta.append(&chip("使用中", true));
-    } else if !theme.folders.is_empty() {
-        meta.append(&chip("已安裝", false));
+    // The same pill as an app's card: what the theme's page offers.
+    let (said, here) = if theme.folders.iter().any(|folder| folder == using) {
+        ("使用中", true)
+    } else if theme.folders.is_empty() {
+        ("安裝", false)
+    } else {
+        ("套用", false)
+    };
+    let pill = gtk::Label::builder()
+        .label(said)
+        .valign(gtk::Align::Center)
+        .css_classes(["store-get"])
+        .build();
+    if here {
+        pill.add_css_class("installed");
     }
+    meta.append(&pill);
     body.append(&meta);
     button.set_child(Some(&body));
     button.connect_clicked(glib::clone!(
@@ -1293,6 +1666,7 @@ fn theme_grid(store: &Rc<Store>, found: Vec<Theme>, using: &str) -> gtk::FlowBox
         .column_spacing(12)
         .row_spacing(12)
         .homogeneous(true)
+        .css_classes(["store-grid"])
         .build();
     for theme in found {
         grid.append(&theme_card(store, theme, using));
@@ -1303,12 +1677,16 @@ fn theme_grid(store: &Rc<Store>, found: Vec<Theme>, using: &str) -> gtk::FlowBox
 fn look_page(store: &Rc<Store>, look: Look) -> adw::NavigationPage {
     let content = column();
     let page = page(look.name(), &content, None);
+    // Which of the two the page shows, kept while it is refilled.
+    let showing_local = Rc::new(Cell::new(false));
     // Filled each time it is shown, so that coming back from a theme shows what changed there.
     page.connect_shown(glib::clone!(
         #[weak]
         store,
         #[weak]
         content,
+        #[strong]
+        showing_local,
         move |_| {
             if content.first_child().is_none() {
                 content.append(&loading());
@@ -1320,23 +1698,81 @@ fn look_page(store: &Rc<Store>, look: Look) -> adw::NavigationPage {
                     store,
                     #[weak]
                     content,
+                    #[strong]
+                    showing_local,
                     move |(local, using, popular): (Vec<Theme>, String, Option<Vec<Theme>>)| {
                         while let Some(child) = content.first_child() {
                             content.remove(&child);
                         }
-                        content.append(&section("已安裝", &format!("{} 個", local.len())));
-                        content.append(&theme_grid(&store, local, &using));
-                        content.append(&section("熱門", ""));
-                        match popular {
-                            None => content.append(&empty("無法連線到 Pling")),
-                            Some(found) if found.is_empty() => content.append(&empty("沒有主題")),
-                            Some(found) => content.append(&theme_grid(&store, found, &using)),
+                        let (bar, popular_tab, local_tab) = look_tabs(local.len());
+                        content.append(&bar);
+                        let popular_view: gtk::Widget = match popular {
+                            None => offline(&store, look).upcast(),
+                            Some(found) if found.is_empty() => {
+                                empty("preferences-desktop-appearance-symbolic", "沒有主題", "").upcast()
+                            }
+                            Some(found) => theme_grid(&store, found, &using).upcast(),
+                        };
+                        let local_view: gtk::Widget = theme_grid(&store, local, &using).upcast();
+                        for (tab, view) in [(&popular_tab, &popular_view), (&local_tab, &local_view)] {
+                            tab.bind_property("active", view, "visible").sync_create().build();
+                            content.append(view);
                         }
+                        if showing_local.get() {
+                            local_tab.set_active(true);
+                        }
+                        local_tab.connect_toggled(glib::clone!(
+                            #[strong]
+                            showing_local,
+                            move |tab| showing_local.set(tab.is_active())
+                        ));
                     }
                 ),
             );
         }
     ));
+    page
+}
+
+/// A look page's top line: 熱門 and 已安裝 as a toggle group, and where the themes come from.
+fn look_tabs(installed: usize) -> (gtk::Box, gtk::ToggleButton, gtk::ToggleButton) {
+    let bar = gtk::Box::builder().spacing(12).build();
+    let tabs = gtk::Box::builder()
+        .css_classes(["linked"])
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .build();
+    let popular = gtk::ToggleButton::builder().label("熱門").active(true).build();
+    let local = gtk::ToggleButton::builder()
+        .label(format!("已安裝　{installed}"))
+        .group(&popular)
+        .build();
+    tabs.append(&popular);
+    tabs.append(&local);
+    bar.append(&tabs);
+    bar.append(
+        &gtk::Label::builder()
+            .label("來自 gnome-look.org")
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    (bar, popular, local)
+}
+
+/// Pling could not be reached; 重試 asks again.
+fn offline(store: &Rc<Store>, look: Look) -> adw::StatusPage {
+    let retry = gtk::Button::builder()
+        .label("重試")
+        .halign(gtk::Align::Center)
+        .css_classes(["pill"])
+        .build();
+    retry.connect_clicked(glib::clone!(
+        #[weak]
+        store,
+        move |_| store.nav.replace(&[look_page(&store, look)])
+    ));
+    let page = empty("network-offline-symbolic", "無法連線到 Pling", "");
+    page.set_child(Some(&retry));
     page
 }
 
@@ -1595,9 +2031,7 @@ fn show_cursors(detail: &Rc<ThemeDetail>, theme: Theme, at: usize, round: u32) {
         move || {
             // Not installed, the pack is fetched to the cache to try it on.
             let path = match folder {
-                Some(folder) => {
-                    pling::folder_path(&folder).ok_or_else(|| format!("找不到 {folder}"))?
-                }
+                Some(folder) => pling::folder_path(&folder).ok_or_else(|| format!("找不到 {folder}"))?,
                 None => {
                     let file = theme.files.get(at).ok_or_else(String::new)?;
                     pling::fetch(&theme, file)?.remove(0)
@@ -1620,7 +2054,7 @@ fn show_cursors(detail: &Rc<ThemeDetail>, theme: Theme, at: usize, round: u32) {
                 let (big, small) = match found {
                     Ok(frames) => frames,
                     Err(err) => {
-                        pad.append(&empty(&err));
+                        pad.append(&empty("dialog-warning-symbolic", "無法取得預覽", &err));
                         return;
                     }
                 };
@@ -1905,7 +2339,11 @@ fn search_page(store: &Rc<Store>, query: &str) -> adw::NavigationPage {
                     content.remove(&child);
                 }
                 if apps.is_empty() && found.is_empty() {
-                    content.append(&empty("沒有結果"));
+                    content.append(&empty(
+                        "system-search-symbolic",
+                        "沒有結果",
+                        "換個關鍵字，或檢查拼字。",
+                    ));
                     return;
                 }
                 if !found.is_empty() {
@@ -1945,7 +2383,7 @@ fn search_page(store: &Rc<Store>, query: &str) -> adw::NavigationPage {
                             format!("{} · {}", app.summary, app.developer)
                         }
                     },
-                    |app| Some(chips(app)),
+                    |app| Some(chips_and_pill(app)),
                 ));
             }
         ),
@@ -1970,20 +2408,38 @@ fn installed_page(store: &Rc<Store>) -> adw::NavigationPage {
                 while let Some(child) = content.first_child() {
                     content.remove(&child);
                 }
-                for (at, apps) in found {
-                    if apps.is_empty() {
-                        continue;
-                    }
-                    content.append(&section(STANDARD[at as usize].0, &format!("{} 個", apps.len())));
-                    content.append(&app_list(
-                        &store,
-                        apps,
-                        |app| app.offers[0].installed.clone().unwrap_or_default(),
-                        size_label,
-                    ));
+                // One table, where each is from in a column, rather than a list for each place.
+                let mut apps: Vec<App> = found.into_values().flatten().collect();
+                if apps.is_empty() {
+                    content.append(&empty("system-software-install-symbolic", "沒有已安裝的軟體", ""));
+                    return;
                 }
-                if content.first_child().is_none() {
-                    content.append(&empty("沒有已安裝的軟體"));
+                apps.sort_by_key(|app| app.name.to_lowercase());
+                let tools: Vec<App> = apps.iter().filter(|app| app.cli).cloned().collect();
+                let all = app_table(&store, apps.clone(), true).upcast::<gtk::Widget>();
+                if tools.is_empty() {
+                    content.append(&all);
+                    return;
+                }
+                let tabs = gtk::Box::builder()
+                    .css_classes(["linked"])
+                    .halign(gtk::Align::Start)
+                    .build();
+                let all_tab = gtk::ToggleButton::builder()
+                    .label(format!("全部　{}", apps.len()))
+                    .active(true)
+                    .build();
+                let tools_tab = gtk::ToggleButton::builder()
+                    .label(format!("指令列工具　{}", tools.len()))
+                    .group(&all_tab)
+                    .build();
+                tabs.append(&all_tab);
+                tabs.append(&tools_tab);
+                content.append(&tabs);
+                let tools = app_table(&store, tools, true).upcast::<gtk::Widget>();
+                for (tab, view) in [(&all_tab, &all), (&tools_tab, &tools)] {
+                    tab.bind_property("active", view, "visible").sync_create().build();
+                    content.append(view);
                 }
             }
         ),
@@ -2007,17 +2463,6 @@ fn installed_with_icons() -> std::collections::BTreeMap<u8, Vec<App>> {
         }
     }
     found
-}
-
-fn size_label(app: &App) -> Option<gtk::Widget> {
-    let size = &app.offers[0].size;
-    (!size.is_empty()).then(|| {
-        gtk::Label::builder()
-            .label(size)
-            .css_classes(["dim-label", "numeric"])
-            .build()
-            .upcast()
-    })
 }
 
 // One source.
@@ -2055,16 +2500,11 @@ fn source_page(store: &Rc<Store>, id: &'static str) -> adw::NavigationPage {
                     apps.retain(|app| app.offers[0].origin == sources::UBUNTU);
                 }
                 if apps.is_empty() {
-                    content.append(&empty("沒有已安裝的軟體"));
+                    content.append(&empty("system-software-install-symbolic", "沒有已安裝的軟體", ""));
                     return;
                 }
                 content.append(&section("已安裝", &format!("{} 個", apps.len())));
-                content.append(&app_list(
-                    &store,
-                    apps,
-                    |app| app.offers[0].installed.clone().unwrap_or_default(),
-                    size_label,
-                ));
+                content.append(&app_table(&store, apps, false));
             }
         ),
     );
@@ -2105,7 +2545,7 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
     // Removing deletes the repository's file, so not one that names others too.
     let remove = gtk::Button::builder()
         .label("移除套件庫")
-        .css_classes(["flat"])
+        .css_classes(["flat", "destructive-action"])
         .visible(sources::removable(&repo))
         .build();
     remove.connect_clicked(glib::clone!(
@@ -2137,7 +2577,9 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
                                         store.sidebar.select_row(store.sidebar.row_at_index(0).as_ref());
                                     }
                                     Err(err) if err.is_empty() => {}
-                                    Err(err) => store.toasts.add_toast(adw::Toast::builder().title(err).use_markup(false).build()),
+                                    Err(err) => store.toasts.add_toast(
+                                        adw::Toast::builder().title(err).use_markup(false).build()
+                                    ),
                                 }
                             ),
                         );
@@ -2159,21 +2601,11 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
                     content.remove(&last);
                 }
                 if apps.is_empty() {
-                    content.append(&empty("沒有套件"));
+                    content.append(&empty("package-x-generic-symbolic", "沒有套件", ""));
                     return;
                 }
-                content.append(&app_list(
-                    &store,
-                    apps,
-                    |app| {
-                        let offer = &app.offers[0];
-                        match &offer.installed {
-                            Some(_) => format!("{} · 已安裝", offer.version),
-                            None => offer.version.clone(),
-                        }
-                    },
-                    size_label,
-                ));
+                content.append(&section("套件", &format!("{} 個", apps.len())));
+                content.append(&app_table(&store, apps, false));
             }
         ),
     );
@@ -2264,6 +2696,7 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
     let all = gtk::Button::builder()
         .label("全部更新")
         .sensitive(false)
+        .css_classes(["suggested-action"])
         .build();
     let page = page("更新", &content, Some(all.upcast_ref()));
     background(
@@ -2286,7 +2719,7 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                     String::new()
                 });
                 if count == 0 {
-                    content.append(&empty("沒有更新"));
+                    content.append(&empty("emblem-ok-symbolic", "沒有更新", "所有軟體都是最新版本。"));
                     return;
                 }
                 if let Some(status) = &found.nekoland {
@@ -2337,9 +2770,12 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                                 store,
                                 move |result: Result<(), String>| {
                                     match &result {
-                                        Err(err) if !err.is_empty() => {
-                                            store.toasts.add_toast(adw::Toast::builder().title(err.as_str()).use_markup(false).build())
-                                        }
+                                        Err(err) if !err.is_empty() => store.toasts.add_toast(
+                                            adw::Toast::builder()
+                                                .title(err.as_str())
+                                                .use_markup(false)
+                                                .build(),
+                                        ),
                                         _ => {}
                                     }
                                     store.nav.replace(&[updates_page(&store)]);
@@ -2442,7 +2878,7 @@ fn app_head(app: &App) -> (gtk::Box, gtk::Box) {
         .margin_top(8)
         .margin_bottom(8)
         .build();
-    head.append(&icon(app, 72));
+    head.append(&icon(app, 96));
     let names = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .valign(gtk::Align::Center)
@@ -2525,10 +2961,8 @@ fn detail_view(store: &Rc<Store>, app: App) -> (adw::NavigationPage, Rc<Detail>)
             ),
         );
     }
-    if app.cli {
-        if let Some(facts) = cli_facts(&app) {
-            content.append(&facts);
-        }
+    if let Some(facts) = if app.cli { cli_facts(&app) } else { app_facts(&app) } {
+        content.append(&facts);
     }
     if !app.description.is_empty() {
         content.append(&description_label(&app.description));
@@ -2631,6 +3065,21 @@ fn remove_launcher(store: &Rc<Store>, desktop_id: String) {
     );
 }
 
+/// What a graphical app's page shows in a row under its head; the rest is per place, in the table.
+fn app_facts(app: &App) -> Option<gtk::Widget> {
+    let mut facts: Vec<(&str, String)> = Vec::new();
+    if !app.developer.is_empty() {
+        facts.push(("開發者", app.developer.clone()));
+    }
+    if !app.license.is_empty() {
+        facts.push(("授權", app.license.clone()));
+    }
+    if !app.homepage.is_empty() {
+        facts.push(("首頁", bare_address(&app.homepage)));
+    }
+    fact_grid(facts)
+}
+
 fn cli_facts(app: &App) -> Option<gtk::Widget> {
     let offer = app
         .offers
@@ -2679,17 +3128,14 @@ fn fact_grid(facts: Vec<(&str, String)>) -> Option<gtk::Widget> {
         return None;
     }
     let grid = gtk::Box::builder()
-        .css_classes(["card"])
+        .css_classes(["store-facts"])
         .homogeneous(true)
         .build();
     for (name, value) in facts {
+        // Their padding is the stylesheet's, so the first can sit flush with the page.
         let cell = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
-            .margin_top(10)
-            .margin_bottom(10)
-            .margin_start(14)
-            .margin_end(14)
             .build();
         cell.append(
             &gtk::Label::builder()
@@ -2855,54 +3301,38 @@ fn render_sources(
 ) {
     detail
         .table
-        .append(&section("來源", &format!("{} 個", app.offers.len())));
+        .append(&section("安裝來源", &format!("{} 個", app.offers.len())));
     let list = gtk::ListBox::builder()
         .css_classes(["boxed-list"])
         .selection_mode(gtk::SelectionMode::None)
         .build();
-    let groups: Vec<gtk::SizeGroup> = (0..7)
-        .map(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal))
-        .collect();
-    let cell = |text: &str, at: usize, dim: bool| {
-        let label = gtk::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .width_chars(if at == 0 {
-                16
-            } else if at == 5 {
-                14
-            } else {
-                8
-            })
-            .max_width_chars(if at == 0 || at == 5 { 22 } else { 12 })
-            .build();
-        if dim {
-            label.add_css_class("store-muted");
-        }
-        groups[at].add_widget(&label);
-        label
-    };
-    let header = gtk::Box::builder()
-        .spacing(12)
-        .margin_start(14)
-        .margin_end(14)
-        .css_classes(["store-head-row"])
-        .build();
-    for (at, title) in ["來源", "版本", "大小", "更新", "隔離", "發行者"]
-        .iter()
-        .enumerate()
-    {
-        header.append(&cell(title, at, false));
-    }
-    let head_row = gtk::ListBoxRow::builder()
-        .activatable(false)
-        .selectable(false)
-        .child(&header)
-        .build();
-    list.append(&head_row);
+    // Radios show which place 安裝 uses; the row, not the radio, picks it.
+    let mut first: Option<gtk::CheckButton> = None;
     for (at, offer) in app.offers.iter().enumerate() {
-        let line = source_line(app, offer, &groups, &cell);
+        // One place has nothing to choose, and a lone radio would draw as a check box.
+        let lead: gtk::Widget = if installed.is_some() || app.offers.len() == 1 {
+            let mark = gtk::Image::builder()
+                .pixel_size(16)
+                .valign(gtk::Align::Start)
+                .build();
+            if offer.installed.is_some() {
+                mark.set_icon_name(Some("object-select-symbolic"));
+            }
+            mark.set_visible(app.offers.len() > 1);
+            mark.upcast()
+        } else {
+            let radio = gtk::CheckButton::builder()
+                .active(at == picked)
+                .can_target(false)
+                .can_focus(false)
+                .sensitive(!busy)
+                .valign(gtk::Align::Start)
+                .build();
+            radio.set_group(first.as_ref());
+            first.get_or_insert(radio.clone());
+            radio.upcast()
+        };
+        let line = source_line(offer, &lead);
         line.append(&row_end(
             store,
             detail,
@@ -2927,32 +3357,31 @@ fn render_sources(
         #[weak]
         detail,
         move |_, row| {
-            let at = row.index() as usize;
-            if at == 0 || *detail.busy.borrow() || detail.app.borrow().installed().is_some() {
+            if *detail.busy.borrow() || detail.app.borrow().installed().is_some() {
                 return;
             }
-            *detail.picked.borrow_mut() = at - 1;
+            *detail.picked.borrow_mut() = row.index() as usize;
             render(&store, &detail);
         }
     ));
     detail.table.append(&list);
 }
 
-/// A row of the source table up to its button: the place, its facts, and its publisher,
-/// the facts dimmed where every place has the same.
-fn source_line(
-    app: &App,
-    offer: &Offer,
-    groups: &[gtk::SizeGroup],
-    cell: &impl Fn(&str, usize, bool) -> gtk::Label,
-) -> gtk::Box {
-    let unique = |value: &str, field: fn(&Offer) -> String| {
-        app.offers.iter().filter(|o| field(o) == value).count() == 1
-    };
+/// A row of the source list up to its button: `lead` (its radio or mark), the place, its
+/// version, size and publisher, and how it updates and is confined as chips.
+fn source_line(offer: &Offer, lead: &gtk::Widget) -> gtk::Box {
     let line = gtk::Box::builder()
         .spacing(12)
-        .margin_start(14)
-        .margin_end(14)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(CARD_PAD)
+        .margin_end(CARD_PAD)
+        .build();
+    line.append(lead);
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .hexpand(true)
         .build();
     let place = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     place.append(
@@ -2968,32 +3397,35 @@ fn source_line(
             .css_classes(["caption", "dim-label"])
             .build(),
     );
-    groups[0].add_widget(&place);
-    place.set_size_request(150, -1);
-    line.append(&place);
+    text.append(&place);
     let version = offer.installed.clone().unwrap_or_else(|| offer.version.clone());
-    let values: [(String, fn(&Offer) -> String); 4] = [
-        (or_dash(&version), |o| {
-            o.installed.clone().unwrap_or_else(|| o.version.clone())
-        }),
-        (or_dash(&offer.size), |o| o.size.clone()),
-        (offer.updates().to_string(), |o| o.updates().to_string()),
-        (offer.sandbox().to_string(), |o| o.sandbox().to_string()),
-    ];
-    for (column, (value, field)) in values.into_iter().enumerate() {
-        let label = cell(&value, column + 1, !unique(&value, field) || value == "—");
-        if column < 2 {
-            label.add_css_class("numeric");
-        }
-        line.append(&label);
-    }
-    let publisher = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    publisher.append(&cell(&or_dash(&offer.publisher), 5, offer.publisher.is_empty()));
+    let facts = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    facts.append(
+        &gtk::Label::builder()
+            .label(
+                [or_dash(&version), offer.size.clone(), offer.publisher.clone()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("　·　"),
+            )
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label", "numeric"])
+            .build(),
+    );
     if offer.verified {
-        publisher.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        facts.append(&gtk::Image::from_icon_name("object-select-symbolic"));
     }
-    publisher.set_hexpand(true);
-    line.append(&publisher);
+    text.append(&facts);
+    let marks = gtk::Box::builder().spacing(4).margin_top(3).build();
+    marks.append(&chip(&format!("更新 {}", offer.updates()), false));
+    marks.append(&chip(&format!("隔離 {}", offer.sandbox()), false));
+    if offer.admin {
+        marks.append(&chip("需要管理員", false));
+    }
+    text.append(&marks);
+    line.append(&text);
     line
 }
 
@@ -3045,7 +3477,11 @@ fn follow_progress(bar: &gtk::ProgressBar, watch: Option<sources::Watch>) {
                 let progress = watch.as_ref().and_then(|watch| *watch.lock().ok()?);
                 match progress {
                     Some(progress) => {
-                        let stage = if progress.downloading { "下載中" } else { "安裝中" };
+                        let stage = if progress.downloading {
+                            "下載中"
+                        } else {
+                            "安裝中"
+                        };
                         bar.set_fraction(progress.fraction);
                         bar.set_text(Some(&format!("{stage} {:.0}%", progress.fraction * 100.0)));
                         bar.set_show_text(true);
@@ -3421,7 +3857,8 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
             return;
         }
         Some(Err(err)) => {
-            deb.content.append(&empty(err));
+            deb.content
+                .append(&empty("dialog-warning-symbolic", "無法讀取這個套件檔", err));
             return;
         }
         Some(Ok(found)) => found,
@@ -3478,7 +3915,8 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
                 if items.is_empty() {
                     continue;
                 }
-                deb.content.append(&section(title, &format!("{} 個", items.len())));
+                deb.content
+                    .append(&section(title, &format!("{} 個", items.len())));
                 deb.content.append(&package_list(&items));
             }
         }
