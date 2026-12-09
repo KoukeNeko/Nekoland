@@ -222,8 +222,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         start_programs(data, owns_session, command.as_deref());
     });
 
-    event_loop.run(None, &mut data, move |_| {
-        // Nekoland is running
+    event_loop.run(None, &mut data, move |data| {
+        // Replies go out now rather than with the next frame, which a window hidden on the
+        // host may never get: a program starting meanwhile would wait on its first roundtrip.
+        let _ = data.display_handle.flush_clients();
     })?;
     data.lighting.finish();
     if owns_session {
