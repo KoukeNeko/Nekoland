@@ -148,6 +148,10 @@ wallpaper and an input method. Every key is optional:
 | `dock_indicators`, `dock_bounce` | Whether a dot under an icon says its application runs, and whether an icon bounces when clicked: both on unless set |
 | `dock_minimize_into_app` | Whether a minimized window goes into its application's icon instead of a tile of its own; off unless set |
 | `natural_scroll`, `tap_to_click`, `pointer_speed` | For mice and touchpads: off, on, and 0, from -1 to 1, unless set |
+| `swipe_desktops`, `swipe_overview`, `swipe_app_windows` | How many fingers on the touchpad swiped left or right go from desktop to desktop, up open the overview, and down show the windows of the application in front, as the Mac's: `three`, `four` or `off`; `three`, `three` and `off` unless set. See Touchpad gestures |
+| `pinch_apps`, `spread_desktop` | Whether the thumb and three fingers pinched show the applications, and spread show the desktop; both on unless set |
+| `swipe_notification_center` | Whether two fingers swiped in from the touchpad's right edge open the Notification Center; on unless set |
+| `three_finger_drag` | Whether three fingers drag what is under the pointer, the swipes set to three fingers taking four; off unless set |
 | `scroll_speed` | How far scrolling goes, times what the mouse or touchpad sends: 1 unless set |
 | `cursor_size` | How many points across Nekoland draws the cursor: 24 unless set |
 | `zoom` | How many times the screen is magnified around the pointer, up to 8; 1 (off) unless set. Super Ctrl = and Super Ctrl - change it by 0.5 |
@@ -521,6 +525,42 @@ A window minimized is drawn into the Dock as before, and the overview spreads th
 apart. Inside GTK programs, Nekoland's look gives what is pressed its own spring; see GTK
 applications. `animations = false`, or 減少動態效果 in Settings' 協助工具, which also sets
 GNOME's `enable-animations` for what GTK moves itself, puts everything where it goes at once.
+
+## Touchpad gestures
+
+As on the Mac's trackpad, what a gesture moves follows the fingers while they are down and
+goes on from where they lift, at the speed they had, on the same springs as the rest:
+
+- Three fingers (or four, `swipe_desktops`) swiped left or right take the desktops with them,
+  the one coming in beside the one going, as far as the fingers go, at most one desktop a
+  swipe. Lifted past halfway, or flicked however little, they go on to it; otherwise they go
+  back. Past the first or last desktop the view gives a little, less the further it is
+  pulled, and comes back. In the overview the same swipe goes to the next desktop as it lifts.
+- Swiped up (`swipe_overview`), the overview opens as far as they go, the windows spreading
+  apart and the desktops' bar coming down; swiped down in it, it closes the same way.
+  Swiped down on the desktop (`swipe_app_windows`, off unless set, as App Exposé is on the
+  Mac), only the application in front spreads its windows.
+- The thumb and three fingers pinched bring the applications in (`pinch_apps`), as
+  Launchpad, as far as the fingers have come together, and spread take them out the same
+  way; let go, they go on in or out by how far they went and how fast. Spread on the
+  desktop, they show it (`spread_desktop`); pinched again, the windows come back.
+- Two fingers swiped left in from the touchpad's right edge open the Notification Center,
+  and swiped right close it (`swipe_notification_center`). Where they landed is read from
+  the touchpad itself, as libinput only begins the scroll some 150 ms on, when they are
+  well in from the edge.
+- With `three_finger_drag`, as the Mac's accessibility setting, three fingers drag what is
+  under the pointer; lifted and put back within half a second, they drag on. The swipes set
+  to three fingers then take four.
+
+The fingers' movement is read before pointer acceleration, so that what follows them stays
+under them however fast they go: about 35 mm across take the view a whole desktop over,
+26 mm up open the overview, and fingers lifted faster than some 50 mm a second go on the
+way they went, libadwaita's measures. Gestures Nekoland does not take, a two-finger pinch among
+them and swipes of a number of fingers no gesture is set to, go to the window under the
+pointer through `pointer-gestures`, for browsers and picture viewers to zoom and turn with.
+With `animations = false` nothing follows the fingers: the overview opens or closes as soon as
+the way they go is known, and the desktop changes as they lift. Settings' 滑鼠與觸控板 sets them
+all under 手勢.
 
 ## Glass
 

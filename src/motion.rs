@@ -231,6 +231,22 @@ pub fn apps_zoom(opened: Instant, leaving: Option<f64>) -> f64 {
     1.0 + (APPS_SCALE - 1.0) * (1.0 - arrived)
 }
 
+/// How long after they were opened the applications have come `arrived` of the way in,
+/// 0 to 1: found by halving over the spring's way up, before it first swings past.
+pub fn apps_time_at(arrived: f64) -> f64 {
+    let damped = APPS.frequency() * (1.0 - APPS.damping * APPS.damping).sqrt();
+    let (mut low, mut high) = (0.0, std::f64::consts::PI / damped);
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0;
+        if APPS.position(middle) < arrived {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
 /// How far out of place an application starts, in times its size, when each comes in on its
 /// own, and how long after the middle ones the outermost set off.
 const APP_SCALE: f64 = 1.3;
@@ -361,6 +377,12 @@ struct Scroll {
     ticked: Instant,
     /// The menu bar's content as each desktop left had it, passing with its windows.
     bars: Vec<(usize, Picture)>,
+    /// Whether fingers on the touchpad hold the view where they put it, rather than it
+    /// going on to the desktop shown.
+    held: bool,
+    /// Whether the menu bar stays where it is, its content changing as the desktop shown
+    /// does, as the Mac's does while the fingers swipe between desktops.
+    still_bar: bool,
 }
 
 #[derive(Default)]
@@ -602,9 +624,14 @@ impl Nekoland {
         if let Some(scroll) = &mut motion.scroll {
             let now = Instant::now();
             let seconds = (now - scroll.ticked).as_secs_f64();
-            settle(&mut scroll.view, &mut scroll.speed, active, SLIDE_RATE, seconds);
+            if !scroll.held {
+                settle(&mut scroll.view, &mut scroll.speed, active, SLIDE_RATE, seconds);
+            }
             scroll.ticked = now;
-            if (scroll.view - active).abs() < SLIDE_SETTLED && scroll.speed.abs() < SLIDE_SETTLED * SLIDE_RATE {
+            if !scroll.held
+                && (scroll.view - active).abs() < SLIDE_SETTLED
+                && scroll.speed.abs() < SLIDE_SETTLED * SLIDE_RATE
+            {
                 motion.scroll = None;
             }
         }
@@ -667,7 +694,7 @@ impl Nekoland {
     /// While the desktops slide past on a display `width` wide: how far right the menu bar's
     /// content is drawn, and that of the other desktops in view, as each had it, with theirs.
     pub fn menu_bar_slide(&self, width: i32) -> Option<(i32, Vec<(&Picture, i32)>)> {
-        let scroll = self.motion.scroll.as_ref()?;
+        let scroll = self.motion.scroll.as_ref().filter(|scroll| !scroll.still_bar)?;
         let active = self.workspaces.active;
         let others = desktops_in_view(scroll.view)
             .filter(|desktop| *desktop != active)
@@ -832,6 +859,8 @@ impl Nekoland {
             speed: 0.0,
             ticked: first_frame_ago(),
             bars: Vec::new(),
+            held: false,
+            still_bar: false,
         });
         let direction = if forward { 1.0 } else { -1.0 };
         let speed = bump_speed(direction * (scroll.view - active), BUMP_DISTANCE / width);
@@ -852,10 +881,50 @@ impl Nekoland {
             speed: 0.0,
             ticked: first_frame_ago(),
             bars: Vec::new(),
+            held: false,
+            still_bar: false,
         });
         scroll.speed = launch_speed(scroll.view - self.workspaces.active as f64, scroll.speed);
         scroll.bars.retain(|(desktop, _)| *desktop != left);
         scroll.bars.extend(bar.map(|bar| (left, bar)));
+    }
+
+    /// Fingers on the touchpad take hold of the view, where it is on its way or at the
+    /// desktop shown; where it is, in desktops from the first, or none with animations off.
+    pub fn hold_view(&mut self) -> Option<f64> {
+        if !self.config.animations || self.overview.is_some() || self.output_width() <= 0 {
+            return None;
+        }
+        let active = self.workspaces.active as f64;
+        let scroll = self.motion.scroll.get_or_insert_with(|| Scroll {
+            view: active,
+            speed: 0.0,
+            ticked: Instant::now(),
+            bars: Vec::new(),
+            held: true,
+            still_bar: true,
+        });
+        scroll.held = true;
+        scroll.still_bar = true;
+        scroll.speed = 0.0;
+        Some(scroll.view)
+    }
+
+    /// Puts the view held where the fingers have taken it.
+    pub fn move_held_view(&mut self, view: f64) {
+        if let Some(scroll) = self.motion.scroll.as_mut().filter(|scroll| scroll.held) {
+            scroll.view = view;
+        }
+    }
+
+    /// The fingers let go of the view going `speed` desktops a second: it goes on from there
+    /// to the desktop shown, which `show_workspace` may have just changed.
+    pub fn let_go_view(&mut self, speed: f64) {
+        if let Some(scroll) = self.motion.scroll.as_mut() {
+            scroll.held = false;
+            scroll.speed = speed;
+            scroll.ticked = Instant::now();
+        }
     }
 }
 
@@ -867,6 +936,14 @@ fn is_shot_overlay(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applications_let_go_part_way_in_go_on_from_there() {
+        for arrived in [0.0, 0.2, 0.5, 0.9, 0.99] {
+            let at = APPS.position(apps_time_at(arrived));
+            assert!((at - arrived).abs() < 1e-6, "{arrived}: {at}");
+        }
+    }
 
     #[test]
     fn a_held_banner_sinks_and_comes_back_up_once_let_go() {

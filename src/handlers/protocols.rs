@@ -4,7 +4,8 @@ use smithay::{
     delegate_alpha_modifier, delegate_data_control, delegate_fractional_scale, delegate_input_method_manager,
     delegate_primary_selection, delegate_single_pixel_buffer, delegate_text_input_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_viewporter, delegate_virtual_keyboard_manager,
-    delegate_pointer_constraints, delegate_relative_pointer, delegate_xdg_activation,
+    delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
+    delegate_xdg_activation,
     delegate_xdg_decoration,
     desktop::{PopupKind, PopupManager},
     input::{pointer::PointerHandle, Seat},
@@ -22,6 +23,7 @@ use smithay::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
         },
         pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler, PointerConstraintsState},
+        pointer_gestures::PointerGesturesState,
         relative_pointer::RelativePointerManagerState,
         seat::WaylandFocus,
         security_context::SecurityContextState,
@@ -67,6 +69,8 @@ pub struct Protocols {
     shortcuts_inhibit: KeyboardShortcutsInhibitState,
     _pointer_constraints: PointerConstraintsState,
     _relative_pointer: RelativePointerManagerState,
+    // The touchpad's pinches and the swipes Nekoland does not take, for windows to zoom with.
+    _pointer_gestures: PointerGesturesState,
 }
 
 impl Protocols {
@@ -94,6 +98,7 @@ impl Protocols {
             shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<Nekoland>(dh),
             _pointer_constraints: PointerConstraintsState::new::<Nekoland>(dh),
             _relative_pointer: RelativePointerManagerState::new::<Nekoland>(dh),
+            _pointer_gestures: PointerGesturesState::new::<Nekoland>(dh),
         }
     }
 }
@@ -277,6 +282,7 @@ impl Nekoland {
     }
 }
 delegate_fractional_scale!(Nekoland);
+delegate_pointer_gestures!(Nekoland);
 delegate_alpha_modifier!(Nekoland);
 
 impl InputMethodHandler for Nekoland {

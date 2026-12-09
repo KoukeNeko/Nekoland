@@ -899,6 +899,16 @@ impl AppGrid {
         fade_since(self.opened)
     }
 
+    /// Fingers that held the view `arrived` of the way in, 0 to 1, let it go in: it goes on
+    /// from there as from its own opening.
+    pub fn go_on_from(&mut self, arrived: f64) {
+        if self.arrived {
+            let since = std::time::Duration::from_secs_f64(crate::motion::apps_time_at(arrived));
+            let now = Instant::now();
+            self.opened = now.checked_sub(since).unwrap_or(now);
+        }
+    }
+
     /// For how many seconds the icons have been shaking, while the grid is arranged.
     fn shake(&self) -> Option<f64> {
         self.editing
@@ -1427,9 +1437,7 @@ impl Nekoland {
         // The output as the view has it, before it is enlarged.
         let area = Rectangle::new(output.loc, output.size.to_f64().downscale(layout.zoom).to_i32_round());
         // Out as it came in: with the overview it is part of, as that closes.
-        let leaving = (self.overview.as_ref())
-            .filter(|overview| overview.closing)
-            .map(super::overview::Overview::progress);
+        let leaving = self.overview.as_ref().and_then(super::overview::Overview::leaving);
         let fade = apps.fade().min(leaving.map_or(1.0, |leaving| leaving as f32));
         let stock = &self.app_stock;
         let seen = (f64::from(area.loc.x), f64::from(area.loc.x + area.size.w));
@@ -2110,7 +2118,7 @@ impl Nekoland {
         let whole = apps.layout.map_or(1.0, |layout| layout.zoom);
         let whole = if &apps.ids[2] == id || &apps.ids[6] == id { field_zoom(whole) } else { whole };
         let arriving = if &apps.ids[1] == id && self.config.animations {
-            crate::motion::apps_zoom(apps.opened, overview.closing.then(|| overview.progress()))
+            crate::motion::apps_zoom(apps.opened, overview.leaving())
         } else {
             1.0
         };

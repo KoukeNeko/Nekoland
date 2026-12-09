@@ -137,6 +137,8 @@ pub struct Nekoland {
     pub title_pressed: Option<(Window, std::time::Instant)>,
     /// Whether the windows are see-through, for as long as Super+, is held.
     pub peeking: bool,
+    /// The touchpad's gesture under way, and what it was found to be.
+    pub gestures: crate::gestures::Gestures,
     pub switcher: Option<crate::switcher::Switcher>,
     pub widgets: Option<crate::widgets::Widgets>,
     pub snap_layouts: Option<crate::snap_layouts::SnapLayouts>,
@@ -326,6 +328,7 @@ impl Nekoland {
             keyboard_frame: None,
             title_pressed: None,
             peeking: false,
+            gestures: Default::default(),
             switcher: None,
             widgets: None,
             snap_layouts: None,

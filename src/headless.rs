@@ -262,10 +262,11 @@ fn share_buffers(
 
 /// Takes input from the devices Sunshine makes, and from no others.
 fn take_sunshine_input(event_loop: &EventLoop<Nekoland>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut libinput = Libinput::new_with_udev(SunshineDevices);
+    let mut libinput = Libinput::new_with_udev(crate::touchpad::KeepOpened(SunshineDevices));
     libinput
         .udev_assign_seat("seat0")
         .map_err(|()| "libinput could not look for Sunshine's devices")?;
+    crate::touchpad::watch(&event_loop.handle(), &libinput);
     event_loop
         .handle()
         .insert_source(LibinputInputBackend::new(libinput), |event, _, data| {

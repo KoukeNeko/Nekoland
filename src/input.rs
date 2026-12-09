@@ -110,6 +110,14 @@ impl Nekoland {
             InputEvent::PointerButton { event, .. } => self.pointer_button::<I>(&event, locked),
             InputEvent::PointerAxis { event, .. } => self.pointer_axis::<I>(&event, locked),
             InputEvent::SwitchToggle { event } => self.lid_switched(&event),
+            InputEvent::GestureSwipeBegin { event } => self.swipe_begin::<I>(&event, locked),
+            InputEvent::GestureSwipeUpdate { event } => self.swipe_update::<I>(&event),
+            InputEvent::GestureSwipeEnd { event } => self.swipe_end::<I>(&event),
+            InputEvent::GesturePinchBegin { event } => self.pinch_begin::<I>(&event, locked),
+            InputEvent::GesturePinchUpdate { event } => self.pinch_update::<I>(&event),
+            InputEvent::GesturePinchEnd { event } => self.pinch_end::<I>(&event),
+            InputEvent::GestureHoldBegin { event } => self.hold_begin::<I>(&event, locked),
+            InputEvent::GestureHoldEnd { event } => self.hold_end::<I>(&event),
             _ => {}
         }
     }
@@ -245,21 +253,26 @@ impl Nekoland {
     /// The pointer moved by `event`'s delta, kept on the outputs and in a window that
     /// holds it.
     fn pointer_motion<I: InputBackend>(&mut self, event: &I::PointerMotionEvent, locked: bool) {
+        let relative = RelativeMotionEvent {
+            delta: event.delta(),
+            delta_unaccel: event.delta_unaccel(),
+            utime: event.time(),
+        };
+        self.move_pointer(&relative, locked);
+    }
+
+    /// The pointer moved by `relative`, as a mouse moves it or fingers dragging on the touchpad.
+    pub(crate) fn move_pointer(&mut self, relative: &RelativeMotionEvent, locked: bool) {
         // With every display unplugged there is nowhere for the pointer to be.
         if self.space.outputs().next().is_none() {
             return;
         }
         let pointer = self.seat.get_pointer().unwrap();
         let from = pointer.current_location();
-        let relative = RelativeMotionEvent {
-            delta: event.delta(),
-            delta_unaccel: event.delta_unaccel(),
-            utime: event.time(),
-        };
         let held = self.pointer_held(&pointer, from);
         // A game looking around with the mouse has only the movement, not the pointer.
         if let Some((surface, origin, Held::Locked)) = held {
-            pointer.relative_motion(self, Some((surface, origin)), &relative);
+            pointer.relative_motion(self, Some((surface, origin)), relative);
             pointer.frame(self);
             return;
         }
@@ -270,7 +283,7 @@ impl Nekoland {
             .filter_map(|output| self.space.output_geometry(output))
             .map(smithay::utils::Rectangle::to_f64)
             .collect();
-        let mut pos = from + event.delta();
+        let mut pos = from + relative.delta;
         // It goes on to the output it moves onto, or stops at the edge of the one it is on,
         // sliding along it: moved up and across at the top, it still crosses to the next.
         let on_an_output = |pos| places.iter().any(|place| place.contains(pos));
@@ -309,10 +322,10 @@ impl Nekoland {
             &MotionEvent {
                 location: pos,
                 serial: SERIAL_COUNTER.next_serial(),
-                time: event.time_msec(),
+                time: (relative.utime / 1000) as u32,
             },
         );
-        pointer.relative_motion(self, under.clone(), &relative);
+        pointer.relative_motion(self, under.clone(), relative);
         pointer.frame(self);
         self.hold_pointer(&pointer, under.as_ref());
     }
@@ -357,10 +370,15 @@ impl Nekoland {
 
     /// A button pressed or let go, which what the compositor draws sees first.
     fn pointer_button<I: InputBackend>(&mut self, event: &I::PointerButtonEvent, locked: bool) {
+        // A click as three fingers that dragged are off the touchpad ends the drag.
+        self.end_lifted_drag(event.time_msec());
+        self.press_button(event.button_code(), event.state(), event.time_msec(), locked);
+    }
+
+    /// `button` pressed or let go at `time`, as a mouse's or by fingers dragging on the touchpad.
+    pub(crate) fn press_button(&mut self, button: u32, button_state: ButtonState, time: u32, locked: bool) {
         let pointer = self.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
-        let button = event.button_code();
-        let button_state = event.state();
 
         if locked {
             self.focus_lock();
@@ -381,7 +399,7 @@ impl Nekoland {
                 button,
                 state: button_state,
                 serial,
-                time: event.time_msec(),
+                time,
             },
         );
         pointer.frame(self);
@@ -426,6 +444,10 @@ impl Nekoland {
             }
         }
 
+        let fingers = source == AxisSource::Finger && !locked;
+        if self.edge_scroll(fingers, horizontal_amount, vertical_amount, event.time_msec()) {
+            return;
+        }
         let pointer = self.seat.get_pointer().unwrap();
         if !locked
             && (self.notification_center_scroll(pointer.current_location(), vertical_amount)

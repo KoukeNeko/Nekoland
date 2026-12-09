@@ -240,6 +240,12 @@ pub trait GestureSwipeUpdateEvent<B: InputBackend>: Event<B> {
     fn delta(&self) -> Point<f64, Logical> {
         (self.delta_x(), self.delta_y()).into()
     }
+
+    /// The same before pointer acceleration, so that what follows the fingers goes as far as
+    /// they do however fast; the accelerated delta where the backend has no other.
+    fn delta_unaccel(&self) -> Point<f64, Logical> {
+        self.delta()
+    }
 }
 
 impl<B: InputBackend> GestureSwipeUpdateEvent<B> for UnusedEvent {

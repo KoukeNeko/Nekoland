@@ -68,6 +68,7 @@ use crate::{
     render::{
         dnd_icon_elements, scene_elements, zoomed, OutputElement, SceneElement, SurfaceElement, CLEAR_COLOR,
     },
+    touchpad::KeepOpened,
     Nekoland,
 };
 
@@ -432,11 +433,13 @@ fn watch_seat(
     udev: &SharedUdev,
     data: &mut Nekoland,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut libinput =
-        Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    let mut libinput = Libinput::new_with_udev::<KeepOpened<LibinputSessionInterface<LibSeatSession>>>(
+        KeepOpened(session.clone().into()),
+    );
     libinput
         .udev_assign_seat(seat)
         .map_err(|()| "libinput could not take the seat")?;
+    crate::touchpad::watch(handle, &libinput);
     handle.insert_source(LibinputInputBackend::new(libinput.clone()), |event, _, data| {
         if let InputEvent::DeviceAdded { device } = &event {
             // Sunshine's mouse and keyboard belong to the session it streams.

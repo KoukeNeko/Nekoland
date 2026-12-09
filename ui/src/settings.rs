@@ -1313,9 +1313,14 @@ fn remember_look(config: &Config) {
 
 /// A row that switches a setting of the compositor's.
 fn switch_row(config: &Config, title: &str, key: &'static str) -> adw::SwitchRow {
+    switch_row_or(config, title, key, false)
+}
+
+/// The same for a setting the compositor has on, `default`, until it is set.
+fn switch_row_or(config: &Config, title: &str, key: &'static str, default: bool) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(title)
-        .active(config.flag(key))
+        .active(config.0.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
         .build();
     row.connect_active_notify(move |row| set(&format!("{key} = {}", row.is_active())));
     row
@@ -2084,10 +2089,43 @@ fn mouse_page(config: &Config) -> adw::PreferencesPage {
         .build();
     using.connect_active_notify(|row| set(&format!("touchpad = {}", row.is_active())));
     touchpad.add(&using);
-    touchpad.add(&switch_row(config, "輕觸以點按", "tap_to_click"));
-    touchpad.add(&switch_row(config, "打字時停用", "disable_while_typing"));
+    touchpad.add(&switch_row_or(config, "輕觸以點按", "tap_to_click", true));
+    touchpad.add(&switch_row_or(config, "打字時停用", "disable_while_typing", true));
     page.add(&touchpad);
+    page.add(&gestures_group(config));
     page
+}
+
+/// The touchpad's gestures, as the Mac's 觸控式軌跡板 › 更多手勢: what the fingers follow,
+/// and how many of them.
+fn gestures_group(config: &Config) -> adw::PreferencesGroup {
+    let gestures = group("手勢");
+    gestures.set_description(Some("桌面與視窗跟著手指移動，放開後依速度完成或退回；兩指捏合交給應用程式縮放。"));
+    let swipe = |title: &str, subtitle: &str, key, names, labels: &[&str]| {
+        let row = choice_row(config, title, key, names, labels);
+        row.set_subtitle(subtitle);
+        row
+    };
+    // Each with its default first, which an unset setting shows.
+    const ON: &[&str] = &["three", "four", "off"];
+    const OFF: &[&str] = &["off", "three", "four"];
+    let (on, off) = (["三指", "四指", "關閉"], ["關閉", "三指", "四指"]);
+    gestures.add(&swipe("切換桌面", "左右滑動", "swipe_desktops", ON, &on));
+    gestures.add(&swipe("所有視窗", "向上滑動", "swipe_overview", ON, &on));
+    gestures.add(&swipe("應用程式視窗", "向下滑動", "swipe_app_windows", OFF, &off));
+    let pinch = switch_row_or(config, "應用程式", "pinch_apps", true);
+    pinch.set_subtitle("以拇指和三指捏合");
+    gestures.add(&pinch);
+    let spread = switch_row_or(config, "顯示桌面", "spread_desktop", true);
+    spread.set_subtitle("以拇指和三指張開");
+    gestures.add(&spread);
+    let center = switch_row_or(config, "通知中心", "swipe_notification_center", true);
+    center.set_subtitle("以兩指從觸控板右側邊緣向左滑動");
+    gestures.add(&center);
+    let drag = switch_row_or(config, "三指拖移", "three_finger_drag", false);
+    drag.set_subtitle("以三指拖移視窗與項目；設為三指的滑動改用四指");
+    gestures.add(&drag);
+    gestures
 }
 
 /// What starts at login, each to be taken off, and a field to add another.

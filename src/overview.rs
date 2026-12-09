@@ -670,6 +670,9 @@ pub struct Overview {
     pub(crate) under_apps: bool,
     /// Only this application's windows, as the Dock's 顯示所有視窗 asks.
     only: Option<String>,
+    /// How far open fingers on the touchpad hold it, 0 to 1 before easing, in place of the
+    /// time since it started.
+    held: Option<f64>,
 }
 
 impl Overview {
@@ -683,9 +686,27 @@ impl Overview {
 
     /// 0 on the desktop, 1 in the overview, eased.
     pub fn progress(&self) -> f64 {
-        let linear = (self.started.elapsed().as_secs_f64() / DURATION.as_secs_f64()).min(1.0);
-        let linear = if self.closing { 1.0 - linear } else { linear };
+        let linear = self.linear();
         linear * linear * (3.0 - 2.0 * linear)
+    }
+
+    /// How far the applications in it are in, from 1 down to 0, while they go with it
+    /// rather than on their own: as it closes, or as fingers hold it.
+    pub fn leaving(&self) -> Option<f64> {
+        (self.closing || self.held.is_some()).then(|| self.progress())
+    }
+
+    /// 0 on the desktop, 1 in the overview, before easing.
+    fn linear(&self) -> f64 {
+        if let Some(held) = self.held {
+            return held;
+        }
+        let linear = (self.started.elapsed().as_secs_f64() / DURATION.as_secs_f64()).clamp(0.0, 1.0);
+        if self.closing {
+            1.0 - linear
+        } else {
+            linear
+        }
     }
 
     /// Whether the desktops' bar is opening up or closing, with the pointer at `pos`.
@@ -898,6 +919,66 @@ impl Nekoland {
         }
     }
 
+    /// Fingers on the touchpad take hold of the overview: opening it, of only `only`'s
+    /// windows when given, or as it is when already open. How far open it then is, before
+    /// easing; none with animations off, or while the applications are shown.
+    pub fn hold_overview(&mut self, only: Option<String>) -> Option<f64> {
+        self.hold(|nekoland| nekoland.open_overview(only), false)
+    }
+
+    /// The same for the applications, as fingers pinching show them or put them away; none
+    /// while the overview's windows are shown.
+    pub fn hold_apps(&mut self) -> Option<f64> {
+        self.hold(|nekoland| nekoland.show_apps(""), true)
+    }
+
+    fn hold(&mut self, open: impl FnOnce(&mut Self), apps: bool) -> Option<f64> {
+        if !self.config.animations {
+            return None;
+        }
+        if self.overview.is_none() {
+            open(self);
+            if let Some(overview) = &mut self.overview {
+                overview.held = Some(0.0);
+            }
+        }
+        let overview = self.overview.as_mut().filter(|overview| overview.apps.is_some() == apps)?;
+        let linear = overview.linear();
+        overview.held = Some(linear);
+        overview.closing = false;
+        Some(linear)
+    }
+
+    /// Opens the overview held as far as the fingers have taken it, 0 to 1.
+    pub fn move_held_overview(&mut self, linear: f64) {
+        if let Some(overview) = self.overview.as_mut().filter(|overview| overview.held.is_some()) {
+            overview.held = Some(linear.clamp(0.0, 1.0));
+        }
+    }
+
+    /// The fingers let go of the overview: it goes on from where they left it, open or closed.
+    pub fn let_go_overview(&mut self, open: bool) {
+        let Some(linear) = self.overview.as_mut().and_then(|overview| overview.held.take()) else {
+            return;
+        };
+        if open {
+            // As when it opens: what is typed starts a search.
+            self.set_keyboard_focus(None);
+        } else {
+            self.close_overview(None);
+        }
+        if let Some(overview) = &mut self.overview {
+            let done = if open { linear } else { 1.0 - linear };
+            let now = Instant::now();
+            overview.started = now.checked_sub(DURATION.mul_f64(done)).unwrap_or(now);
+            // The applications go on in on their own spring, from where they were held.
+            let arrived = overview.progress();
+            if let Some(apps) = overview.apps.as_mut().filter(|_| open) {
+                apps.go_on_from(arrived);
+            }
+        }
+    }
+
     fn open_overview(&mut self, only: Option<String>) {
         self.close_menu();
         let Some(output) = self
@@ -935,6 +1016,7 @@ impl Nekoland {
             apps: None,
             under_apps: false,
             only,
+            held: None,
         });
         self.rebuild_overview();
         // Nothing has the keyboard in the overview; what is typed starts a search.
@@ -1380,7 +1462,7 @@ impl Nekoland {
         }
         overview.menu_away = if !self.config.animations {
             1.0
-        } else if overview.closing {
+        } else if overview.closing || overview.held.is_some() {
             (progress * 2.0).min(1.0)
         } else {
             let t = (overview.started.elapsed().as_secs_f64() / MENU_SLIDE.as_secs_f64()).min(1.0);

@@ -437,6 +437,20 @@ pub struct Config {
     pub rotation_lock: bool,
     /// Whether touchpads are on, as the touchpad key turns them off and on again.
     pub touchpad: bool,
+    /// The touchpad's gestures, as the Mac's: how many fingers swiping left or right go
+    /// from desktop to desktop, up show every window, and down the windows of the
+    /// application in front; and whether the thumb and three fingers pinched show the
+    /// applications, and spread the desktop.
+    pub swipe_desktops: Fingers,
+    pub swipe_overview: Fingers,
+    pub swipe_app_windows: Fingers,
+    pub pinch_apps: bool,
+    pub spread_desktop: bool,
+    /// Whether three fingers drag what is under the pointer, as the Mac's accessibility
+    /// setting has them; the swipes set to three fingers then take four.
+    pub three_finger_drag: bool,
+    /// Whether two fingers swiping in from the touchpad's right edge open the Notification Center.
+    pub swipe_notification_center: bool,
     /// What starts dictation, or stops it, for Windows' Super+H.
     pub dictation: String,
     /// The XKB layout keys are read with, and its variant and options, as setxkbmap takes
@@ -752,6 +766,31 @@ pub enum EventDots {
     Highlighted,
     /// A dot for each calendar that has events that day, up to three.
     Multiple,
+}
+
+/// How many fingers a touchpad gesture takes, or whether it is off.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Fingers {
+    Off,
+    Three,
+    Four,
+}
+
+impl Fingers {
+    pub fn takes(self, fingers: u32) -> bool {
+        matches!((self, fingers), (Self::Three, 3) | (Self::Four, 4))
+    }
+}
+
+impl Config {
+    /// Whether `gesture`'s swipe is of `fingers`: one of three takes four while three drag.
+    pub fn swipe_takes(&self, gesture: Fingers, fingers: u32) -> bool {
+        match gesture {
+            Fingers::Three if self.three_finger_drag => fingers == 4,
+            _ => gesture.takes(fingers),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq)]
@@ -1268,6 +1307,14 @@ impl Default for Config {
             pointer_acceleration: true,
             left_handed: false,
             disable_while_typing: true,
+            // As the Mac comes: App Exposé off.
+            swipe_desktops: Fingers::Three,
+            swipe_overview: Fingers::Three,
+            swipe_app_windows: Fingers::Off,
+            pinch_apps: true,
+            spread_desktop: true,
+            three_finger_drag: false,
+            swipe_notification_center: true,
             rotation_lock: false,
             touchpad: true,
             dictation: DICTATION.into(),
