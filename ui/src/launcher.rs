@@ -380,6 +380,10 @@ fn open(target: &str) {
     spawn("gio", &["open", target]);
 }
 
+fn web_search(query: &str) -> String {
+    format!("https://www.google.com/search?q={}", glib::Uri::escape_string(query.trim(), None, false))
+}
+
 impl State {
     fn ui(&self) -> Launcher {
         self.ui.upgrade().expect("the launcher's window outlives its state")
@@ -536,14 +540,8 @@ impl State {
         let query = query.trim();
         found.push(Found::header("其他搜尋"));
         found.push(
-            Found::new(
-                format!("用 Google 搜尋「{query}」"),
-                Target::Url(format!(
-                    "https://www.google.com/search?q={}",
-                    glib::Uri::escape_string(query, None, false)
-                )),
-            )
-            .icon(Some("web-browser".into())),
+            Found::new(format!("用 Google 搜尋「{query}」"), Target::Url(web_search(query)))
+                .icon(Some("web-browser".into())),
         );
         found.push(
             Found::new(format!("搜尋檔案「{query}」"), Target::SearchFiles(query.into()))
@@ -1596,6 +1594,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             state.open_view(view);
         }
+    });
+    let weak = launcher.as_weak();
+    launcher.on_search_web(move || {
+        if let Some(launcher) = weak.upgrade() {
+            open(&web_search(&launcher.get_query()));
+        }
+        State::quit();
     });
     on!(on_back, |state| state.back());
     on!(on_save_form, |state| state.save_form());

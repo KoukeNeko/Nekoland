@@ -189,6 +189,7 @@ export component Launcher inherits Window {
     callback jump(int);
     // Opens applications (0), files (1), commands (2) or the clipboard's history (3).
     callback mode(int);
+    callback search-web();
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -283,6 +284,8 @@ export component Launcher inherits Window {
             if event.text == "2" { root.mode(1); return accept; }
             if event.text == "3" { root.mode(2); return accept; }
             if event.text == "4" { root.mode(3); return accept; }
+            // Spotlight's ⌘B: what was typed, searched for on the web.
+            if event.text == "b" && root.query != "" { root.search-web(); return accept; }
         }
         if event.text == Key.RightArrow && root.completion != "" && !event.modifiers.shift {
             root.query += root.completion;
