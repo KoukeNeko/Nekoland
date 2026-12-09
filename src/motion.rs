@@ -203,6 +203,68 @@ const OPEN_SCALE: f64 = 0.86;
 const OPEN_FADE: f64 = 0.12;
 /// A window going from one place and size to another.
 const MORPH: Spring = Spring::new(0.36, 0.86);
+/// What fingers on the touchpad hold somewhere from 0 to 1, as a panel coming in, which
+/// once they let go goes on to either end on the spring the desktops slide on.
+#[derive(Clone, Copy, Debug)]
+pub struct Follow {
+    pub at: f64,
+    speed: f64,
+    ticked: Instant,
+    held: bool,
+    goal: f64,
+}
+
+impl Follow {
+    pub fn held(at: f64) -> Self {
+        Self { at, speed: 0.0, ticked: Instant::now(), held: true, goal: at }
+    }
+
+    /// Where it stays, as it is, without fingers.
+    pub fn resting(at: f64) -> Self {
+        Self { held: false, ..Self::held(at) }
+    }
+
+    /// Fingers took hold of it again where it is.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.speed = 0.0;
+    }
+
+    pub fn move_to(&mut self, at: f64) {
+        if self.held {
+            self.at = at.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Let go going `speed` a second, on to 1 when `to_one`, else to 0.
+    pub fn let_go(&mut self, to_one: bool, speed: f64) {
+        self.held = false;
+        self.speed = speed;
+        self.goal = if to_one { 1.0 } else { 0.0 };
+        self.ticked = Instant::now();
+    }
+
+    pub fn goal(&self) -> f64 {
+        self.goal
+    }
+
+    /// Goes on toward where it goes by the time since it last did; whether it is there.
+    pub fn tick(&mut self) -> bool {
+        let now = Instant::now();
+        let seconds = (now - self.ticked).as_secs_f64().min(0.05);
+        self.ticked = now;
+        if self.held {
+            return false;
+        }
+        settle(&mut self.at, &mut self.speed, self.goal, SLIDE_RATE, seconds);
+        let there = (self.at - self.goal).abs() < 1e-3 && self.speed.abs() < 0.05;
+        if there {
+            (self.at, self.speed) = (self.goal, 0.0);
+        }
+        there
+    }
+}
+
 /// A window closing shrinks to this much of its size as it fades, without swinging back.
 const CLOSE: Spring = Spring::new(0.24, 1.0);
 const CLOSE_SCALE: f64 = 0.9;
@@ -391,6 +453,23 @@ pub struct Motion {
     morphing: Vec<Morph>,
     ghosts: Vec<Ghost>,
     scroll: Option<Scroll>,
+    /// How far the windows are pushed aside to show the desktop, 0 to 1.
+    aside: Option<Follow>,
+}
+
+/// How much of a window pushed aside to show the desktop is left on the screen, in points.
+const ASIDE_LEFT: i32 = 48;
+
+/// How far across a window is pushed to show the desktop, as the Mac's thumb and three
+/// fingers spread push them: to the nearer side of `output`, a strip of it left showing,
+/// never further in.
+fn aside_offset(window: Rectangle<i32, Logical>, output: Rectangle<i32, Logical>) -> i32 {
+    let middle = output.loc.x + output.size.w / 2;
+    if window.loc.x + window.size.w / 2 < middle {
+        (output.loc.x + ASIDE_LEFT - (window.loc.x + window.size.w)).min(0)
+    } else {
+        (output.loc.x + output.size.w - ASIDE_LEFT - window.loc.x).max(0)
+    }
 }
 
 /// A window as it was last drawn, with the part of it the picture covers, from where its
@@ -635,12 +714,16 @@ impl Nekoland {
                 motion.scroll = None;
             }
         }
+        if motion.aside.as_mut().is_some_and(|aside| aside.tick() && aside.goal() == 0.0) {
+            motion.aside = None;
+        }
     }
 
     /// Whether a window is drawn somewhere other than where it is, or is about to be.
     pub fn motion_moves(&self, window: &Window) -> bool {
         let motion = &self.motion;
         motion.scroll.is_some()
+            || motion.aside.is_some()
             || motion.opening.iter().any(|opening| &opening.window == window)
             || motion.morphing.iter().any(|morph| &morph.window == window)
     }
@@ -683,6 +766,16 @@ impl Nekoland {
         }
         if let Some(scroll) = &self.motion.scroll {
             shown.loc.x += desktop_x(scroll.view, self.workspaces.active, self.output_width());
+        }
+        if let Some(aside) = self.motion.aside.filter(|_| is_managed(window)) {
+            let center = actual.loc + Point::from((actual.size.w / 2, actual.size.h / 2));
+            let output = (self.space.outputs())
+                .filter_map(|output| self.space.output_geometry(output))
+                .find(|output| output.contains(center))
+                .or_else(|| self.space.outputs().next().and_then(|output| self.space.output_geometry(output)));
+            if let Some(output) = output {
+                shown.loc.x += (f64::from(aside_offset(actual, output)) * aside.at).round() as i32;
+            }
         }
         // Super+, shows the desktop through the windows while it is held.
         if self.peeking && crate::windows::is_managed(window) {
@@ -871,6 +964,8 @@ impl Nekoland {
     /// The desktop shown changed from `left`: when `sliding`, the view goes there past the
     /// desktops between, from wherever it is on its way.
     pub fn motion_slide(&mut self, left: usize, sliding: bool) {
+        // The windows of the desktop left were pushed aside, not these.
+        self.windows_back_at_once();
         if !sliding || !self.config.animations || self.overview.is_some() {
             self.motion.scroll = None;
             return;
@@ -908,6 +1003,64 @@ impl Nekoland {
         scroll.still_bar = true;
         scroll.speed = 0.0;
         Some(scroll.view)
+    }
+
+    /// Whether the windows are pushed aside to show the desktop, or on their way: they are
+    /// then not pointed into.
+    pub fn windows_aside(&self) -> bool {
+        self.motion.aside.is_some()
+    }
+
+    /// Whether the windows are pushed aside, or going there, rather than coming back.
+    pub fn windows_going_aside(&self) -> bool {
+        self.motion.aside.is_some_and(|aside| aside.goal() == 1.0 || aside.at > 0.5)
+    }
+
+    /// Fingers take hold of the windows to push them aside or bring them back, from where
+    /// they are; none with animations off or in the overview.
+    pub fn hold_aside(&mut self) -> Option<f64> {
+        if !self.config.animations || self.overview.is_some() {
+            return None;
+        }
+        let aside = self.motion.aside.get_or_insert_with(|| Follow::held(0.0));
+        aside.hold();
+        Some(aside.at)
+    }
+
+    pub fn move_held_aside(&mut self, at: f64) {
+        if let Some(aside) = &mut self.motion.aside {
+            aside.move_to(at);
+        }
+    }
+
+    /// The fingers let go of the windows going `speed` a second: they go on aside, or back.
+    pub fn let_go_aside(&mut self, aside: bool, speed: f64) {
+        if let Some(held) = &mut self.motion.aside {
+            held.let_go(aside, speed);
+        }
+    }
+
+    /// Pushes the windows aside to show the desktop, or brings them back, on their spring or
+    /// at once with animations off.
+    pub fn put_windows_aside(&mut self, aside: bool) {
+        if !self.config.animations {
+            self.motion.aside = aside.then(|| Follow::resting(1.0));
+        } else if aside || self.motion.aside.is_some() {
+            self.motion.aside.get_or_insert_with(|| Follow::resting(0.0)).let_go(aside, 0.0);
+        }
+    }
+
+    pub fn windows_back_at_once(&mut self) {
+        self.motion.aside = None;
+    }
+
+    /// Whether a window pushed aside shows its strip at `pos`.
+    pub fn aside_window_at(&self, pos: Point<f64, Logical>) -> bool {
+        self.space
+            .elements()
+            .filter(|window| is_managed(window))
+            .filter_map(|window| self.window_pose(window))
+            .any(|pose| pose.shown.to_f64().contains(pos))
     }
 
     /// Puts the view held where the fingers have taken it.
@@ -953,6 +1106,34 @@ mod tests {
         let just_let_go = notice_held_zoom(long_ago, Some((Instant::now(), 1.0))).unwrap();
         assert!((just_let_go - NOTICE_HELD_SCALE).abs() < 1e-3);
         assert_eq!(notice_held_zoom(long_ago, Some((long_ago, 1.0))), None);
+    }
+
+    #[test]
+    fn windows_go_aside_to_the_nearer_side_and_never_inward() {
+        let output = rect(1000, 0, 1600, 1000);
+        // Left of the middle: out to the left, its right edge 48 in from the output's.
+        assert_eq!(aside_offset(rect(1100, 0, 400, 300), output), 1048 - 1500);
+        // Right of it: its left edge 48 in from the output's right.
+        assert_eq!(aside_offset(rect(2000, 0, 400, 300), output), 2552 - 2000);
+        // Already further out than the strip: stays.
+        assert_eq!(aside_offset(rect(600, 0, 400, 300), output), 0);
+        assert_eq!(aside_offset(rect(2580, 0, 400, 300), output), 0);
+    }
+
+    #[test]
+    fn a_follow_let_go_settles_where_it_goes() {
+        let mut follow = Follow::held(0.3);
+        follow.move_to(1.4);
+        assert_eq!(follow.at, 1.0);
+        follow.move_to(0.4);
+        follow.let_go(false, -0.5);
+        let mut ticks = 0;
+        while !follow.tick() {
+            follow.ticked -= std::time::Duration::from_millis(16);
+            ticks += 1;
+            assert!(ticks < 200, "never there: {follow:?}");
+        }
+        assert_eq!(follow.at, 0.0);
     }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {

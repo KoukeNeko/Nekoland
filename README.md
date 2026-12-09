@@ -543,11 +543,15 @@ goes on from where they lift, at the speed they had, on the same springs as the 
 - The thumb and three fingers pinched bring the applications in (`pinch_apps`), as
   Launchpad, as far as the fingers have come together, and spread take them out the same
   way; let go, they go on in or out by how far they went and how fast. Spread on the
-  desktop, they show it (`spread_desktop`); pinched again, the windows come back.
-- Two fingers swiped left in from the touchpad's right edge open the Notification Center,
-  and swiped right close it (`swipe_notification_center`). Where they landed is read from
-  the touchpad itself, as libinput only begins the scroll some 150 ms on, when they are
-  well in from the edge.
+  desktop, they show it (`spread_desktop`): the windows go aside to the nearer edge of the
+  screen as far as the fingers have spread, a strip of each left showing, and once let go
+  stay aside or come back the same way. Pinched again, or a strip clicked, they come back;
+  the desktop under them takes clicks meanwhile.
+- Two fingers swiped left in from the touchpad's right edge bring the Notification Center
+  in as far as they go, and swiped right take it out (`swipe_notification_center`); let go,
+  it goes on in or out by how far it came and how fast. Where they landed is read from the
+  touchpad itself, as libinput only begins the scroll some 150 ms on, when they are well in
+  from the edge.
 - With `three_finger_drag`, as the Mac's accessibility setting, three fingers drag what is
   under the pointer; lifted and put back within half a second, they drag on. The swipes set
   to three fingers then take four.

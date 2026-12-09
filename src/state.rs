@@ -474,9 +474,14 @@ impl Nekoland {
                 .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                 .map(|(s, p)| (s, (p + location).to_f64()))
         };
+        // Windows pushed aside to show the desktop are not pointed into; a click on what is
+        // left of one showing brings them back.
+        if self.windows_aside() && self.aside_window_at(pos) {
+            return None;
+        }
         let window_under = || {
             // In the overview, windows are thumbnails to pick, not something to point into.
-            if self.overview.is_some() || self.frame_hit(pos).is_some() {
+            if self.overview.is_some() || self.windows_aside() || self.frame_hit(pos).is_some() {
                 return None;
             }
             self.space.element_under(pos).and_then(|(window, location)| {

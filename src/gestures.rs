@@ -1,8 +1,9 @@
 //! The touchpad's gestures, as the Mac's: three fingers (or four, as set) swiped left or
 //! right take the desktops along with them, up open the overview as far as they go, down
 //! the windows of the application in front; the thumb and three fingers pinched bring the
-//! applications in as far as they go, spread show the desktop; two fingers in from the
-//! right edge open the Notification Center; and, when set, three fingers drag. What follows
+//! applications in as far as they go, spread push the windows aside to show the desktop;
+//! two fingers in from the right edge bring the Notification Center in; and, when set,
+//! three fingers drag. What follows
 //! the fingers goes on from where they let go at the speed they had, on to where they were
 //! headed or back. Gestures Nekoland does not take, a two-finger pinch among them, go to
 //! the window under the pointer, through `pointer-gestures`, for a browser or a picture
@@ -58,6 +59,12 @@ const PINCH_DECIDE: f64 = PINCH_DISTANCE / 20.0;
 /// as fast as a flick across.
 const PINCH_FLICK: f64 = FLICK / DESKTOP_DISTANCE;
 
+/// What a pinch took hold of, and from how far along.
+enum Follows {
+    Apps(f64),
+    Aside(f64),
+}
+
 /// What a swipe was found to be.
 enum Swipe {
     /// Not far enough yet to tell, with how far it has gone.
@@ -82,6 +89,8 @@ enum Pinch {
     Undecided,
     /// The applications come in or go out with them, from how far in they were.
     Apps { from: f64, trail: Trail },
+    /// The windows go aside to show the desktop, or come back, from how far aside they were.
+    Aside { from: f64, trail: Trail },
     /// The applications or the desktop, once, as far as it goes: where they cannot follow,
     /// with animations off, or for the desktop.
     Once { done: bool },
@@ -109,8 +118,9 @@ enum Edge {
     #[default]
     Fresh,
     /// Swiping in from the touchpad's right edge to open the Notification Center, or across
-    /// it to close it: on which touchpad, and from how far across it.
-    Following { device: libc::dev_t, from: f64, close: bool },
+    /// it to close it: on which touchpad, from how far across it, and how far in the panel
+    /// then was, while it follows them, with where it was over the last moments.
+    Following { device: libc::dev_t, from: f64, close: bool, panel: Option<f64>, trail: Trail },
     /// It opened or closed: the rest of the scroll is taken too.
     Done,
     /// Any other scroll, which goes where scrolls go.
@@ -123,6 +133,11 @@ enum Edge {
 const EDGE: f64 = 0.9;
 const EDGE_DISTANCE: f64 = 0.12;
 const SCROLL_GAP: u32 = 150;
+/// How far across the touchpad two fingers go to bring the Notification Center all the
+/// way in, some 20 mm, about the overview's; and how fast, in panels a second, they let go
+/// to throw it on in or out: about the 50 mm a second of a flick across.
+const PANEL_DISTANCE: f64 = 0.2;
+const PANEL_FLICK: f64 = 2.5;
 
 /// How long three fingers that dragged can be off the touchpad and drag on.
 const DRAG_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -406,36 +421,58 @@ impl Nekoland {
     /// across it to the right close it. Returns whether the scroll was taken for that.
     pub fn edge_scroll(&mut self, fingers: bool, horizontal: f64, vertical: f64, time: u32) -> bool {
         let gestures = &mut self.gestures;
-        let stale = time.wrapping_sub(gestures.scrolled_at) > SCROLL_GAP;
+        let mut stale = time.wrapping_sub(gestures.scrolled_at) > SCROLL_GAP;
         gestures.scrolled_at = time;
         let stopped = horizontal == 0.0 && vertical == 0.0;
         let off = !fingers || !self.config.swipe_notification_center;
-        // A scroll that stops, or a new one, is told anew.
-        if off || stopped || stale {
-            let was = std::mem::take(&mut gestures.edge);
-            if off {
-                return false;
-            }
-            if stopped {
-                return matches!(was, Edge::Following { .. } | Edge::Done);
+        if let Edge::Following { device, from, panel: Some(start), trail, .. } = &mut gestures.edge {
+            // Fingers held still a while and moving again: on from where they and it are now.
+            if stale && !stopped && !off {
+                *from = crate::touchpad::fingers_across(*device).unwrap_or(*from);
+                *start = trail.0.back().map_or(*start, |&(_, at)| at);
+                stale = false;
             }
         }
-        if let Edge::Fresh = gestures.edge {
+        // A scroll that stops, or a new one, is told anew; what followed it goes on.
+        if off || stopped || stale {
+            let was = std::mem::take(&mut gestures.edge);
+            let taken = matches!(was, Edge::Following { .. } | Edge::Done);
+            if let Edge::Following { mut trail, panel: Some(_), .. } = was {
+                let at = trail.0.back().map_or(0.0, |&(_, at)| at);
+                let speed = trail.speed_at(time);
+                let open = settles_open(at, speed, PANEL_FLICK);
+                tracing::debug!("two fingers let the Notification Center go {}", if open { "in" } else { "out" });
+                self.let_go_notification_center(open, speed);
+            }
+            if off || stopped {
+                return stopped && taken;
+            }
+        }
+        if let Edge::Fresh = self.gestures.edge {
             let close = self.menu_bar.notification_center().is_some();
             let from_edge = |[a, b]: [f64; 2]| close || a.max(b) >= EDGE;
-            gestures.edge = match crate::touchpad::two_fingers() {
+            self.gestures.edge = match crate::touchpad::two_fingers() {
                 Some((device, at)) if horizontal.abs() > vertical.abs() && from_edge(at) => {
-                    Edge::Following { device, from: (at[0] + at[1]) / 2.0, close }
+                    // With animations off it opens or closes once they have gone far enough.
+                    let panel = self.hold_notification_center();
+                    Edge::Following { device, from: (at[0] + at[1]) / 2.0, close, panel, trail: Trail::default() }
                 }
                 _ => Edge::Passed,
             };
         }
-        match gestures.edge {
+        let gestures = &mut self.gestures;
+        match &mut gestures.edge {
             Edge::Fresh | Edge::Passed => false,
             Edge::Done => true,
-            Edge::Following { device, from, close } => {
-                let moved = crate::touchpad::fingers_across(device).map_or(0.0, |at| at - from);
-                if (close && moved > EDGE_DISTANCE) || (!close && moved < -EDGE_DISTANCE) {
+            Edge::Following { device, from, close, panel, trail } => {
+                // Fingers going left bring it in, right take it out.
+                let moved = crate::touchpad::fingers_across(*device).map_or(0.0, |at| at - *from);
+                if let Some(start) = *panel {
+                    let at = (start - moved / PANEL_DISTANCE).clamp(0.0, 1.0);
+                    trail.push(time, at);
+                    self.move_held_notification_center(at);
+                } else if (*close && moved > EDGE_DISTANCE) || (!*close && moved < -EDGE_DISTANCE) {
+                    let close = *close;
                     gestures.edge = Edge::Done;
                     tracing::debug!("two fingers {} the Notification Center", if close { "closed" } else { "opened" });
                     self.toggle_notification_center();
@@ -475,7 +512,8 @@ impl Nekoland {
     }
 
     pub fn pinch_update<I: InputBackend>(&mut self, event: &I::GesturePinchUpdateEvent) {
-        let (scale, time) = (event.scale(), event.time_msec());        // Together is in, apart out, as much one way as the other.
+        let (scale, time) = (event.scale(), event.time_msec());
+        // Together is in, apart out, as much one way as the other.
         let closer = -scale.max(1e-3).ln();
         if let Some(Pinch::Undecided) = self.gestures.pinch {
             if closer.abs() < PINCH_DECIDE {
@@ -489,6 +527,11 @@ impl Nekoland {
                 let linear = (*from + closer / PINCH_DISTANCE).clamp(0.0, 1.0);
                 trail.push(time, linear);
                 self.move_held_overview(linear);
+            }
+            Some(Pinch::Aside { from, trail }) => {
+                let aside = (*from - closer / PINCH_DISTANCE).clamp(0.0, 1.0);
+                trail.push(time, aside);
+                self.move_held_aside(aside);
             }
             Some(Pinch::Forwarded) => {
                 let pointer = self.seat.get_pointer().unwrap();
@@ -517,46 +560,58 @@ impl Nekoland {
     }
 
     /// What thumb and three fingers coming together, or going apart, then do: take the
-    /// applications in or out with them where they can, else what they do once far enough.
+    /// applications in or out with them, or the windows aside and back, where they can;
+    /// else what they do once far enough.
     fn decide_pinch(&mut self, together: bool) -> Pinch {
-        let config = &self.config;
-        let desktop_shown = !self.desktop_shown.is_empty();
-        let follows = config.pinch_apps
-            && if together {
-                !(desktop_shown && config.spread_desktop) && !self.apps_shown()
-            } else {
-                self.apps_shown()
-            };
         tracing::debug!("pinch {}", if together { "in" } else { "out" });
-        match follows.then(|| self.hold_apps()).flatten() {
-            Some(from) => Pinch::Apps { from, trail: Trail::default() },
+        let config = &self.config;
+        let (pinch_apps, spread_desktop) = (config.pinch_apps, config.spread_desktop);
+        let held = if self.apps_shown() {
+            // Apart, the applications go; together, nothing more.
+            (!together && pinch_apps).then(|| self.hold_apps().map(Follows::Apps)).flatten()
+        } else if together && self.windows_going_aside() {
+            spread_desktop.then(|| self.hold_aside().map(Follows::Aside)).flatten()
+        } else if together {
+            // The windows Show Desktop put in the Dock come back once, as before.
+            let minimized = !self.desktop_shown.is_empty() && spread_desktop;
+            (pinch_apps && !minimized).then(|| self.hold_apps().map(Follows::Apps)).flatten()
+        } else {
+            (spread_desktop && self.overview.is_none()).then(|| self.hold_aside().map(Follows::Aside)).flatten()
+        };
+        match held {
+            Some(Follows::Apps(from)) => Pinch::Apps { from, trail: Trail::default() },
+            Some(Follows::Aside(from)) => Pinch::Aside { from, trail: Trail::default() },
             None => Pinch::Once { done: false },
         }
     }
 
-    /// The thumb and three fingers came together: the applications, as Launchpad, or the
-    /// windows back from a desktop spread out to.
+    /// The thumb and three fingers came together far enough, where nothing follows them:
+    /// the windows back, from aside or the Dock, or the applications, as Launchpad.
     fn pinched_in(&mut self) {
-        if !self.desktop_shown.is_empty() && self.config.spread_desktop {
+        if self.windows_going_aside() && self.config.spread_desktop {
+            self.put_windows_aside(false);
+        } else if !self.desktop_shown.is_empty() && self.config.spread_desktop {
             self.toggle_show_desktop();
         } else if self.config.pinch_apps && !self.apps_shown() {
             self.show_apps("");
         }
     }
 
-    /// The thumb and three fingers spread: the applications go, or the windows, to show the desktop.
+    /// The thumb and three fingers spread far enough: the applications go, or the windows
+    /// aside, to show the desktop.
     fn spread_out(&mut self) {
         if self.apps_shown() {
             if self.config.pinch_apps {
                 self.close_overview(None);
             }
-        } else if self.config.spread_desktop && self.desktop_shown.is_empty() {
-            self.toggle_show_desktop();
+        } else if self.config.spread_desktop && self.overview.is_none() {
+            self.put_windows_aside(true);
         }
     }
 
     pub fn pinch_end<I: InputBackend>(&mut self, event: &I::GesturePinchEndEvent) {
-        let time = event.time_msec();        match self.gestures.pinch.take() {
+        let time = event.time_msec();
+        match self.gestures.pinch.take() {
             Some(Pinch::Forwarded) => {
                 let pointer = self.seat.get_pointer().unwrap();
                 pointer.gesture_pinch_end(
@@ -575,6 +630,11 @@ impl Nekoland {
                 let open = settles_open(at, speed, PINCH_FLICK);
                 tracing::debug!("pinch let go at {at:.2}, {speed:.2}/s: {}", if open { "in" } else { "out" });
                 self.let_go_overview(open);
+            }
+            Some(Pinch::Aside { mut trail, .. }) => {
+                let at = trail.0.back().map_or(0.0, |&(_, at)| at);
+                let speed = trail.speed_at(time);
+                self.let_go_aside(settles_open(at, speed, PINCH_FLICK), speed);
             }
             _ => {}
         }

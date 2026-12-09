@@ -981,6 +981,7 @@ impl Nekoland {
 
     fn open_overview(&mut self, only: Option<String>) {
         self.close_menu();
+        self.windows_back_at_once();
         let Some(output) = self
             .space
             .outputs()

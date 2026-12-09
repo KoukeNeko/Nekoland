@@ -585,7 +585,13 @@ impl Nekoland {
         if self.snap_assist_press(pos) || (button == BUTTON_LEFT && self.divider_press(pos, button, serial)) {
             return;
         }
-        let clicked = self.space.element_under(pos).map(|(window, _)| window.clone());
+        if self.windows_aside() && self.aside_window_at(pos) {
+            self.put_windows_aside(false);
+            return;
+        }
+        // Windows pushed aside are not where they are: the desktop is.
+        let aside = self.windows_aside();
+        let clicked = self.space.element_under(pos).filter(|_| !aside).map(|(window, _)| window.clone());
         self.close_launcher_unless(clicked.as_ref());
         self.desktop_pointer_pressed(pos);
         self.menu_bar_claim(pos);
@@ -608,9 +614,11 @@ impl Nekoland {
             self.focus_layer(&layer);
         } else if self.overview.is_some() {
             self.overview_click(pos);
-        } else if self.frame_press(pos, button, serial) {
+        } else if !aside && self.frame_press(pos, button, serial) {
             // A title bar or grip of an X11 window.
-        } else if let Some((window, location)) = self.space.element_under(pos).map(|(w, l)| (w.clone(), l)) {
+        } else if let Some((window, location)) =
+            self.space.element_under(pos).filter(|_| !aside).map(|(w, l)| (w.clone(), l))
+        {
             // The on-screen keyboard types into the window in front, so never takes its place.
             if app_id(&window) == KEYBOARD_APP_ID {
                 return;

@@ -16,6 +16,7 @@ use smithay::{
 use crate::{
     control::{draw_panel, draw_well, rect, show_line, to_f64},
     glass::Tier,
+    motion::Follow,
     menubar::{
         colors, font, show_text, text_size, Colors, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT,
     },
@@ -157,6 +158,9 @@ pub struct NotificationCenter {
     shown: Option<Shown>,
     picture: Option<Picture>,
     id: Id,
+    /// How far in from the right it is while fingers on the touchpad bring it in or take it
+    /// out, and as it goes on from where they let go.
+    slide: Option<Follow>,
 }
 
 /// The kept notifications by program, as places among them: each program's together,
@@ -306,6 +310,7 @@ impl NotificationCenter {
             shown: None,
             picture: None,
             id: Id::new(),
+            slide: None,
         }
     }
 
@@ -469,10 +474,48 @@ impl Nekoland {
         }
     }
 
+    /// Fingers on the touchpad take hold of the panel, to bring it in from the right or take
+    /// it back out: how far in it is, 0 to 1; none with animations off.
+    pub(crate) fn hold_notification_center(&mut self) -> Option<f64> {
+        if !self.config.animations {
+            return None;
+        }
+        if self.menu_bar.notification_center().is_none() {
+            let mut center = NotificationCenter::new();
+            center.slide = Some(Follow::held(0.0));
+            self.menu_bar.show(Popup::Notifications(center));
+        }
+        let slide = self.menu_bar.notification_center_mut()?.slide.get_or_insert_with(|| Follow::held(1.0));
+        slide.hold();
+        Some(slide.at)
+    }
+
+    pub(crate) fn move_held_notification_center(&mut self, at: f64) {
+        if let Some(slide) = self.menu_bar.notification_center_mut().and_then(|center| center.slide.as_mut()) {
+            slide.move_to(at);
+        }
+    }
+
+    /// The fingers let go of the panel going `speed` a second: it goes on in, or out and away.
+    pub(crate) fn let_go_notification_center(&mut self, open: bool, speed: f64) {
+        if let Some(slide) = self.menu_bar.notification_center_mut().and_then(|center| center.slide.as_mut()) {
+            slide.let_go(open, speed);
+        }
+    }
+
     /// Draws the panel again when anything it shows changed.
     pub(crate) fn refresh_notification_center(&mut self) {
-        if self.menu_bar.notification_center().is_none() {
+        let Some(center) = self.menu_bar.notification_center_mut() else {
             return;
+        };
+        if let Some(slide) = &mut center.slide {
+            if slide.tick() {
+                if slide.goal() == 0.0 {
+                    self.close_menu();
+                    return;
+                }
+                center.slide = None;
+            }
         }
         let dark = self.menu_bar.dark;
         let waits = text::icon_waits();
@@ -512,10 +555,13 @@ impl Nekoland {
         let output = self.bar_area()?;
         let center = self.menu_bar.notification_center()?;
         let picture = center.picture.as_ref()?;
-        let fade = self.menu_bar.popup_fade(self.config.animations);
+        // Brought in by fingers, it comes from past the right edge as far as they have it.
+        let slide = center.slide.map(|slide| slide.at);
+        let fade = slide.map_or_else(|| self.menu_bar.popup_fade(self.config.animations), |at| at as f32);
+        let away = slide.map_or(0, |at| ((1.0 - at) * f64::from(WIDTH + notices::MARGIN)).round() as i32);
         Some(Overlay {
             id: &center.id,
-            rect: Rectangle::new(output.loc + panel_origin(output.size.w), picture.size),
+            rect: Rectangle::new(output.loc + panel_origin(output.size.w) + Point::from((away, 0)), picture.size),
             glass: Some((Tier::Menu, PANEL_RADIUS)),
             alpha: 1.0,
             fade,
