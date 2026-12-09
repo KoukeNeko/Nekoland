@@ -332,6 +332,24 @@ def desktop_icons():
     return sorted(n for n in names if not n.startswith(SHIPPED))
 
 
+def conform(name, override):
+    """Writes `name`'s icon restyled, and returns what render() reports; None when it is
+    hand-drawn or cannot be read."""
+    target = f"{OUT_DIR}/{icon_id(name)}.svg"
+    if any(os.path.exists(f"{drawn}/{icon_id(name)}.svg") for drawn in HAND_DRAWN) or (
+            os.path.exists(target) and MARK not in open(target).read(200)):
+        return None  # a hand-drawn icon already matches
+    source = find_source(name)
+    if source is None:
+        print(f"no icon found for {name}", file=sys.stderr)
+        return None
+    try:
+        return render(icon_id(name), source, override)
+    except GLib.Error as err:
+        print(f"cannot read {source}: {err.message}", file=sys.stderr)
+        return None
+
+
 def main():
     global OUT_DIR
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -357,23 +375,17 @@ def main():
         # GTK reads a theme's index from the first folder it finds the theme in.
         shutil.copy(INDEX, f"{THEME}/index.theme")
     overrides = json.load(open(args.overrides)) if os.path.exists(args.overrides) else {}
-    report = []
-    for name in args.icons or desktop_icons():
-        target = f"{OUT_DIR}/{icon_id(name)}.svg"
-        if any(os.path.exists(f"{drawn}/{icon_id(name)}.svg") for drawn in HAND_DRAWN) or (
-                os.path.exists(target) and MARK not in open(target).read(200)):
-            continue  # a hand-drawn icon already matches
-        source = find_source(name)
-        if source is None:
-            print(f"no icon found for {name}", file=sys.stderr)
-            continue
-        try:
-            result = render(icon_id(name), source, overrides.get(name, {}))
-        except GLib.Error as err:
-            print(f"cannot read {source}: {err.message}", file=sys.stderr)
-            continue
-        if result:
-            report.append(result)
+    names = args.icons or desktop_icons()
+    work = [(name, overrides.get(name, {})) for name in names]
+    if len(work) > 1:
+        # Each icon on a processor of its own: Market waits on a page's icons, shown in
+        # the apps' own style until then. Forked, so they have OUT_DIR and the imports.
+        import multiprocessing
+        with multiprocessing.get_context("fork").Pool(min(len(work), os.cpu_count() or 1)) as pool:
+            results = pool.starmap(conform, work)
+    else:
+        results = [conform(*item) for item in work]
+    report = [result for result in results if result]
     if args.sheet:
         write_sheet(args.sheet, report)
     if args.report:
