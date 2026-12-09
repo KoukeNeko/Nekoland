@@ -17,6 +17,10 @@ pub struct Volume {
     pub muted: bool,
 }
 
+/// The readings of the battery the time left is worked out from, before which the Mac says
+/// it is still calculating.
+const SETTLE_READINGS: u32 = 5;
+
 /// The computer's own battery, as the kernel tells it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Battery {
@@ -24,33 +28,108 @@ pub struct Battery {
     pub charging: bool,
     /// Plugged in and full, or held below full to spare it.
     pub plugged_full: bool,
+    /// On the power adapter rather than running on the battery.
+    pub adapter: bool,
+    /// Minutes until it is empty, or full while it charges; none while that settles.
+    pub minutes: Option<u32>,
 }
 
-/// A battery from its `type`, `scope`, `capacity` and `status` files; a mouse's or a
-/// keyboard's, whose scope is "Device", is not the computer's.
-fn battery_from(kind: &str, scope: &str, capacity: &str, status: &str) -> Option<Battery> {
-    if kind.trim() != "Battery" || scope.trim() == "Device" {
+/// Where the kernel lists the power supplies; `NEKOLAND_POWER_SUPPLY` names a folder laid out
+/// the same to stand in for them, to try the battery's parts where there is none, as in WSL.
+pub(crate) fn power_supplies() -> std::path::PathBuf {
+    std::env::var_os("NEKOLAND_POWER_SUPPLY").map_or_else(|| "/sys/class/power_supply".into(), Into::into)
+}
+
+/// A battery from its files, as `read` reads them by name; a mouse's or a keyboard's, whose
+/// scope is "Device", is not the computer's. Whether it is on the adapter is left to its status.
+fn battery_from(read: impl Fn(&str) -> String) -> Option<Battery> {
+    if read("type").trim() != "Battery" || read("scope").trim() == "Device" {
         return None;
     }
+    let status = read("status");
     let status = status.trim();
     Some(Battery {
-        percent: capacity.trim().parse::<u8>().ok()?.min(100),
+        percent: read("capacity").trim().parse::<u8>().ok()?.min(100),
         charging: status == "Charging",
         plugged_full: status == "Full" || status == "Not charging",
+        adapter: status != "Discharging",
+        minutes: None,
     })
 }
 
-/// The first of the computer's batteries.
+/// How much a battery holds now and full, and how fast it fills or empties, all in the
+/// same unit: energy and power, or charge and current, as the kernel counts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Charge {
+    now: f64,
+    full: f64,
+    rate: f64,
+}
+
+fn charge_from(read: impl Fn(&str) -> String) -> Option<Charge> {
+    let number = |name: &str| read(name).trim().parse::<f64>().ok();
+    let (now, full, rate) = match number("energy_now") {
+        Some(now) => (now, number("energy_full")?, number("power_now")?),
+        None => (number("charge_now")?, number("charge_full")?, number("current_now")?),
+    };
+    // Some drivers give the current as negative while it empties.
+    Some(Charge { now, full, rate: rate.abs() })
+}
+
+/// The first of the computer's batteries and what it holds, and whether an adapter is
+/// plugged in: a mains or USB supply online, or, with none listed, the battery not emptying.
 // shortcut: a second battery, as some ThinkPads have, is left out; weigh them by their energy
 // once one is seen.
-fn read_battery() -> Option<Battery> {
-    let read = |path: &std::path::Path, name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default();
+fn read_battery() -> Option<(Battery, Option<Charge>)> {
     let mut supplies: Vec<std::path::PathBuf> =
-        std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|entry| entry.path()).collect();
+        std::fs::read_dir(power_supplies()).ok()?.flatten().map(|entry| entry.path()).collect();
     supplies.sort();
-    supplies.iter().find_map(|path| {
-        battery_from(&read(path, "type"), &read(path, "scope"), &read(path, "capacity"), &read(path, "status"))
-    })
+    let reader = |path: &std::path::Path| {
+        let path = path.to_path_buf();
+        move |name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default()
+    };
+    let (mut battery, charge) =
+        supplies.iter().find_map(|path| Some((battery_from(reader(path))?, charge_from(reader(path)))))?;
+    let adapters: Vec<bool> = supplies
+        .iter()
+        .map(|path| reader(path))
+        .filter(|read| matches!(read("type").trim(), "Mains" | "USB") && read("scope").trim() != "Device")
+        .map(|read| read("online").trim() == "1")
+        .collect();
+    if !adapters.is_empty() {
+        battery.adapter = adapters.contains(&true);
+    }
+    Some((battery, charge))
+}
+
+/// The rate the battery fills or empties at, averaged since it last began or stopped
+/// charging, for the time left.
+#[derive(Default)]
+struct Estimate {
+    charging: bool,
+    rate: f64,
+    readings: u32,
+}
+
+impl Estimate {
+    /// Minutes until empty, or full while charging; none for the first `SETTLE_READINGS`
+    /// after it begins or stops charging, and none on the adapter while it does not charge.
+    fn minutes(&mut self, battery: &Battery, charge: Option<Charge>) -> Option<u32> {
+        if battery.charging != self.charging {
+            *self = Self { charging: battery.charging, ..Self::default() };
+        }
+        let charge = charge.filter(|charge| charge.rate > 0.0 && (battery.charging || !battery.adapter))?;
+        self.rate = if self.readings == 0 { charge.rate } else { self.rate * 0.8 + charge.rate * 0.2 };
+        self.readings += 1;
+        if self.readings < SETTLE_READINGS {
+            return None;
+        }
+        let left = if battery.charging { (charge.full - charge.now).max(0.0) } else { charge.now };
+        let minutes = left / self.rate * 60.0;
+        // Past an hour, to five minutes, so that the bar is not redrawn for every reading.
+        let step = if minutes > 60.0 { 5.0 } else { 1.0 };
+        Some(((minutes / step).round() * step) as u32)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +148,8 @@ pub fn watch_network_and_battery(events: Sender<Event>) {
         .spawn(move || {
             // The menu bar starts with neither, as it is told nothing until one is found.
             let (mut network, mut battery) = (None, None);
+            let mut estimate = Estimate::default();
+            let mut busy = crate::power::BusyApps::default();
             loop {
                 let now = read_network();
                 if now != network {
@@ -77,7 +158,14 @@ pub fn watch_network_and_battery(events: Sender<Event>) {
                     }
                     network = now;
                 }
-                let now = read_battery();
+                let now = read_battery().map(|(mut now, charge)| {
+                    now.minutes = estimate.minutes(&now, charge);
+                    now
+                });
+                // Only a computer with a battery says which applications use much of it.
+                if now.is_some() {
+                    busy.read();
+                }
                 if now != battery {
                     if events.send(Event::Battery(now)).is_err() {
                         return;
@@ -492,18 +580,51 @@ fn ipv4_addresses() -> HashMap<String, Ipv4Addr> {
 mod tests {
     use super::*;
 
+    /// A supply's files, as `name=value` lines.
+    fn files(lines: &'static str) -> impl Fn(&str) -> String {
+        move |name: &str| {
+            lines.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')).unwrap_or_default().to_string()
+        }
+    }
+
     #[test]
     fn the_computers_battery_is_read() {
+        let battery = |percent, charging, plugged_full, adapter| Battery { percent, charging, plugged_full, adapter, minutes: None };
         assert_eq!(
-            battery_from("Battery\n", "", "57\n", "Charging\n"),
-            Some(Battery { percent: 57, charging: true, plugged_full: false })
+            battery_from(files("type=Battery\ncapacity=57\nstatus=Charging")),
+            Some(battery(57, true, false, true))
         );
         assert_eq!(
-            battery_from("Battery", "System", "100", "Full"),
-            Some(Battery { percent: 100, charging: false, plugged_full: true })
+            battery_from(files("type=Battery\nscope=System\ncapacity=100\nstatus=Full")),
+            Some(battery(100, false, true, true))
         );
-        assert_eq!(battery_from("Battery", "Device", "80", "Discharging"), None);
-        assert_eq!(battery_from("Mains", "", "", ""), None);
+        assert_eq!(battery_from(files("type=Battery\ncapacity=40\nstatus=Discharging")), Some(battery(40, false, false, false)));
+        assert_eq!(battery_from(files("type=Battery\nscope=Device\ncapacity=80\nstatus=Discharging")), None);
+        assert_eq!(battery_from(files("type=Mains")), None);
+    }
+
+    #[test]
+    fn the_time_left_settles_before_it_is_told() {
+        let charge = charge_from(files("energy_now=30000000\nenergy_full=60000000\npower_now=15000000"));
+        assert_eq!(charge, Some(Charge { now: 30e6, full: 60e6, rate: 15e6 }));
+        let by_charge = charge_from(files("charge_now=2000\ncharge_full=4000\ncurrent_now=-1000"));
+        assert_eq!(by_charge, Some(Charge { now: 2000.0, full: 4000.0, rate: 1000.0 }));
+
+        let on_battery = Battery { percent: 50, charging: false, plugged_full: false, adapter: false, minutes: None };
+        let mut estimate = Estimate::default();
+        let told: Vec<Option<u32>> = (0..SETTLE_READINGS).map(|_| estimate.minutes(&on_battery, charge)).collect();
+        // Two hours at 15 W from 30 Wh, once settled.
+        assert_eq!(told.last(), Some(&Some(120)));
+        assert!(told[..told.len() - 1].iter().all(Option::is_none));
+        // Plugged in it starts again, to an hour to fill 30 Wh more at 30 W.
+        let charging = Battery { charging: true, adapter: true, ..on_battery };
+        let faster = charge.map(|charge| Charge { rate: 30e6, ..charge });
+        assert_eq!(estimate.minutes(&charging, faster), None);
+        let told: Vec<Option<u32>> = (1..SETTLE_READINGS).map(|_| estimate.minutes(&charging, faster)).collect();
+        assert_eq!(told.last(), Some(&Some(60)));
+        // Full on the adapter there is nothing to wait for.
+        let full = Battery { charging: false, plugged_full: true, adapter: true, ..on_battery };
+        assert_eq!(estimate.minutes(&full, charge), None);
     }
 
     #[test]

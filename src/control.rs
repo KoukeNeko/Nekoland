@@ -66,6 +66,8 @@ enum Part {
     Quiet,
     Dark,
     Night,
+    /// Low Power Mode, with the battery's charge under it, on a computer with a battery.
+    LowPower,
     Screenshot,
     Wifi(usize),
     WifiPower,
@@ -100,7 +102,7 @@ impl Part {
     fn is_tile(self) -> bool {
         matches!(
             self,
-            Part::Network | Part::Bluetooth | Part::Quiet | Part::Dark | Part::Night | Part::Screenshot
+            Part::Network | Part::Bluetooth | Part::Quiet | Part::Dark | Part::Night | Part::LowPower | Part::Screenshot
         )
     }
 }
@@ -126,6 +128,8 @@ struct Shown {
     dark: bool,
     quiet: bool,
     night: bool,
+    low_power: bool,
+    battery: Option<system::Battery>,
     in_use: InUse,
     network: Option<Network>,
     wifi: Option<Wifi>,
@@ -171,6 +175,7 @@ pub struct ControlCenter {
     // What decides where everything is, as of the last refresh.
     in_use: InUse,
     night_available: bool,
+    has_battery: bool,
     has_volume: bool,
     bluetooth: bool,
     brightness: Option<u32>,
@@ -279,6 +284,7 @@ impl ControlCenter {
             found: spawned.is_ok().then_some(found),
             in_use: InUse::default(),
             night_available: false,
+            has_battery: false,
             has_volume: false,
             bluetooth: system::has_bluetooth(),
             brightness: None,
@@ -476,6 +482,7 @@ impl ControlCenter {
         let tiles: Vec<Part> = [Part::Network, Part::Bluetooth, Part::Quiet, Part::Dark]
             .into_iter()
             .chain(self.night_available.then_some(Part::Night))
+            .chain(self.has_battery.then_some(Part::LowPower))
             .chain([Part::Screenshot])
             .collect();
         for (index, part) in tiles.iter().enumerate() {
@@ -1069,6 +1076,18 @@ fn tile_face(
         Part::Quiet => (shown.quiet, "notifications-disabled-symbolic", "勿擾", None),
         Part::Dark => (shown.dark, "weather-clear-night-symbolic", "深色", None),
         Part::Night => (shown.night, "night-light-symbolic", "夜覽", None),
+        Part::LowPower => {
+            let detail = shown.battery.map(|battery| {
+                let source = if battery.adapter { "電源轉接器" } else { "電池" };
+                format!("{source} {}%", battery.percent)
+            });
+            let icon = match shown.battery {
+                Some(battery) if battery.charging => "battery-good-charging-symbolic",
+                Some(battery) if battery.percent <= 20 => "battery-caution-symbolic",
+                _ => "battery-good-symbolic",
+            };
+            (shown.low_power, icon, "低耗電模式", detail)
+        }
         _ => (false, "applets-screenshooter-symbolic", "截圖", None),
     }
 }
@@ -1281,6 +1300,7 @@ impl Nekoland {
         let in_use = self.menu_bar.island_uses();
         let quiet = self.notices.quiet;
         let (night, night_available) = (self.night_shift, self.night_shift_available);
+        let (low_power, battery) = (self.menu_bar.low_power, self.menu_bar.battery);
         // The sound is the bar's, which hears of it as it changes.
         let mixer = self.menu_bar.mixer.clone().unwrap_or_default();
         let lights = self.lighting.shown().map(|(on, brightness, effect, profiles, current)| Lights {
@@ -1310,11 +1330,14 @@ impl Nekoland {
         }
         control.in_use = in_use;
         control.night_available = night_available;
+        control.has_battery = battery.is_some();
         control.has_volume = volume.is_some();
         let shown = Shown {
             dark,
             quiet,
             night,
+            low_power,
+            battery,
             in_use,
             network,
             wifi: control.wifi.clone(),
@@ -1485,6 +1508,7 @@ impl Nekoland {
                 self.menu_bar.dark = dark;
             }
             Part::Night => self.night_shift = !self.night_shift,
+            Part::LowPower => self.set_low_power(!self.menu_bar.low_power),
             Part::Screenshot => {
                 self.menu_bar.popup = None;
                 config::spawn(SCREENSHOT);

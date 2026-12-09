@@ -95,6 +95,8 @@ pub struct Nekoland {
     pub last_input: std::time::Instant,
     /// Whether the displays are turned off, until there is input.
     pub screens_off: bool,
+    /// When the battery's history was last written to.
+    pub battery_recorded: Option<std::time::Instant>,
     /// Whether this is an xrdp session: drawn in the X server xrdp started, for a computer
     /// elsewhere, so this one is not put to sleep from it.
     pub remote: bool,
@@ -303,6 +305,7 @@ impl Nekoland {
             unshown_locked: None,
             last_input: start_time,
             screens_off: false,
+            battery_recorded: None,
             remote: std::env::var_os("XRDP_SESSION").is_some(),
             keeps_lock: false,
             clipboard_services: Vec::new(),
@@ -657,6 +660,10 @@ impl Nekoland {
         let old_keyboard = self.config.keyboard();
         let old_font = std::mem::take(&mut self.config.font);
         let old_icon_theme = std::mem::take(&mut self.config.icon_theme);
+        // How far the battery charges is set again at the next look, a few seconds away.
+        if config.charging != self.config.charging {
+            self.battery_recorded = None;
+        }
         self.config = config;
         self.shortcut_bindings = shortcuts::bindings(&self.config.shortcuts);
         self.turn_with_orientation();

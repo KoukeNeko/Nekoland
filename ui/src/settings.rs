@@ -57,6 +57,8 @@ mod devices;
 mod stats;
 #[path = "settings/lighting.rs"]
 mod lighting;
+#[path = "settings/battery.rs"]
+mod battery;
 #[allow(dead_code)]
 #[path = "../../src/radius.rs"]
 mod radius;
@@ -1393,14 +1395,14 @@ fn percent(value: f64) -> String {
 
 /// The choices of how long, in seconds, the computer waits idle before it locks the screen,
 /// turns the displays off or sleeps.
-const IDLE_AFTER: [i64; 6] = [0, 60, 300, 900, 1800, 3600];
+const IDLE_AFTER: [i64; 8] = [0, 60, 120, 300, 600, 900, 1800, 3600];
 
 /// A row choosing how long the computer waits idle before what `key` is for.
 fn idle_row(config: &Config, title: &str, key: &'static str) -> adw::ComboRow {
     let current = config.0.get(key).and_then(toml::Value::as_integer).unwrap_or(0);
     let row = adw::ComboRow::builder()
         .title(title)
-        .model(&gtk::StringList::new(&["永不", "1 分鐘", "5 分鐘", "15 分鐘", "30 分鐘", "1 小時"]))
+        .model(&gtk::StringList::new(&["永不", "1 分鐘", "2 分鐘", "5 分鐘", "10 分鐘", "15 分鐘", "30 分鐘", "1 小時"]))
         .selected(IDLE_AFTER.iter().position(|seconds| *seconds == current).unwrap_or(0) as u32)
         .build();
     row.connect_selected_notify(move |row| {
@@ -2634,12 +2636,123 @@ fn power_mode_row() -> Option<adw::ComboRow> {
 
 const POWER_BUTTON: [&str; 3] = ["shutdown", "sleep", "ignore"];
 const LID_CLOSE: [&str; 3] = ["sleep", "lock", "ignore"];
+/// When Low Power Mode is on, as the compositor names the choices; without a battery only
+/// the first two mean anything.
+const LOW_POWER: [&str; 4] = ["never", "always", "battery", "adapter"];
+const LOW_POWER_PLUGGED: [&str; 2] = ["never", "always"];
 
-/// What happens when the computer is idle, what its power button and lid do, and how
-/// worn its batteries are.
+/// How far the battery charges, as the compositor names the choices, and the rule that lets
+/// the user's group set the limit, which the compositor then does, from the computer's start.
+const CHARGING: [&str; 3] = ["full", "optimized", "limit"];
+const CHARGE_LIMIT_RULE: &str = "/etc/udev/rules.d/90-nekoland-charge-limit.rules";
+
+/// How worn a battery is, as the Mac words it: normal down to 80% of what it held new.
+fn health_row(battery: &Battery, titled: bool) -> adw::ActionRow {
+    let title = if titled { format!("{} 電池健康度", battery.model) } else { "電池健康度".into() };
+    let facts: Vec<String> = battery
+        .health
+        .map(|health| format!("最大容量 {health}%"))
+        .into_iter()
+        .chain(battery.cycles.map(|cycles| format!("循環次數 {cycles}")))
+        .collect();
+    let row = adw::ActionRow::builder().title(title).subtitle(facts.join(" · ")).build();
+    let state = match battery.health {
+        Some(health) if health < 80 => "建議送修",
+        Some(_) => "正常",
+        None => "無法得知",
+    };
+    row.add_suffix(&fact_label(state));
+    row
+}
+
+/// How far `battery` charges: in full, held at 80% until a little before it is usually
+/// unplugged, as the Mac's Optimized Battery Charging, or never past 80%. The compositor sets
+/// the limit, once the user's group may: the first choice other than full gives it that as
+/// root, kept by a udev rule; the choice goes back when that is turned down or fails.
+fn charging_row(config: &Config, battery: &Battery) -> Option<adw::ComboRow> {
+    battery.limit?;
+    // The name goes into a path and a rule: only a kernel's name is taken.
+    let name = battery.name.clone();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let file = power_supplies().join(&name).join("charge_control_end_threshold");
+    let row = adw::ComboRow::builder()
+        .title("充電")
+        .subtitle("最佳化：先充到 80%，在你通常拔掉電源前才充飽")
+        .model(&gtk::StringList::new(&["充飽", "最佳化", "上限 80%"]))
+        .selected(config.choice(&CHARGING, "charging"))
+        .build();
+    let chosen = Rc::new(Cell::new(row.selected()));
+    row.connect_selected_notify(move |row| {
+        let (selected, before) = (row.selected(), chosen.replace(row.selected()));
+        let Some(choice) = CHARGING.get(selected as usize).filter(|_| selected != before) else {
+            return;
+        };
+        let writable = std::fs::OpenOptions::new().write(true).open(&file).is_ok();
+        if *choice == "full" || writable {
+            return set(&format!("charging = {choice:?}"));
+        }
+        // The user's own group, as their home folder has it.
+        let Ok(home) = std::fs::metadata(home()) else {
+            return;
+        };
+        let gid = std::os::unix::fs::MetadataExt::gid(&home).to_string();
+        let script = "f=/sys/class/power_supply/$1/charge_control_end_threshold\n\
+            chgrp \"$2\" \"$f\" && chmod g+w \"$f\" || exit 1\n\
+            printf 'ACTION==\"add|change\", SUBSYSTEM==\"power_supply\", KERNEL==\"%s\", \
+            RUN+=\"/bin/chgrp %s /sys%%p/charge_control_end_threshold\", \
+            RUN+=\"/bin/chmod g+w /sys%%p/charge_control_end_threshold\"\\n' \"$1\" \"$2\" > \"$3\"";
+        let (row, chosen, choice) = (row.clone(), chosen.clone(), *choice);
+        as_root(
+            "讓 Nekoland 設定電池的充電上限",
+            &["sh", "-c", script, "sh", &name, &gid, CHARGE_LIMIT_RULE],
+            None,
+            move |worked| {
+                if worked {
+                    set(&format!("charging = {choice:?}"));
+                } else {
+                    chosen.set(before);
+                    row.set_selected(before);
+                }
+            },
+        );
+    });
+    Some(row)
+}
+
+/// 電源, the Mac's Battery settings: Low Power Mode and the battery's health, its history,
+/// what idle does on the battery and on the adapter, and what the power button and lid do.
 fn power_page(config: &Config) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
-    let idle = group("");
+    let batteries = batteries();
+    let laptop = !batteries.is_empty();
+
+    let top = group("");
+    let low_power = if laptop {
+        choice_row(config, "低耗電模式", "low_power_mode", &LOW_POWER, &["永不", "永遠", "僅使用電池時", "僅使用電源轉接器時"])
+    } else {
+        choice_row(config, "低耗電模式", "low_power_mode", &LOW_POWER_PLUGGED, &["關閉", "開啟"])
+    };
+    low_power.set_subtitle("降低耗電量，系統以省電為先");
+    top.add(&low_power);
+    for battery in &batteries {
+        top.add(&health_row(battery, batteries.len() > 1));
+        if let Some(charging) = charging_row(config, battery) {
+            top.add(&charging);
+        }
+    }
+    page.add(&top);
+
+    if laptop {
+        page.add(&battery::usage_group());
+        let on_battery = group("使用電池時");
+        on_battery.add(&idle_row(config, "閒置後關閉螢幕", "screen_off_after_battery"));
+        on_battery.add(&idle_row(config, "閒置後睡眠", "sleep_after_battery"));
+        on_battery.add(&switch_row(config, "稍微調暗螢幕", "dim_on_battery"));
+        page.add(&on_battery);
+    }
+    let idle = group(if laptop { "使用電源轉接器時" } else { "" });
     idle.add(&idle_row(config, "閒置後關閉螢幕", "screen_off_after"));
     idle.add(&idle_row(config, "閒置後睡眠", "sleep_after"));
     if let Some(mode) = power_mode_row() {
@@ -2647,7 +2760,6 @@ fn power_page(config: &Config) -> adw::PreferencesPage {
     }
     page.add(&idle);
 
-    let batteries = batteries();
     let buttons = group("");
     buttons.add(&choice_row(
         config,
@@ -2657,7 +2769,7 @@ fn power_page(config: &Config) -> adw::PreferencesPage {
         &["關機⋯", "睡眠", "不動作"],
     ));
     // A computer with a lid is told by its battery.
-    if !batteries.is_empty() {
+    if laptop {
         buttons.add(&choice_row(
             config,
             "闔上螢幕",
@@ -2667,18 +2779,6 @@ fn power_page(config: &Config) -> adw::PreferencesPage {
         ));
     }
     page.add(&buttons);
-
-    for battery in &batteries {
-        let title = if batteries.len() > 1 { battery.model.as_str() } else { "電池" };
-        let rows = group(title);
-        if let Some(health) = battery.health {
-            rows.add(&fact_row("最大容量", &format!("{health}%")));
-        }
-        if let Some(cycles) = battery.cycles {
-            rows.add(&fact_row("循環次數", &cycles.to_string()));
-        }
-        page.add(&rows);
-    }
     page
 }
 
@@ -3283,24 +3383,41 @@ fn nekoland_program() -> PathBuf {
 
 #[derive(Debug, PartialEq)]
 struct Battery {
+    /// Its name in sysfs, as BAT0.
+    name: String,
     model: String,
     /// How much it holds when full, as a percentage of what it was made to hold.
     health: Option<u64>,
     cycles: Option<u64>,
+    /// The charge it stops charging at, where its driver can be told one.
+    limit: Option<u64>,
 }
 
+/// Where the kernel lists the power supplies, or the folder `NEKOLAND_POWER_SUPPLY` names to
+/// stand in for them, as the compositor reads them.
+fn power_supplies() -> PathBuf {
+    std::env::var_os("NEKOLAND_POWER_SUPPLY").map_or_else(|| "/sys/class/power_supply".into(), PathBuf::from)
+}
+
+/// The computer's own batteries, a mouse's or a keyboard's left out.
 fn batteries() -> Vec<Battery> {
-    let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else {
+    let Ok(supplies) = std::fs::read_dir(power_supplies()) else {
         return Vec::new();
     };
     supplies
-        .filter_map(|supply| std::fs::read_to_string(supply.ok()?.path().join("uevent")).ok())
-        .filter_map(|uevent| parse_battery(&uevent))
+        .filter_map(|supply| {
+            let path = supply.ok()?.path();
+            let mut battery = parse_battery(&std::fs::read_to_string(path.join("uevent")).ok()?)?;
+            battery.limit = std::fs::read_to_string(path.join("charge_control_end_threshold"))
+                .ok()
+                .and_then(|limit| limit.trim().parse().ok());
+            Some(battery)
+        })
         .collect()
 }
 
-/// A power supply's `uevent`, if it is a battery. It counts in energy or in charge,
-/// whichever its driver knows.
+/// A power supply's `uevent`, if it is the computer's battery. It counts in energy or in
+/// charge, whichever its driver knows.
 fn parse_battery(uevent: &str) -> Option<Battery> {
     let field = |key: &str| {
         uevent
@@ -3308,7 +3425,7 @@ fn parse_battery(uevent: &str) -> Option<Battery> {
             .find_map(|line| line.strip_prefix("POWER_SUPPLY_")?.strip_prefix(key)?.strip_prefix('='))
     };
     let number = |key: &str| field(key)?.parse::<u64>().ok();
-    if field("TYPE")? != "Battery" {
+    if field("TYPE")? != "Battery" || field("SCOPE") == Some("Device") {
         return None;
     }
     let full = number("ENERGY_FULL").zip(number("ENERGY_FULL_DESIGN"));
@@ -3317,10 +3434,12 @@ fn parse_battery(uevent: &str) -> Option<Battery> {
         .filter(|(_, design)| *design > 0)
         .map(|(full, design)| (full * 100 + design / 2) / design);
     Some(Battery {
+        name: field("NAME").unwrap_or_default().to_string(),
         model: field("MODEL_NAME").unwrap_or_default().to_string(),
         health,
         // Drivers that do not count cycles say 0.
         cycles: number("CYCLE_COUNT").filter(|cycles| *cycles > 0),
+        limit: None,
     })
 }
 
@@ -3794,12 +3913,17 @@ mod tests {
             POWER_SUPPLY_MODEL_NAME=5B10W13930\n";
         assert_eq!(
             parse_battery(energy),
-            Some(Battery { model: "5B10W13930".into(), health: Some(92), cycles: Some(312) })
+            Some(Battery { name: "BAT0".into(), model: "5B10W13930".into(), health: Some(92), cycles: Some(312), limit: None })
         );
         let charge = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_CHARGE_FULL=4000\n\
             POWER_SUPPLY_CHARGE_FULL_DESIGN=5000\nPOWER_SUPPLY_CYCLE_COUNT=0\n";
-        assert_eq!(parse_battery(charge), Some(Battery { model: String::new(), health: Some(80), cycles: None }));
+        assert_eq!(
+            parse_battery(charge),
+            Some(Battery { name: String::new(), model: String::new(), health: Some(80), cycles: None, limit: None })
+        );
         assert_eq!(parse_battery("POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=1\n"), None);
+        // A mouse's battery is not the computer's.
+        assert_eq!(parse_battery("POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_SCOPE=Device\n"), None);
     }
 
     #[test]

@@ -548,7 +548,13 @@ fn lock_refresh(refreshes: Vec<Rc<dyn Fn()>>) -> Rc<dyn Fn()> {
 fn lock_when_group(config: &Config) -> adw::PreferencesGroup {
     let when = group("");
     when.add(&idle_row(config, "閒置後鎖定", "lock_after"));
-    when.add(&idle_row(config, "閒置後關閉螢幕", "screen_off_after"));
+    // On a computer with a battery, apart for the battery and the adapter, as the Mac's.
+    if batteries().is_empty() {
+        when.add(&idle_row(config, "閒置後關閉螢幕", "screen_off_after"));
+    } else {
+        when.add(&idle_row(config, "使用電池時，閒置後關閉螢幕", "screen_off_after_battery"));
+        when.add(&idle_row(config, "使用電源轉接器時，閒置後關閉螢幕", "screen_off_after"));
+    }
     let locked_off = config.0.get("lock_screen_off_after").and_then(toml::Value::as_integer).unwrap_or(0);
     let screen_off = adw::ComboRow::builder()
         .title("鎖定時關閉螢幕")

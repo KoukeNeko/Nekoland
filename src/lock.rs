@@ -567,6 +567,9 @@ pub fn watch_idle(handle: &LoopHandle<'static, Nekoland>) {
     let (mut locked_after, mut slept_after) = (None, None);
     let inserted = handle.insert_source(Timer::from_duration(IDLE_CHECK), move |_, _, data| {
         let state = &mut *data;
+        // Low Power Mode follows the settings as they change, and the history goes on.
+        state.apply_low_power();
+        state.record_battery();
         state.idle_inhibitors.retain(Resource::is_alive);
         // shortcut: a program keeps the screen awake while it lives, seen or not.
         if !state.idle_inhibitors.is_empty() {
@@ -574,6 +577,13 @@ pub fn watch_idle(handle: &LoopHandle<'static, Nekoland>) {
         }
         let idle = state.last_input.elapsed();
         let past = |seconds: u64| seconds != 0 && idle >= Duration::from_secs(seconds);
+        // On battery the display goes off and the computer sleeps as set for the battery.
+        let on_battery = state.menu_bar.battery.is_some_and(|battery| !battery.adapter);
+        let (screen_off_after, sleep_after) = if on_battery {
+            (state.config.screen_off_after_battery, state.config.sleep_after_battery)
+        } else {
+            (state.config.screen_off_after, state.config.sleep_after)
+        };
         if past(state.config.lock_after) && !state.is_locked() && locked_after != Some(state.last_input) {
             locked_after = Some(state.last_input);
             state.lock_screen();
@@ -585,10 +595,10 @@ pub fn watch_idle(handle: &LoopHandle<'static, Nekoland>) {
             && locked_idle.is_some_and(|idle| idle >= Duration::from_secs(state.config.lock_screen_off_after));
         // The locker shows the time dimly instead, as an always-on display.
         let always_on = state.lock.is_some() && state.config.lock_always_on;
-        if (past(state.config.screen_off_after) || off_while_locked) && !always_on {
+        if (past(screen_off_after) || off_while_locked) && !always_on {
             state.screens_off = true;
         }
-        if past(state.config.sleep_after) && slept_after != Some(state.last_input) {
+        if past(sleep_after) && slept_after != Some(state.last_input) {
             slept_after = Some(state.last_input);
             state.sleep();
         }

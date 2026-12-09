@@ -97,6 +97,8 @@ pub enum Command {
     /// Settings, opened on the page named.
     SettingsPage(&'static str),
     Sleep,
+    /// Low Power Mode turned on for good, or off.
+    LowPower(bool),
     Restart,
     ShutDown,
     Lock,
@@ -428,6 +430,10 @@ pub struct MenuBar {
     pub(crate) network: Option<Network>,
     vpn: Option<Vec<crate::vpn::Tunnel>>,
     pub(crate) battery: Option<Battery>,
+    /// Whether Low Power Mode is on now, as the configuration and the adapter say.
+    pub(crate) low_power: bool,
+    /// Why the battery is held below full on the adapter, for its menu.
+    pub(crate) charge_note: Option<String>,
     recording_read: Option<Instant>,
     pub(crate) icons: HashMap<String, Option<ImageSurface>>,
     titles: Vec<Title>,
@@ -494,6 +500,8 @@ impl Default for MenuBar {
             network: None,
             vpn: None,
             battery: None,
+            low_power: false,
+            charge_note: None,
             recording_read: None,
             icons: HashMap::new(),
             titles: Vec::new(),
@@ -736,16 +744,89 @@ pub(crate) fn sound_icon(volume: Volume) -> &'static str {
     }
 }
 
-/// The symbolic battery icon for its charge, in the tenths Adwaita draws.
-fn battery_icon(battery: Battery) -> String {
-    let level = (u32::from(battery.percent) + 5) / 10 * 10;
-    if battery.plugged_full && level == 100 {
-        "battery-level-100-charged-symbolic".into()
-    } else if battery.charging {
-        format!("battery-level-{level}-charging-symbolic")
+/// How wide the battery is drawn in the bar, wider than an icon as the Mac's is, and its body.
+const BATTERY_GLYPH: i32 = 27;
+const BATTERY_BODY: (f64, f64) = (23.5, 11.5);
+/// The charge at which the battery, running on it, is drawn red.
+const BATTERY_LOW: u8 = 10;
+
+/// How much of the battery's body is filled, and in which colour other than the bar's ink:
+/// yellow in Low Power Mode and red when low, as the Mac's.
+fn battery_fill(battery: Battery, low_power: bool) -> (f64, Option<Rgb>) {
+    let color = if low_power {
+        Some(crate::fileinfo::YELLOW)
+    } else if battery.percent <= BATTERY_LOW && !battery.adapter {
+        Some(crate::fileinfo::RED)
     } else {
-        format!("battery-level-{level}-symbolic")
+        None
+    };
+    (f64::from(battery.percent.max(4)) / 100.0, color)
+}
+
+/// The Mac's battery: an outlined body with its terminal, filled to the charge, with a bolt
+/// cut into it while it charges and a plug while it is on the adapter and not.
+fn draw_battery(cr: &Context, x: f64, center: f64, battery: Battery, low_power: bool, ink: Rgb) {
+    let (width, height) = BATTERY_BODY;
+    let top = (center - height / 2.0).round();
+    let (fill, color) = battery_fill(battery, low_power);
+    cr.save().ok();
+    cr.push_group();
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.45);
+    cr.set_line_width(1.0);
+    text::rounded_rectangle(cr, x + 0.5, top + 0.5, width - 1.0, height - 1.0, 3.5);
+    let _ = cr.stroke();
+    text::rounded_rectangle(cr, x + width + 0.5, top + height / 2.0 - 2.0, 1.75, 4.0, 0.9);
+    let _ = cr.fill();
+    let (r, g, b) = color.unwrap_or(ink);
+    cr.set_source_rgb(r, g, b);
+    text::rounded_rectangle(cr, x + 2.0, top + 2.0, (width - 4.0) * fill, height - 4.0, 1.75);
+    let _ = cr.fill();
+    let (mid_x, mid_y) = (x + width / 2.0, top + height / 2.0);
+    let symbol: Option<fn(&Context, f64, f64)> = if battery.charging {
+        Some(bolt_path)
+    } else if battery.adapter {
+        Some(plug_path)
+    } else {
+        None
+    };
+    if let Some(symbol) = symbol {
+        // Cut out a little wider than drawn, so that it stands apart from the fill.
+        cr.set_operator(cairo::Operator::Clear);
+        symbol(cr, mid_x, mid_y);
+        cr.set_line_width(2.5);
+        cr.set_line_join(cairo::LineJoin::Round);
+        let _ = cr.stroke_preserve();
+        let _ = cr.fill();
+        cr.set_operator(cairo::Operator::Over);
+        cr.set_source_rgb(ink.0, ink.1, ink.2);
+        symbol(cr, mid_x, mid_y);
+        let _ = cr.fill();
     }
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
+    cr.restore().ok();
+}
+
+/// A lightning bolt around (`x`, `y`), as the charging battery has.
+fn bolt_path(cr: &Context, x: f64, y: f64) {
+    cr.new_path();
+    for (index, (dx, dy)) in [(1.4, -5.5), (-3.4, 0.9), (-0.3, 0.9), (-1.4, 5.5), (3.4, -0.9), (0.3, -0.9)].into_iter().enumerate() {
+        if index == 0 {
+            cr.move_to(x + dx, y + dy);
+        } else {
+            cr.line_to(x + dx, y + dy);
+        }
+    }
+    cr.close_path();
+}
+
+/// A plug with its two pins around (`x`, `y`), as the battery has on the adapter, not charging.
+fn plug_path(cr: &Context, x: f64, y: f64) {
+    cr.new_path();
+    text::rounded_rectangle(cr, x - 3.0, y - 2.0, 6.0, 4.0, 1.2);
+    cr.rectangle(x - 2.25, y - 4.75, 1.2, 2.75);
+    cr.rectangle(x + 1.05, y - 4.75, 1.2, 2.75);
+    cr.rectangle(x - 0.6, y + 2.0, 1.2, 2.75);
 }
 
 pub(crate) fn network_icon(network: &Network) -> &'static str {
@@ -853,26 +934,36 @@ impl MenuBar {
         }
     }
 
-    /// The battery item's menu: its charge, whether it is charging, and the power settings.
+    /// The battery item's menu, as the Mac's: its charge, the power source and the time left,
+    /// Low Power Mode, the applications using significant energy, and the battery's settings.
     fn battery_entries(&self) -> Vec<Entry> {
-        match self.battery {
-            Some(battery) => {
-                let state = if battery.charging {
-                    "充電中"
-                } else if battery.plugged_full {
-                    "已接上電源"
-                } else {
-                    "使用電池"
-                };
-                vec![
-                    Entry::note(format!("電池 {}%", battery.percent)),
-                    Entry::note(state.to_string()),
-                    Entry::separator(),
-                    Entry::item("電源設定⋯", Command::SettingsPage("電源")),
-                ]
-            }
-            None => Vec::new(),
+        let Some(battery) = self.battery else {
+            return Vec::new();
+        };
+        let source = if battery.adapter { "電源轉接器" } else { "電池" };
+        // Held below full on the adapter, it says so, and until when, as the Mac's does.
+        let held = self.charge_note.as_ref().filter(|_| battery.adapter && !battery.charging);
+        let time = if held.is_some() { "已暫停充電".to_string() } else { crate::power::time_left_text(&battery) };
+        let mut entries = vec![
+            Entry::note("電池").shortcut(&format!("{}%", battery.percent)),
+            Entry::note(format!("電源：{source}")),
+            Entry::note(time),
+        ];
+        entries.extend(self.charge_note.clone().filter(|_| battery.adapter).map(Entry::note));
+        entries.extend([
+            Entry::separator(),
+            Entry::item("低耗電模式", Command::LowPower(!self.low_power)).checked(self.low_power),
+            Entry::separator(),
+            Entry::note("大量耗用電量的 App"),
+        ]);
+        let busy = crate::power::busy_apps();
+        if busy.is_empty() {
+            entries.push(Entry::note("沒有大量耗用電量的 App"));
         }
+        // Each opens 工作管理員, as the Mac's opens Activity Monitor.
+        entries.extend(busy.into_iter().map(|app| Entry::item(app, Command::Spawn("nekoland-tasks".into()))));
+        entries.extend([Entry::separator(), Entry::item("電池設定⋯", Command::SettingsPage("電源"))]);
+        entries
     }
 
     /// Looks again, every `RECORDING_POLL`, whether a screen recording is going on, for the
@@ -972,6 +1063,10 @@ impl MenuBar {
             let label_width = match &icon.0 {
                 Source::Stats(View::Module(module)) => self.stats.item_width(*module, config) - STATUS_ICON,
                 Source::Stats(View::Summary) => self.stats.combined_width(config) - STATUS_ICON,
+                // The battery is wider than an icon, and the room for it goes with its percentage.
+                Source::Battery => {
+                    BATTERY_GLYPH - STATUS_ICON + percent.as_ref().map_or(0, |percent| text_size(percent, &clock_font).0 + 4)
+                }
                 _ => percent.as_ref().map_or(0, |percent| text_size(percent, &clock_font).0 + 4),
             };
             let rect = Rectangle::new(
@@ -1127,8 +1222,8 @@ impl MenuBar {
                 None,
             ));
         }
-        if let Some(battery) = self.battery.filter(|_| config.menu_bar_battery) {
-            icons.push((Source::Battery, "battery".into(), battery_icon(battery), String::new(), None));
+        if self.battery.is_some() && config.menu_bar_battery {
+            icons.push((Source::Battery, "battery".into(), String::new(), String::new(), None));
         }
         if let Some(network) = self.network.as_ref().filter(|_| config.menu_bar_network) {
             icons.push((
@@ -1228,6 +1323,9 @@ impl MenuBar {
                 self.stats.draw_item(cr, module, rect, tint, config);
             } else if source == Source::Stats(View::Summary) {
                 self.stats.draw_combined(cr, rect, tint, config);
+            } else if let Some(battery) = self.battery.filter(|_| source == Source::Battery) {
+                let x = rect.loc.x + rect.size.w - (base - STATUS_ICON) / 2 - BATTERY_GLYPH;
+                draw_battery(cr, f64::from(x), center, battery, self.low_power, tint);
             } else if let Some(icon) = self.icon(&key, &name, &theme_path, pixmap.as_ref(), tint) {
                 let (w, h) = text::points(&icon);
                 let scale = f64::from(STATUS_ICON) / w.max(h).max(1.0);
@@ -2063,8 +2161,9 @@ impl Nekoland {
                 bar.items_revision += 1;
             }
             Event::Battery(battery) => {
-                bar.battery = battery;
+                let before = std::mem::replace(&mut bar.battery, battery);
                 bar.items_revision += 1;
+                self.battery_changed(before);
             }
             Event::Vpn(tunnels) => self.vpn_event(tunnels),
             Event::InUse(devices, users) => {
@@ -3117,6 +3216,7 @@ impl Nekoland {
         };
         match command {
             Command::Sleep => self.sleep(),
+            Command::LowPower(on) => self.set_low_power(on),
             Command::Lock => self.lock_screen(),
             // Asked first, in a dialog of its own: these lose what is not saved.
             Command::Settings => config::spawn_asked("nekoland-settings"),
@@ -3243,6 +3343,7 @@ impl Nekoland {
             Command::ShowDesktop => self.toggle_show_desktop(),
             // `run_menu_command` does these itself.
             Command::Sleep
+            | Command::LowPower(_)
             | Command::Lock
             | Command::Settings
             | Command::SettingsPage(_)
@@ -3400,12 +3501,14 @@ mod tests {
     }
 
     #[test]
-    fn the_battery_icon_follows_the_charge() {
-        let battery = |percent, charging, plugged_full| Battery { percent, charging, plugged_full };
-        assert_eq!(battery_icon(battery(57, false, false)), "battery-level-60-symbolic");
-        assert_eq!(battery_icon(battery(4, true, false)), "battery-level-0-charging-symbolic");
-        assert_eq!(battery_icon(battery(100, false, true)), "battery-level-100-charged-symbolic");
-        assert_eq!(battery_icon(battery(80, false, true)), "battery-level-80-symbolic");
+    fn the_battery_is_filled_and_coloured_as_the_macs() {
+        let battery = |percent, adapter| Battery { percent, charging: adapter, plugged_full: false, adapter, minutes: None };
+        assert_eq!(battery_fill(battery(57, false), false), (0.57, None));
+        // Low only on the battery, Low Power Mode before it, and never drawn empty.
+        assert_eq!(battery_fill(battery(8, false), false), (0.08, Some(crate::fileinfo::RED)));
+        assert_eq!(battery_fill(battery(8, true), false), (0.08, None));
+        assert_eq!(battery_fill(battery(8, false), true), (0.08, Some(crate::fileinfo::YELLOW)));
+        assert_eq!(battery_fill(battery(0, true), false).0, 0.04);
     }
 
     #[test]

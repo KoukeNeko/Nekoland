@@ -1646,6 +1646,31 @@ fn read_processes(
     [busiest(by_cpu, count), busiest(by_memory, count), busiest(by_disk, count)]
 }
 
+/// The applications, by their windows' names and busiest first, that kept past `share`
+/// percent of a core busy over the `seconds` since `before` was taken, which it is now; as
+/// the Mac lists the apps using significant energy.
+pub(crate) fn busy_apps(before: &mut HashMap<i32, u64>, seconds: f64, share: f64) -> Vec<String> {
+    let procs = proc::read_procs();
+    let windows: HashMap<i32, String> = WINDOWS.lock().map(|windows| windows.iter().cloned().collect()).unwrap_or_default();
+    let owners = proc::owners(&procs, &windows);
+    let ticks: HashMap<i32, u64> =
+        procs.iter().filter(|proc| owners.contains_key(&proc.pid)).map(|proc| (proc.pid, proc.ticks)).collect();
+    let previous = std::mem::replace(before, ticks);
+    if seconds <= 0.0 {
+        return Vec::new();
+    }
+    // SAFETY: sysconf only reads a value of the system's.
+    let ticks_per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let used = before
+        .iter()
+        .filter_map(|(pid, ticks)| {
+            let used = ticks.saturating_sub(*previous.get(pid)?) as f64 / ticks_per_second / seconds * 100.0;
+            Some(((*owners.get(pid)?).to_string(), used))
+        })
+        .collect();
+    busiest(used, 5).into_iter().filter(|(_, used)| *used >= share).map(|(name, _)| name).collect()
+}
+
 /// Each TCP socket of `ss -tinpH` with its process's name: its addresses, and its bytes sent
 /// and received. A socket whose process is not the user's has no name and is left out.
 fn parse_ss(ss: &str) -> Vec<(String, String, u64, u64)> {
@@ -4163,6 +4188,18 @@ impl Panel {
 impl Nekoland {
     /// Passes the settings to the reading thread, takes in what it read, and draws the open
     /// panel again when anything it shows changed.
+    /// Tells the readers' threads which process has which application's windows.
+    pub(crate) fn share_windows(&self) {
+        let windows = self
+            .all_windows()
+            .filter(|window| crate::windows::is_managed(window))
+            .filter_map(|window| Some((self.window_pid(window)?, crate::windows::window_names(window).1)))
+            .collect();
+        if let Ok(mut shared) = WINDOWS.lock() {
+            *shared = windows;
+        }
+    }
+
     pub(crate) fn refresh_stats(&mut self) {
         let wanted = self.ask_stats_reader();
         let config = &self.config;
@@ -4183,14 +4220,7 @@ impl Nekoland {
         }
         let found: Vec<Sample> = stats.found.as_ref().map(|found| found.try_iter().collect()).unwrap_or_default();
         if !found.is_empty() && Module::ALL.into_iter().any(|module| module.processes(config) > 0) {
-            let windows = self
-                .all_windows()
-                .filter(|window| crate::windows::is_managed(window))
-                .filter_map(|window| Some((self.window_pid(window)?, crate::windows::window_names(window).1)))
-                .collect();
-            if let Ok(mut shared) = WINDOWS.lock() {
-                *shared = windows;
-            }
+            self.share_windows();
         }
         let address = self.menu_bar.network.as_ref().and_then(|network| network.address).map(|address| address.to_string());
         let stats = &mut self.menu_bar.stats;

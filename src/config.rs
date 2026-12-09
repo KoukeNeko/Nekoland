@@ -139,6 +139,17 @@ pub struct Config {
     /// computer sleeps; 0 for never.
     pub screen_off_after: u64,
     pub sleep_after: u64,
+    /// The same two while a computer with a battery runs on it, as the Mac sets them apart;
+    /// the two above hold on the power adapter.
+    pub screen_off_after_battery: u64,
+    pub sleep_after_battery: u64,
+    /// When the computer saves energy, as the Mac's Low Power Mode: with power-profiles-daemon's
+    /// power-saver profile, the battery drawn yellow.
+    pub low_power_mode: LowPowerMode,
+    /// Whether the built-in display dims a little on battery, as the Mac's does.
+    pub dim_on_battery: bool,
+    /// How far the battery charges, where its driver takes a limit that this user may set.
+    pub charging: Charging,
     /// How many seconds a notification's banner stays when its program leaves it to Nekoland.
     pub notification_seconds: u64,
     /// Whether a notification's banner shows its text, or its title alone.
@@ -764,6 +775,41 @@ pub enum PowerAction {
     Ignore,
 }
 
+/// When Low Power Mode is on, as the Mac offers it.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum LowPowerMode {
+    Never,
+    Always,
+    /// Only while running on the battery.
+    Battery,
+    /// Only on the power adapter.
+    Adapter,
+}
+
+/// How far the battery charges, as the Mac's Optimized Battery Charging and the 80% limit.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Charging {
+    Full,
+    /// Held at 80% on the adapter until a little before it is usually pulled.
+    Optimized,
+    /// Never past 80%.
+    Limit,
+}
+
+impl LowPowerMode {
+    /// Whether it is on, on the adapter or not.
+    pub fn on(self, adapter: bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::Battery => !adapter,
+            Self::Adapter => adapter,
+        }
+    }
+}
+
 impl AppsView {
     /// Whether the applications are on one long page, not pages of a grid.
     pub fn is_list(self) -> bool {
@@ -1030,6 +1076,12 @@ impl Default for Config {
             lock_screen_off_after: 0,
             screen_off_after: 0,
             sleep_after: 0,
+            // The Mac's: the display off after two minutes on battery, and asleep soon after.
+            screen_off_after_battery: 120,
+            sleep_after_battery: 600,
+            low_power_mode: LowPowerMode::Never,
+            dim_on_battery: true,
+            charging: Charging::Full,
             // logind's own: it powers off, which Nekoland asks about first.
             power_button: PowerAction::ShutDown,
             lid_close: PowerAction::Sleep,
