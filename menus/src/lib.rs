@@ -15,9 +15,11 @@
 //! the popover shows; see `opened`.
 //!
 //! Nothing is linked: GTK's functions are looked up in the program, and a program without
-//! GTK 4.14 or later is left as it is.
+//! GTK 4.14 or later is left as it is. A program that opens GTK itself once it runs, as
+//! Python's and GJS's do, is changed as GTK comes in, through GLib's `g_module_open`.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 #[allow(dead_code)]
@@ -128,6 +130,8 @@ static GTK: OnceLock<Gtk> = OnceLock::new();
 
 extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
 }
 
 /// `RTLD_DEFAULT`: every object the program has loaded.
@@ -172,9 +176,86 @@ unsafe extern "C" fn notify(popover: *mut c_void, pspec: *mut GParamSpec) {
     }
 }
 
+/// Whether GTK has been found and changed; until then each library the program opens is
+/// looked at, as Python's and GJS's programs open GTK only once they run.
+/// Not a lock: changing the classes can open libraries, which comes back here.
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn init() {
+    // GTK 4's own, which GTK 3 does not have.
+    if CHANGED.load(Ordering::Acquire) || find(c"gtk_popover_menu_get_flags").is_none() {
+        return;
+    }
+    if CHANGED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        change_gtk();
+    }
+}
+
+/// `RTLD_NEXT`: the next object after this one that has the symbol, the C library's here.
+const NEXT: *mut c_void = -1isize as *mut c_void;
+
+/// GLib's own function of a name, the one this library stands in front of: from GModule as
+/// it is loaded, which Python loads where only what it loads with it can see.
+unsafe fn glib_own(name: &CStr, kept: &OnceLock<usize>) -> usize {
+    *kept.get_or_init(|| {
+        let gmodule = dlopen(c"libgmodule-2.0.so.0".as_ptr(), LAZY | NO_LOAD);
+        if gmodule.is_null() {
+            return dlsym(NEXT, name.as_ptr()) as usize;
+        }
+        let found = dlsym(gmodule, name.as_ptr()) as usize;
+        dlclose(gmodule);
+        found
+    })
+}
+
+/// `RTLD_LAZY` and `RTLD_NOLOAD`: a library already loaded, not loaded again.
+const LAZY: c_int = 1;
+const NO_LOAD: c_int = 4;
+
+/// GLib's `g_module_open`, through which GObject Introspection opens GTK for Python and GJS,
+/// and then GTK changed if it has just come in, before the program makes any of its classes.
+/// Not `dlopen`: the C library finds a library by the RUNPATH of whatever calls it, which
+/// would be this library for every program; GLib still calls it here.
+///
+/// # Safety
+/// As GLib's: `file` is NULL or a string that ends with NUL.
+#[no_mangle]
+pub unsafe extern "C" fn g_module_open(file: *const c_char, flags: c_int) -> *mut c_void {
+    type Open = unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void;
+    static REAL: OnceLock<usize> = OnceLock::new();
+    let real = glib_own(c"g_module_open", &REAL);
+    if real == 0 {
+        return std::ptr::null_mut();
+    }
+    let module = std::mem::transmute::<usize, Open>(real)(file, flags);
+    if !module.is_null() {
+        init();
+    }
+    module
+}
+
+/// The same for GLib 2.76's `g_module_open_full`, which takes a place for an error.
+///
+/// # Safety
+/// As GLib's: `file` is NULL or a string that ends with NUL, `error` NULL or a place for one.
+#[no_mangle]
+pub unsafe extern "C" fn g_module_open_full(file: *const c_char, flags: c_int, error: *mut *mut c_void) -> *mut c_void {
+    type Open = unsafe extern "C" fn(*const c_char, c_int, *mut *mut c_void) -> *mut c_void;
+    static REAL: OnceLock<usize> = OnceLock::new();
+    let real = glib_own(c"g_module_open_full", &REAL);
+    if real == 0 {
+        return std::ptr::null_mut();
+    }
+    let module = std::mem::transmute::<usize, Open>(real)(file, flags, error);
+    if !module.is_null() {
+        init();
+    }
+    module
+}
+
 // The types are Gtk's fields.
 #[allow(clippy::missing_transmute_annotations)]
-unsafe extern "C" fn init() {
+unsafe fn change_gtk() {
     // Before any class is made, the popovers' below among them.
     segments::init();
     let (
