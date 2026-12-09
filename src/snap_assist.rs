@@ -101,22 +101,23 @@ impl Nekoland {
         let rest: Vec<(&'static str, Part)> = rest_of_layout(command, layout)
             .into_iter()
             .filter_map(|command| match arrange::arrangement(command)? {
-                Arrangement::Part(part) => Some((command, part)),
+                // What the windows beside it leave of it, the one just placed among them.
+                Arrangement::Part(part) => Some((command, self.fit_part(&output, part, None))),
                 _ => None,
             })
             .collect();
-        // The parts of the layout other windows already fill are left as they are, and so
-        // are those windows.
+        // The parts of the layout other windows already fill, even in part, are left as they
+        // are, and so are those windows.
         let filling: Vec<(Window, Part)> = self
             .space
             .elements()
             .filter(|other| *other != window && self.output_of(other).as_ref() == Some(&output))
             .filter_map(|other| Some((other.clone(), self.arranged_part(other)?)))
-            .filter(|(_, part)| rest.iter().any(|(_, zone)| zone == part))
+            .filter(|(_, part)| rest.iter().any(|(_, zone)| arrange::overlaps(*zone, *part)))
             .collect();
         let zones: Vec<(&'static str, Part)> = rest
             .into_iter()
-            .filter(|(_, zone)| !filling.iter().any(|(_, part)| part == zone))
+            .filter(|(_, zone)| !filling.iter().any(|(_, part)| arrange::overlaps(*zone, *part)))
             .collect();
         if zones.is_empty() {
             return;

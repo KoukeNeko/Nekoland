@@ -146,6 +146,42 @@ pub fn part_rect(area: Rectangle<i32, Logical>, part: Part, gap: i32) -> Rectang
     )
 }
 
+/// Whether two parts share some of the area.
+pub fn overlaps(a: Part, b: Part) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// `part` drawn back to the edges of the parts `others` fill, so that it fills the gap they
+/// leave rather than going under them: one reaching across its whole height ends it across,
+/// one across its whole width ends it down. Kept as it is when one covers it, or when what
+/// would be left is too narrow to use.
+pub fn fit_beside(part: Part, others: &[Part]) -> Part {
+    let [mut left, mut top, mut right, mut bottom] = part;
+    for &other @ [l, t, r, b] in others {
+        if !overlaps([left, top, right, bottom], other) {
+            continue;
+        }
+        if t <= top && b >= bottom {
+            if l > left {
+                right = l;
+            } else if r < right {
+                left = r;
+            }
+        } else if l <= left && r >= right {
+            if t > top {
+                bottom = t;
+            } else if b < bottom {
+                top = b;
+            }
+        }
+    }
+    if right - left < 0.1 || bottom - top < 0.1 {
+        part
+    } else {
+        [left, top, right, bottom]
+    }
+}
+
 /// The area windows are arranged in, less `gap` on every side.
 pub fn inset(area: Rectangle<i32, Logical>, gap: i32) -> Rectangle<i32, Logical> {
     part_rect(area, [0.0, 0.0, 1.0, 1.0], gap)
@@ -627,6 +663,25 @@ mod tests {
         assert_eq!(moved(area(), frame, Direction::Down), rect(300, 630, 400, 300));
         let too_wide = rect(-50, 300, 1500, 300);
         assert_eq!(moved(area(), too_wide, Direction::Up), rect(0, 30, 1200, 300));
+    }
+
+    #[test]
+    fn a_part_fills_the_gap_the_windows_beside_it_leave() {
+        let left = [0.0, 0.0, 0.5, 1.0];
+        // A right half made wider by the bar between them: the left one ends at it.
+        assert_eq!(fit_beside(left, &[[0.46, 0.0, 1.0, 1.0]]), [0.0, 0.0, 0.46, 1.0]);
+        // A narrower one leaves the half as it is; it does not grow to meet it.
+        assert_eq!(fit_beside(left, &[[0.6, 0.0, 1.0, 1.0]]), left);
+        // A window in the top right quarter leaves the right half its bottom.
+        assert_eq!(
+            fit_beside([0.5, 0.0, 1.0, 1.0], &[[0.5, 0.0, 1.0, 0.5]]),
+            [0.5, 0.5, 1.0, 1.0]
+        );
+        // One already in the same half, or covering it, is taken to be replaced.
+        assert_eq!(fit_beside(left, &[left]), left);
+        assert_eq!(fit_beside(left, &[[0.0, 0.0, 1.0, 1.0]]), left);
+        // Too little left to use.
+        assert_eq!(fit_beside(left, &[[0.05, 0.0, 1.0, 1.0]]), left);
     }
 
     #[test]

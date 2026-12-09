@@ -822,7 +822,14 @@ impl Nekoland {
             Arrangement::Maximize => self.maximize(window),
             Arrangement::Part(part) => {
                 let step = if cycle { next_step(window, command, frame.loc) } else { 0 };
-                self.place_in_part(window, area, command, arrange::cycled(part, step), step);
+                let mut part = arrange::cycled(part, step);
+                // First given, it fills what the windows already beside it leave.
+                if step == 0 {
+                    if let Some(output) = self.output_of(window) {
+                        part = self.fit_part(&output, part, Some(window));
+                    }
+                }
+                self.place_in_part(window, area, command, part, step);
                 // Put in a half or a part of a layout, as Windows does, what is left of it
                 // offers the other windows; not as the command goes on to the next size.
                 if step == 0 {
@@ -902,6 +909,18 @@ impl Nekoland {
             .as_ref()
             .filter(|arranged| arranged.at == at)
             .map(|arranged| arranged.part)
+    }
+
+    /// `part` of `output` fitted to the gap the windows put in parts of it leave, but
+    /// `except`; see `arrange::fit_beside`.
+    pub(crate) fn fit_part(&self, output: &Output, part: Part, except: Option<&Window>) -> Part {
+        let others: Vec<Part> = self
+            .space
+            .elements()
+            .filter(|other| Some(*other) != except && self.output_of(other).as_ref() == Some(output))
+            .filter_map(|other| self.arranged_part(other))
+            .collect();
+        arrange::fit_beside(part, &others)
     }
 
     /// The points left between windows put side by side, and around them.
@@ -1113,7 +1132,9 @@ impl Nekoland {
         let command = arrange::snap_command(display.to_f64(), pos)?;
         let area = self.usable_area_on(&output)?;
         let rect = match arrange::arrangement(command)? {
-            Arrangement::Part(part) => arrange::part_rect(area, part, self.window_gap()),
+            Arrangement::Part(part) => {
+                arrange::part_rect(area, self.fit_part(&output, part, Some(window)), self.window_gap())
+            }
             _ => area,
         };
         Some(SnapTarget {
