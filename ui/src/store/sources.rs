@@ -969,6 +969,15 @@ fn snap_app(snap: &serde_json::Value, installed: bool) -> Option<App> {
         .then(|| PathBuf::from(format!("/snap/{name}/current/meta/gui/icon.png")))
         .filter(|path| path.exists());
     let title = text("title");
+    // The Store's icon and pictures, which snapd passes on for one found as for one installed.
+    let media = |kind: &str| {
+        snap["media"]
+            .as_array()
+            .and_then(|media| media.iter().find(|item| item["type"] == kind))
+            .and_then(|item| item["url"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     Some(App {
         key,
         name: if title.is_empty() { name.clone() } else { title },
@@ -978,6 +987,8 @@ fn snap_app(snap: &serde_json::Value, installed: bool) -> Option<App> {
         homepage: text("website"),
         license: text("license"),
         icon,
+        icon_url: media("icon"),
+        screenshot: media("screenshot"),
         offers: vec![Offer {
             kind: Some(Kind::Snap),
             id: name,

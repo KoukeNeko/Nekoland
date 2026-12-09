@@ -60,6 +60,11 @@ fi
 
 say "Installing packages"
 sudo true
+# Market shows apt's apps with the icons AppStream has for them, which apt fetches only for a
+# store that asks: appstream leaves them off, and GNOME Software and Discover turn them on. On
+# before the update, so that it fetches them; `appstreamcli refresh` then unpacks them.
+printf 'Acquire::IndexTargets::deb::%s::DefaultEnabled "true";\n' DEP-11-icons DEP-11-icons-large |
+    sudo tee /etc/apt/apt.conf.d/60nekoland-appstream-icons >/dev/null
 sudo apt-get update -q
 # What this system's apt does not have, as Ubuntu's font and wallpapers on Debian, is left out.
 known=$(mktemp)
