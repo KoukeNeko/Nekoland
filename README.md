@@ -368,7 +368,8 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   shows the item in hand across the whole panel, a picture large and a text file's start
   as text, the arrows going on through what was found; Ctrl+Y or Escape goes back. ↑ in the empty field brings
   back what was last searched for, and ↑ again the searches before it; 清除搜尋紀錄, or
-  清除 in Settings' 隱私 page, forgets them. `kind:pdf report` or `/pdf report` keeps only
+  清除 in Settings' 隱私 page, forgets them; folders added there under 不搜尋的位置, as
+  Spotlight's Search Privacy, are left out of what is found. `kind:pdf report` or `/pdf report` keeps only
   that kind (apps, commands, files, folders, pdf, images, documents, music, movies, or
   their Chinese names), and `/` alone lists them. Files are found by what they say too,
   from the index LocalSearch keeps of the home folder (Nautilus's, started with the

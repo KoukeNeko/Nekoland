@@ -3596,8 +3596,99 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
     let spotlight = group("Spotlight");
     spotlight.add(&suggestions_row());
     spotlight.add(&searches_row());
+    spotlight.add(&excluded_row());
     page.add(&spotlight);
     page
+}
+
+/// Spotlight's Search Privacy: folders the launcher leaves out of what it finds, kept as
+/// `excluded` in its launcher.json.
+fn excluded_row() -> adw::ExpanderRow {
+    let path = calendar_data::event::data_dir().map(|dir| dir.join("launcher.json"));
+    let row = adw::ExpanderRow::builder()
+        .title("不搜尋的位置")
+        .subtitle("Spotlight 不會列出這些資料夾裡的檔案")
+        .build();
+    let excluded: Vec<String> = path
+        .as_deref()
+        .and_then(launcher_store)
+        .and_then(|store| store.get("excluded").and_then(serde_json::Value::as_array).cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|folder| folder.as_str().map(String::from))
+        .collect();
+    row.set_expanded(!excluded.is_empty());
+    for folder in excluded {
+        add_excluded(&row, path.clone(), folder);
+    }
+    let add = gtk::Button::builder().label("加入…").valign(gtk::Align::Center).build();
+    add.connect_clicked(glib::clone!(
+        #[weak]
+        row,
+        move |button| {
+            let dialog = gtk::FileDialog::builder().title("選擇不搜尋的資料夾").build();
+            let parent = button.root().and_downcast::<gtk::Window>();
+            let path = path.clone();
+            dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |file| {
+                let Some(folder) = file.ok().and_then(|file| file.path()) else { return };
+                let folder = folder.display().to_string();
+                let Some(path) = path else { return };
+                let mut added = false;
+                edit_launcher_store(&path, |store| added = set_excluded(store, &folder, true));
+                if added {
+                    add_excluded(&row, Some(path), folder);
+                    row.set_expanded(true);
+                }
+            });
+        }
+    ));
+    row.add_suffix(&add);
+    row
+}
+
+/// A folder left out, as a row in `list` whose button takes it out of the list again.
+fn add_excluded(list: &adw::ExpanderRow, path: Option<PathBuf>, folder: String) {
+    let row = adw::ActionRow::builder().title(&folder).build();
+    let remove = gtk::Button::builder()
+        .icon_name("list-remove-symbolic")
+        .tooltip_text("移除")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    remove.update_property(&[gtk::accessible::Property::Label("移除")]);
+    remove.connect_clicked(glib::clone!(
+        #[weak]
+        list,
+        #[weak]
+        row,
+        move |_| {
+            if let Some(path) = &path {
+                edit_launcher_store(path, |store| {
+                    set_excluded(store, &folder, false);
+                });
+            }
+            list.remove(&row);
+        }
+    ));
+    row.add_suffix(&remove);
+    list.add_row(&row);
+}
+
+/// Puts `folder` in the launcher's `excluded`, or takes it out; whether it was added.
+fn set_excluded(store: &mut serde_json::Map<String, serde_json::Value>, folder: &str, left_out: bool) -> bool {
+    let mut folders: Vec<serde_json::Value> =
+        store.get("excluded").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let had = folders.iter().any(|kept| kept == folder);
+    folders.retain(|kept| kept != folder);
+    if left_out {
+        folders.push(folder.into());
+    }
+    if folders.is_empty() {
+        store.remove("excluded");
+    } else {
+        store.insert("excluded".into(), folders.into());
+    }
+    left_out && !had
 }
 
 /// Whether Spotlight sends what is typed to Google for its suggestions, kept as the
@@ -3983,6 +4074,16 @@ mod tests {
         super::set_suggestions(&path, false);
         assert_eq!(read(), "{ not json");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folders_left_out_are_added_once_and_taken_out() {
+        let mut store = serde_json::Map::new();
+        assert!(super::set_excluded(&mut store, "/home/me/Private", true));
+        assert!(!super::set_excluded(&mut store, "/home/me/Private", true));
+        assert_eq!(store["excluded"], serde_json::json!(["/home/me/Private"]));
+        super::set_excluded(&mut store, "/home/me/Private", false);
+        assert!(!store.contains_key("excluded"));
     }
 
     #[test]

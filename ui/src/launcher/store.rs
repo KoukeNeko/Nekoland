@@ -2,7 +2,10 @@
 //! quicklinks, notes, the aliases given to what it finds and how often each was used, and
 //! the clipboard's history, which `--remember-clipboard` adds to as things are copied.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 // The same folder Calendar keeps its events in, with a relative XDG_DATA_HOME passed over as
 // the spec says.
@@ -62,6 +65,10 @@ pub struct Store {
     /// What was searched for, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<String>,
+    /// Folders left out of what is found, as Spotlight's Search Privacy leaves them out;
+    /// Settings' 隱私 page adds and removes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<PathBuf>,
 }
 
 const SEARCHES_KEPT: usize = 20;
@@ -152,6 +159,11 @@ impl Store {
         self.recent.insert(0, query.to_string());
         self.recent.truncate(SEARCHES_KEPT);
         self.save();
+    }
+
+    /// Whether `path` is in a folder left out, or is one.
+    pub fn left_out(&self, path: &Path) -> bool {
+        self.excluded.iter().any(|folder| path.starts_with(folder))
     }
 }
 

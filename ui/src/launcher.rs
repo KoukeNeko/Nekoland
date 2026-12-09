@@ -612,7 +612,7 @@ impl State {
         contained
             .hits
             .iter()
-            .filter(|hit| keep(&hit.path) && !shown(&hit.path))
+            .filter(|hit| keep(&hit.path) && !shown(&hit.path) && !self.store.left_out(&hit.path))
             .map(|hit| Self::file_found(&hit.path, false).subtitle(&hit.snippet).accessory("檔案內容"))
             .collect()
     }
@@ -1926,7 +1926,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     launcher.set_glass_opacity(look.glass_opacity);
 
     let weak = launcher.as_weak();
-    let files = files::index(move || {
+    let store = store::Store::load();
+    let files = files::index(store.excluded.clone(), move || {
         let _ = weak.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
     });
     let state = Rc::new(RefCell::new(State {
@@ -1936,7 +1937,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         icons: HashMap::new(),
         no_icon,
         languages: apps::languages(),
-        store: store::Store::load(),
+        store,
         clipboard: Vec::new(),
         emoji: None,
         files,

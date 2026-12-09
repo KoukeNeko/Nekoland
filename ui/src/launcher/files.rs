@@ -23,8 +23,9 @@ pub struct File {
 /// The files found, empty until the walk ends.
 pub type Index = Arc<Mutex<Vec<File>>>;
 
-/// Starts walking the home folder; `done` is called on the walk's thread when it ends.
-pub fn index(done: impl FnOnce() + Send + 'static) -> Index {
+/// Starts walking the home folder, but not the folders `excluded`; `done` is called on the
+/// walk's thread when it ends.
+pub fn index(excluded: Vec<PathBuf>, done: impl FnOnce() + Send + 'static) -> Index {
     let index: Index = Arc::default();
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return index;
@@ -32,14 +33,16 @@ pub fn index(done: impl FnOnce() + Send + 'static) -> Index {
     let filling = index.clone();
     std::thread::spawn(move || {
         let mut found = Vec::new();
-        walk(&home, 0, &mut found);
+        if !excluded.iter().any(|folder| home.starts_with(folder)) {
+            walk(&home, 0, &excluded, &mut found);
+        }
         *filling.lock().unwrap() = found;
         done();
     });
     index
 }
 
-fn walk(dir: &Path, depth: usize, found: &mut Vec<File>) {
+fn walk(dir: &Path, depth: usize, excluded: &[PathBuf], found: &mut Vec<File>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -55,10 +58,33 @@ fn walk(dir: &Path, depth: usize, found: &mut Vec<File>) {
             continue;
         };
         let path = entry.path();
+        if excluded.contains(&path) {
+            continue;
+        }
         found.push(File { name: name.to_lowercase(), folder: kind.is_dir(), path: path.clone() });
         if kind.is_dir() && depth < DEEPEST && !SKIPPED.contains(&name.as_str()) {
-            walk(&path, depth + 1, found);
+            walk(&path, depth + 1, excluded, found);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_left_out_are_not_walked() {
+        let home = std::env::temp_dir().join(format!("nekoland-walk-{}", std::process::id()));
+        for folder in ["Documents/plans", "Private/taxes"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+            std::fs::write(home.join(folder).join("notes.txt"), "").unwrap();
+        }
+        let mut found = Vec::new();
+        walk(&home, 0, &[home.join("Private")], &mut found);
+        let names: Vec<_> = found.iter().map(|file| file.path.strip_prefix(&home).unwrap().to_owned()).collect();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(names.contains(&PathBuf::from("Documents/plans/notes.txt")));
+        assert!(!names.iter().any(|name| name.starts_with("Private")));
     }
 }
 
