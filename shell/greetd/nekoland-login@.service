@@ -1,0 +1,13 @@
+[Unit]
+Description=Nekoland login window for switching users (%i)
+Documentation=man:greetd(1)
+After=systemd-user-sessions.service plymouth-quit-wait.service
+
+[Service]
+# greetd on the next free console, showing Nekoland's login window; whoever logs in there has
+# their session on that console, beside the one switched from.
+ExecStart=/usr/sbin/greetd --config /etc/greetd/nekoland-switch.toml
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+TimeoutStopSec=30s
+KeyringMode=shared

@@ -552,6 +552,7 @@ fn run_commands(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             }
         }
         "lock" => state.lock_screen(),
+        "switch-user" => state.switch_user(),
         open if open.starts_with("lock-open ") => state.open_from_lock(&open["lock-open ".len()..]),
         "sleep" => state.sleep(),
         "workspace-add" => {

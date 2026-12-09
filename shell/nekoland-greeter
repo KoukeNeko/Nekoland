@@ -1,0 +1,6 @@
+#!/bin/sh
+# The login window greetd shows, as its own user: Nekoland's, its log in the journal. Should it
+# fail, as with no display it can drive, the text login greetd comes with takes its place, so
+# that the computer can still be logged in to.
+systemd-cat -t nekoland-greeter /usr/local/bin/nekoland --greeter && exit 0
+exec agreety --cmd /usr/local/bin/nekoland-session

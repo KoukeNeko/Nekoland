@@ -863,6 +863,7 @@ impl Nekoland {
             "drop-down-terminal" => config::spawn(DROP_DOWN_TERMINAL),
             "settings" => config::spawn("nekoland-settings"),
             "lock" => self.lock_screen(),
+            "switch-user" => self.switch_user(),
             "projection" => self.next_projection(),
             "menu-bar" => self.open_first_menu(),
             "dock" => self.focus_dock(),

@@ -32,13 +32,14 @@
 //! reader knows unlocks as the password does.
 
 mod draw;
+mod greet;
 mod pam;
 mod pin;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -94,6 +95,83 @@ const PASSWORD_ROOM: usize = 256;
 const SHAKE: Duration = Duration::from_millis(360);
 /// How often the screens are drawn again while something moves.
 const FRAME: Duration = Duration::from_millis(16);
+
+/// `nekoland-lock --greeter`: the login window greetd shows, in `nekoland --greeter`.
+const GREETER_FLAG: &str = "--greeter";
+static GREETING: AtomicBool = AtomicBool::new(false);
+/// The login window's look, in the lock's keys, as no one's own configuration is its.
+const GREETER_CONFIG: &str = "/etc/nekoland/greeter.toml";
+/// Its wallpaper unless that says, the example configuration's.
+const GREETER_WALLPAPER: &str = "/usr/share/backgrounds/warty-final-ubuntu.png";
+/// What a login window for switching users is started with; there being one, the lock offers
+/// 切換使用者.
+const SWITCH_CONFIG: &str = "/etc/greetd/nekoland-switch.toml";
+
+/// The login window's people, and who is chosen.
+struct Greeter {
+    people: Vec<greet::Person>,
+    faces: Vec<draw::Face>,
+    chosen: Option<usize>,
+    /// The one the arrow keys are on.
+    focused: usize,
+    /// The sessions running at the seat, by user ID, as logind last said.
+    sessions: Vec<(u32, String)>,
+}
+
+impl Greeter {
+    fn new() -> Self {
+        let people = greet::people();
+        let faces = people
+            .iter()
+            .map(|person| draw::Face {
+                name: person.name.clone(),
+                picture: greet::picture_file(person).and_then(|path| load_picture(&path, draw::FACE)),
+                logged_in: false,
+            })
+            .collect();
+        let mut greeter = Self { people, faces, chosen: None, focused: 0, sessions: Vec::new() };
+        greeter.read_sessions();
+        // Alone, the one person is chosen, their field ready, as macOS has it.
+        if greeter.people.len() == 1 && !greeter.faces[0].logged_in {
+            greeter.chosen = Some(0);
+        }
+        greeter
+    }
+
+    /// Who is logged in, as logind says now; whether that changed.
+    fn read_sessions(&mut self) -> bool {
+        let sessions = greet::sessions().unwrap_or_else(|err| {
+            eprintln!("nekoland-lock: sessions: {err}");
+            Vec::new()
+        });
+        if sessions == self.sessions {
+            return false;
+        }
+        self.sessions = sessions;
+        for (person, face) in self.people.iter().zip(&mut self.faces) {
+            face.logged_in = self.sessions.iter().any(|(uid, _)| *uid == person.uid);
+        }
+        true
+    }
+
+    fn session_of(&self, at: usize) -> Option<String> {
+        let uid = self.people.get(at)?.uid;
+        self.sessions.iter().find(|(of, _)| *of == uid).map(|(_, id)| id.clone())
+    }
+}
+
+/// A picture to be shown in a circle `size` points across, made at twice that in pixels.
+fn load_picture(path: &Path, size: f64) -> Option<ImageSurface> {
+    let picture = gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+    let (w, h) = (f64::from(picture.width()), f64::from(picture.height()));
+    let shrink = (2.0 * size / w.min(h)).min(1.0);
+    let picture = picture.scale_simple(
+        ((w * shrink).ceil() as i32).max(1),
+        ((h * shrink).ceil() as i32).max(1),
+        gdk_pixbuf::InterpType::Hyper,
+    )?;
+    draw::pixbuf_surface(&picture)
+}
 
 /// A display's cover.
 struct Screen {
@@ -166,6 +244,8 @@ struct Locker {
     finger: bool,
     /// When the reader last read a finger, and whether it knew it.
     finger_seen: Option<(Instant, bool)>,
+    /// As the login window: whom it shows.
+    greeter: Option<Greeter>,
     exit: bool,
 }
 
@@ -250,6 +330,7 @@ fn main() {
             preview(file, width, height, style.first().map(String::as_str));
         }
     }
+    GREETING.store(args.first().is_some_and(|flag| flag == GREETER_FLAG), Ordering::Relaxed);
     // A core dump of the locker would have the password typed into it.
     // SAFETY: only sets a flag of this process.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
@@ -306,6 +387,7 @@ fn main() {
         dozing: false,
         finger: false,
         finger_seen: None,
+        greeter: GREETING.load(Ordering::Relaxed).then(Greeter::new),
         exit: false,
     };
     WaylandSource::new(conn, queue)
@@ -409,6 +491,10 @@ fn tick_every_second(event_loop: &EventLoop<Locker>, mut shown: String) {
             move |_, _, locker| {
                 let now = clock(&locker.look);
                 let facts = locker.read_facts();
+                // Whoever logged in or out meanwhile, on the login window.
+                if locker.greeter.as_mut().is_some_and(Greeter::read_sessions) {
+                    locker.redraw();
+                }
                 let look = &locker.look;
                 if look.always_on && !locker.dozing && locker.opened.is_none() && locker.last_touch.elapsed() >= look.doze_after {
                     locker.dozing = true;
@@ -434,9 +520,10 @@ fn tick_every_second(event_loop: &EventLoop<Locker>, mut shown: String) {
 #[allow(clippy::too_many_lines)]
 fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
     let home = std::env::var("HOME").unwrap_or_default();
+    let greeting = GREETING.load(Ordering::Relaxed);
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map_or_else(|| PathBuf::from(&home).join(".config"), PathBuf::from);
-    let path = dir.join("nekoland/config.toml");
+    let path = if greeting { PathBuf::from(GREETER_CONFIG) } else { dir.join("nekoland/config.toml") };
     let config: toml::Table = match std::fs::read_to_string(&path) {
         Ok(text) => text.parse().unwrap_or_else(|err| {
             eprintln!("nekoland-lock: {}: {err}", path.display());
@@ -471,6 +558,7 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
         .or_else(|| turning.clone())
         .or_else(|| config.get("wallpaper").and_then(toml::Value::as_str).map(str::to_string))
         .or_else(|| started.map(str::to_string))
+        .or_else(|| greeting.then(|| GREETER_WALLPAPER.to_string()))
         .filter(|_| flag("lock_wallpaper"))
         .and_then(|path| {
             let path = path.replacen('~', &home, 1);
@@ -602,7 +690,9 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
         always_on_widgets: config.get("lock_always_on_widgets").and_then(toml::Value::as_bool).unwrap_or(false),
         always_on_stickers: config.get("lock_always_on_stickers").and_then(toml::Value::as_bool).unwrap_or(false),
         always_on_brightness: number("lock_always_on_brightness", 100.0).clamp(20.0, 100.0) / 100.0,
-        fingerprint: config.get("lock_fingerprint").and_then(toml::Value::as_bool).unwrap_or(true),
+        // shortcut: the login window takes only passwords; read each person's fingers once
+        // it is asked to log in with one.
+        fingerprint: !greeting && config.get("lock_fingerprint").and_then(toml::Value::as_bool).unwrap_or(true),
         finger_effect: match word("lock_fingerprint_effect") {
             "none" => draw::FingerEffect::None,
             "glow" => draw::FingerEffect::Glow,
@@ -668,6 +758,7 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
         message_opacity: number("lock_message_opacity", 100.0).clamp(10.0, 100.0) / 100.0,
         show_name: flag("lock_show_name"),
         power_buttons: flag("lock_power_buttons"),
+        switch_user: !greeting && locking && Path::new(SWITCH_CONFIG).exists(),
         shortcuts_unlocked: config.get("lock_shortcuts_unlocked").and_then(toml::Value::as_bool).unwrap_or(false),
         shortcuts: config
             .get("lock_shortcuts")
@@ -1242,10 +1333,15 @@ impl Locker {
             screen.media.clear();
         } else if let (Ok(cr), Some(locked)) = (Context::new(&target), &screen.locked) {
             let subject = screen.subject.as_ref();
+            let greeter = self.greeter.as_ref();
             let words = |cr: &Context| {
                 cr.save().ok();
                 cr.scale(scale, scale);
-                let media = draw::words(cr, &self.look, &moment, f64::from(width), f64::from(height), subject);
+                let (w, h) = (f64::from(width), f64::from(height));
+                let media = match greeter {
+                    Some(greeter) => draw::login(cr, &self.look, &moment, &greeter.faces, greeter.chosen, greeter.focused, w, h),
+                    None => draw::words(cr, &self.look, &moment, w, h, subject),
+                };
                 cr.restore().ok();
                 media
             };
@@ -1401,10 +1497,53 @@ impl Locker {
             Button::Sleep => start("nekoland", &["msg", "sleep"]),
             Button::Restart => start("systemctl", &["reboot"]),
             Button::PowerOff => start("systemctl", &["poweroff"]),
+            Button::SwitchUser => start("nekoland", &["msg", "switch-user"]),
+            Button::Person(at) => self.choose(at),
+            Button::Back => self.back(),
         }
     }
 
+    /// On the login window: someone logged in already is switched to, their own lock asking
+    /// for the password; anyone else is asked for it here.
+    fn choose(&mut self, at: usize) {
+        let Some(greeter) = self.greeter.as_mut() else { return };
+        greeter.read_sessions();
+        let mut failed = false;
+        if let Some(session) = greeter.session_of(at) {
+            if let Err(err) = greet::switch_to(&session) {
+                eprintln!("nekoland-lock: switching to session {session}: {err}");
+                failed = true;
+            }
+            // Back to the row for whoever comes to this login window next.
+            greeter.chosen = None;
+        } else if greeter.people.get(at).is_some() {
+            greeter.chosen = Some(at);
+            greeter.focused = at;
+        }
+        self.error = failed.then(|| ("無法切換", Instant::now()));
+        self.password.clear();
+        self.redraw();
+        if failed {
+            self.animate();
+        }
+    }
+
+    /// On the login window: back to everyone, from the one chosen.
+    fn back(&mut self) {
+        let Some(greeter) = self.greeter.as_mut().filter(|greeter| greeter.people.len() > 1) else { return };
+        greeter.chosen = None;
+        self.password.clear();
+        self.error = None;
+        self.redraw();
+    }
+
     fn submit(&mut self) {
+        if let Some(greeter) = self.greeter.as_ref() {
+            match greeter.chosen.and_then(|at| greeter.people.get(at)) {
+                Some(person) => self.user = person.login.clone(),
+                None => return self.choose(greeter.focused),
+            }
+        }
         if self.password.is_empty() || self.checking.is_some() {
             return;
         }
@@ -1413,6 +1552,15 @@ impl Locker {
         let user = self.user.clone();
         // Its dots stay, dimmed, while it is checked.
         self.checking = Some(password.chars().count());
+        if self.greeter.is_some() {
+            // greetd checks it, and starts the session once this has gone.
+            std::thread::spawn(move || {
+                let _ = sender.send(greet::log_in(&user, &password));
+                pam::wipe(password);
+            });
+            self.when_checked(receiver);
+            return self.redraw();
+        }
         let tries = self.pin_tries.clone();
         std::thread::spawn(move || {
             // Digits, with a PIN set and tries left, are tried as the PIN first; then, being
@@ -1535,8 +1683,20 @@ impl KeyboardHandler for Locker {
         if self.checking.is_some() || self.opened.is_some() {
             return;
         }
+        // The login window's row: the arrows go along it, Return chooses; nothing is typed.
+        if let Some(greeter) = self.greeter.as_mut().filter(|greeter| greeter.chosen.is_none()) {
+            let last = greeter.people.len().saturating_sub(1);
+            match event.keysym {
+                Keysym::Left => greeter.focused = greeter.focused.saturating_sub(1),
+                Keysym::Right => greeter.focused = (greeter.focused + 1).min(last),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => return self.submit(),
+                _ => return,
+            }
+            return self.redraw();
+        }
         match event.keysym {
             Keysym::Return | Keysym::KP_Enter => return self.submit(),
+            Keysym::Escape if self.greeter.is_some() && self.password.is_empty() => return self.back(),
             Keysym::BackSpace => {
                 self.password.pop();
             }

@@ -1,0 +1,13 @@
+# A login window for switching users, which nekoland-login@.service starts on the next free
+# console when someone chooses 切換使用者 and none is waiting at the seat already.
+[terminal]
+vt = "next"
+switch = true
+
+[general]
+# nekoland-session reads it.
+source_profile = false
+
+[default_session]
+command = "/usr/local/bin/nekoland-greeter"
+user = "_greetd"

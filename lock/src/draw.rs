@@ -238,12 +238,15 @@ pub struct Look {
     /// Whether they open over the lock at once, rather than once the password is given.
     pub shortcuts_unlocked: bool,
     pub power_buttons: bool,
+    /// Whether the foot has 切換使用者, which shows the login window: there is one to show.
+    pub switch_user: bool,
 }
 
 /// What can be pressed on the lock.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Button {
     Shortcut(usize),
+    SwitchUser,
     Sleep,
     Restart,
     PowerOff,
@@ -251,6 +254,17 @@ pub enum Button {
     Previous,
     PlayPause,
     Next,
+    /// On the login window: someone in the row, and going back to it.
+    Person(usize),
+    Back,
+}
+
+/// Someone on the login window.
+pub struct Face {
+    pub name: String,
+    pub picture: Option<ImageSurface>,
+    /// Logged in already: chosen, the login window switches to their session.
+    pub logged_in: bool,
 }
 
 /// A button's centre and radius, in points.
@@ -260,8 +274,9 @@ pub type Hit = (Button, f64, f64, f64);
 pub const ROW_SHORTCUTS: usize = 6;
 const CORNER_SHORTCUTS: usize = 2;
 
-/// The power buttons, with what is written under each.
+/// The power buttons, and 切換使用者 before them, with what is written under each.
 const POWER: [(Button, &str); 3] = [(Button::Sleep, "睡眠"), (Button::Restart, "重新開機"), (Button::PowerOff, "關機")];
+const SWITCH_USER: &str = "切換使用者";
 const SHORTCUT_RADIUS: f64 = 26.0;
 const POWER_RADIUS: f64 = 18.0;
 /// The room at the screen's edges, and between the field, its note under it, and the
@@ -292,17 +307,22 @@ fn lowest_field(look: &Look, width: f64, height: f64) -> f64 {
 pub fn buttons(look: &Look, width: f64, height: f64) -> Vec<Hit> {
     let mut found = Vec::new();
     let power_y = height - EDGE - LABEL_HEIGHT - LABEL_GAP - POWER_RADIUS;
-    if look.power_buttons {
-        const GAP: f64 = 76.0;
-        for (i, (button, _)) in POWER.iter().enumerate() {
-            found.push((*button, width / 2.0 + (i as f64 - 1.0) * GAP, power_y, POWER_RADIUS));
-        }
+    let row: Vec<Button> = look
+        .switch_user
+        .then_some(Button::SwitchUser)
+        .into_iter()
+        .chain(POWER.iter().map(|(button, _)| *button).filter(|_| look.power_buttons))
+        .collect();
+    const POWER_GAP: f64 = 76.0;
+    for (i, button) in row.iter().enumerate() {
+        let x = width / 2.0 + (i as f64 - (row.len() as f64 - 1.0) / 2.0) * POWER_GAP;
+        found.push((*button, x, power_y, POWER_RADIUS));
     }
     let shown = |limit: usize| look.shortcuts.iter().enumerate().take(limit).filter(|(_, (app, _))| !app.is_empty());
     const STEP: f64 = 2.0 * SHORTCUT_RADIUS + 20.0;
     match look.shortcuts_layout {
         Shortcuts::Row => {
-            let above = if look.power_buttons { power_y - POWER_RADIUS - 20.0 } else { height - EDGE };
+            let above = if row.is_empty() { height - EDGE } else { power_y - POWER_RADIUS - 20.0 };
             let y = above - SHORTCUT_RADIUS;
             let count = shown(ROW_SHORTCUTS).count() as f64;
             for (i, (at, _)) in shown(ROW_SHORTCUTS).enumerate() {
@@ -373,7 +393,7 @@ fn draw_buttons(cr: &Context, look: &Look, moment: &Moment, width: f64, height: 
             power => {
                 set(cr, INK, 0.9);
                 power_icon(cr, power, cx, cy);
-                let label = POWER.iter().find(|(b, _)| *b == power).map_or("", |(_, label)| label);
+                let label = POWER.iter().find(|(b, _)| *b == power).map_or(SWITCH_USER, |(_, label)| label);
                 set(cr, INK, 0.74);
                 centred(cr, &text(cr, look, label, 12.0, MEDIUM), cx, cy + r + LABEL_GAP);
             }
@@ -399,6 +419,14 @@ fn power_icon(cr: &Context, button: Button, cx: f64, cy: f64) {
             cr.set_fill_rule(cairo::FillRule::EvenOdd);
             let _ = cr.fill();
             cr.restore().ok();
+        }
+        Button::SwitchUser => {
+            // Someone: a head over shoulders.
+            cr.arc(cx, cy - 3.2, 3.6, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+            cr.arc(cx, cy + 8.2, 7.0, PI * 1.15, PI * 1.85);
+            cr.close_path();
+            let _ = cr.fill();
         }
         Button::Restart => {
             cr.arc(cx, cy, 6.5, -PI * 0.35, PI * 1.45);
@@ -656,10 +684,15 @@ pub const PICTURE_LARGEST: f64 = 56.0;
 
 /// The person's picture in a circle `size` across, or their initial on the accent.
 fn picture(cr: &Context, look: &Look, x: f64, y: f64, size: f64) {
+    portrait(cr, look, look.picture.as_ref(), &look.name, x, y, size);
+}
+
+/// `picture` in a circle `size` across, or `name`'s initial on the accent.
+fn portrait(cr: &Context, look: &Look, picture: Option<&ImageSurface>, name: &str, x: f64, y: f64, size: f64) {
     cr.save().ok();
     cr.arc(x + size / 2.0, y + size / 2.0, size / 2.0, 0.0, 2.0 * PI);
     cr.clip();
-    let shown = look.picture.as_ref().and_then(|picture| {
+    let shown = picture.and_then(|picture| {
         let (w, h) = (f64::from(picture.width()), f64::from(picture.height()));
         let cover = (size / w).max(size / h);
         // Centred on the circle.
@@ -672,7 +705,7 @@ fn picture(cr: &Context, look: &Look, x: f64, y: f64, size: f64) {
         set(cr, look.accent, 1.0);
         let _ = cr.paint();
         set(cr, PAPER, 1.0);
-        let initial: String = look.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
         let layout = text(cr, look, &initial, size * 0.4, pango::Weight::Bold);
         let (_, extent) = layout.pixel_extents();
         centred(cr, &layout, x + size / 2.0, y + (size - f64::from(extent.height())) / 2.0);
@@ -1159,6 +1192,96 @@ pub fn words(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64
         let _ = cr.set_source_surface(layer, 0.0, 0.0);
         let _ = cr.paint();
         cr.restore().ok();
+    }
+    draw_buttons(cr, look, moment, width, height);
+    hits
+}
+
+/// How large a face is in the login window's row, and chosen; how far apart they stand.
+pub const FACE: f64 = 92.0;
+const FACE_CHOSEN: f64 = 108.0;
+const FACE_STEP: f64 = 140.0;
+const BACK_RADIUS: f64 = 15.0;
+
+/// The login window, as macOS's: the date and time above; the people in a row under them, the
+/// one the keys are on ringed, or the one chosen with the field for their password and a
+/// button back to the row; the power buttons at the foot. What can be pressed, besides those.
+pub fn login(cr: &Context, look: &Look, moment: &Moment, faces: &[Face], chosen: Option<usize>, focused: usize, width: f64, height: f64) -> Vec<Hit> {
+    let cx = width / 2.0;
+    let mut y = height * 0.1;
+    if look.show_date {
+        set(cr, INK, 0.8);
+        y += centred(cr, &text(cr, look, moment.date, 19.0, MEDIUM), cx, y);
+    }
+    let size = (width * 0.075).min(height * 0.13).min(104.0) * look.clock_scale;
+    let time = clock_text(cr, look, moment.time, size);
+    let w = width_of(&time);
+    clock_ink(cr, look, INK, 1.0, cx - w / 2.0, cx + w / 2.0);
+    centred(cr, &time, cx, y);
+
+    let mut hits = Vec::new();
+    let tall = |layout: &pango::Layout| f64::from(layout.pixel_extents().1.height());
+    match chosen.and_then(|at| Some((at, faces.get(at)?))) {
+        None => {
+            let count = faces.len().max(1) as f64;
+            let step = FACE_STEP.min((width - 2.0 * EDGE) / count);
+            let size = FACE.min(step - 28.0);
+            let top = height * 0.52 - size / 2.0;
+            for (i, face) in faces.iter().enumerate() {
+                let x = cx + (i as f64 - (count - 1.0) / 2.0) * step;
+                if i == focused && faces.len() > 1 {
+                    cr.new_path();
+                    cr.arc(x, top + size / 2.0, size / 2.0 + 5.0, 0.0, 2.0 * PI);
+                    set(cr, INK, 0.7);
+                    cr.set_line_width(2.0);
+                    let _ = cr.stroke();
+                }
+                portrait(cr, look, face.picture.as_ref(), &face.name, x - size / 2.0, top, size);
+                set(cr, INK, 1.0);
+                let name = line(cr, look, &face.name, 15.0, MEDIUM, step - 8.0);
+                name.set_alignment(pango::Alignment::Center);
+                let name_top = top + size + 12.0;
+                cr.move_to(x - (step - 8.0) / 2.0, name_top);
+                pangocairo::functions::show_layout(cr, &name);
+                if face.logged_in {
+                    set(cr, INK, 0.62);
+                    centred(cr, &text(cr, look, "已登入", 12.0, MEDIUM), x, name_top + tall(&name) + 3.0);
+                }
+                hits.push((Button::Person(i), x, top + size / 2.0, size / 2.0 + 10.0));
+            }
+        }
+        Some((_, face)) => {
+            let top = height * 0.5 - FACE_CHOSEN;
+            portrait(cr, look, face.picture.as_ref(), &face.name, cx - FACE_CHOSEN / 2.0, top, FACE_CHOSEN);
+            set(cr, INK, 1.0);
+            let name = text(cr, look, &face.name, 17.0, MEDIUM);
+            let name_top = top + FACE_CHOSEN + 12.0;
+            centred(cr, &name, cx, name_top);
+            let field_top = name_top + tall(&name) + 14.0;
+            field(cr, look, moment, cx - FIELD_WIDTH / 2.0, field_top, FIELD_WIDTH, false);
+            // 取消, under the field and its note, as macOS's round button is.
+            let by = field_top + FIELD_HEIGHT + NOTE_ROOM + 14.0 + BACK_RADIUS;
+            if faces.len() > 1 {
+                cr.new_path();
+                cr.arc(cx, by, BACK_RADIUS, 0.0, 2.0 * PI);
+                set(cr, INK, 0.13);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+                set(cr, INK, 0.9);
+                cr.set_line_width(1.6);
+                cr.set_line_cap(cairo::LineCap::Round);
+                for (dx, dy) in [(1.0, 1.0), (1.0, -1.0)] {
+                    cr.move_to(cx - 4.5 * dx, by - 4.5 * dy);
+                    cr.line_to(cx + 4.5 * dx, by + 4.5 * dy);
+                }
+                let _ = cr.stroke();
+                set(cr, INK, 0.74);
+                centred(cr, &text(cr, look, "取消", 12.0, MEDIUM), cx, by + BACK_RADIUS + LABEL_GAP);
+                hits.push((Button::Back, cx, by, BACK_RADIUS + 4.0));
+            }
+        }
     }
     draw_buttons(cr, look, moment, width, height);
     hits

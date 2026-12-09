@@ -106,6 +106,9 @@ struct Udev {
     pending: HashSet<crtc::Handle>,
     /// The outputs with a timer set to look again for something new to draw.
     retrying: HashSet<crtc::Handle>,
+    /// Another session has the display, as another user switched to; nothing is drawn until
+    /// it comes back, which draws everything again.
+    paused: bool,
     /// When each output last had nothing new to draw, and whether a draw is held back until
     /// a refresh after it.
     empty: HashMap<crtc::Handle, (Instant, bool)>,
@@ -200,6 +203,7 @@ pub fn init_udev(
         dark: HashSet::new(),
         pending: HashSet::new(),
         retrying: HashSet::new(),
+        paused: false,
         empty: HashMap::new(),
         last_drawn: Instant::now(),
         locked_pending: HashSet::new(),
@@ -459,13 +463,16 @@ fn watch_seat(
     handle.insert_source(notifier, move |event, _, data| match event {
         SessionEvent::PauseSession => {
             libinput.suspend();
-            udev.borrow_mut().manager.pause();
+            let mut backend = udev.borrow_mut();
+            backend.manager.pause();
+            backend.paused = true;
         }
         SessionEvent::ActivateSession => {
             if libinput.resume().is_err() {
                 warn!("libinput did not resume");
             }
             let mut backend = udev.borrow_mut();
+            backend.paused = false;
             if let Err(err) = backend.manager.lock().activate(false) {
                 warn!("could not take the display back: {err}");
             }
@@ -504,7 +511,7 @@ fn render(
 ) {
     // Its vblank draws it next, or the timer holding it back.
     let held = udev.borrow().empty.get(&crtc).is_some_and(|(_, held)| *held);
-    if held || udev.borrow().pending.contains(&crtc) {
+    if held || udev.borrow().paused || udev.borrow().pending.contains(&crtc) {
         return;
     }
     // After a frame with nothing new, the next waits a refresh, as a shown frame waits for

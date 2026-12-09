@@ -102,6 +102,8 @@ pub enum Command {
     Restart,
     ShutDown,
     Lock,
+    /// The login window, over this session locked, as macOS's fast user switching.
+    SwitchUser,
     LogOut,
     /// One of the actions the active application exports, by name.
     Action(String),
@@ -2602,7 +2604,9 @@ impl Nekoland {
                 Entry::item("關機⋯", Command::ShutDown),
                 Entry::separator(),
                 Entry::item("鎖定螢幕", Command::Lock).shortcut(&self.shortcut_label("lock")),
-                Entry::item("登出⋯", Command::LogOut),
+                // Only where there is a login window to switch to.
+                Entry::item("切換使用者⋯", Command::SwitchUser).enabled(!self.remote && crate::login::can_switch_user()),
+                Entry::item(crate::login::log_out_label(), Command::LogOut),
             ],
             Source::App => self.app_entries(&actions, &name),
             Source::AppMenu(index) => self
@@ -3218,6 +3222,7 @@ impl Nekoland {
             Command::Sleep => self.sleep(),
             Command::LowPower(on) => self.set_low_power(on),
             Command::Lock => self.lock_screen(),
+            Command::SwitchUser => self.switch_user(),
             // Asked first, in a dialog of its own: these lose what is not saved.
             Command::Settings => config::spawn_asked("nekoland-settings"),
             Command::SettingsPage(page) => config::spawn_asked(&format!("NEKOLAND_SETTINGS_PAGE={page} nekoland-settings")),
@@ -3345,6 +3350,7 @@ impl Nekoland {
             Command::Sleep
             | Command::LowPower(_)
             | Command::Lock
+            | Command::SwitchUser
             | Command::Settings
             | Command::SettingsPage(_)
             | Command::Restart

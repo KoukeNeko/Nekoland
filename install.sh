@@ -50,6 +50,10 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 openrgb"
 # Intel's video decoding, for the GPUs Intel makes, which are on amd64 only; Mesa's covers the rest.
 [ "$(dpkg --print-architecture)" != amd64 ] || run_packages="$run_packages intel-media-va-driver"
+# The login window, greetd's, and AccountsService, which keeps the pictures it shows; not under
+# WSL, whose consoles are never shown.
+login_window_possible() { booted_with_systemd && [ -e /dev/tty1 ] && ! grep -qi microsoft /proc/sys/kernel/osrelease; }
+! login_window_possible || run_packages="$run_packages greetd accountsservice"
 
 # dbus-user-session needs systemd to be what boots, which starts the session's bus; without
 # it the bus is started with Nekoland by dbus-run-session, which dbus-daemon has.
@@ -153,6 +157,14 @@ if booted_with_systemd && [ -e /etc/systemd/system/getty@tty1.service.d/nekoland
     sudo /usr/local/bin/nekoland-settings --autologin-refresh "$USER" \
         "${XDG_STATE_HOME:-$HOME/.local/state}/nekoland/locked" ||
         echo "The first console's autologin was not updated: turn 自動登入 off and on in Settings." >&2
+fi
+# Nekoland's login window on the first console, with 切換使用者, from the next start on; its
+# autologin is the one above.
+login_window=false
+if login_window_possible && [ -x /usr/sbin/greetd ]; then
+    say "Installing the login window"
+    sudo sh "$src/shell/install-login-window.sh" "$src"
+    login_window=true
 fi
 # The commit installed and the checkout it came from, which Settings and Market update from.
 sudo install -d /usr/local/share/nekoland
@@ -314,13 +326,14 @@ marker="# Nekoland: started by logging in on the first console"
 # A zsh login reads ~/.zprofile, not ~/.profile.
 profiles="$HOME/.profile"
 [ "$(basename "$(getent passwd "$(id -un)" | cut -d: -f7)")" != zsh ] || profiles="$profiles $HOME/.zprofile"
+# The login window's session reads it too, and starts Nekoland itself (shell/nekoland-session).
 for profile in $profiles; do
 say "Starting Nekoland from $profile on tty1"
 touch "$profile"
 sed -i "/^$marker\$/,/^fi\$/d" "$profile"
 cat >>"$profile" <<EOF
 $marker
-if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -z "\${DISPLAY:-}" ] && [ "\$(tty)" = /dev/tty1 ]; then
+if [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -z "\${DISPLAY:-}" ] && [ -z "\${NEKOLAND_SESSION:-}" ] && [ "\$(tty)" = /dev/tty1 ]; then
     mkdir -p "\$HOME/.local/state"
     mv -f "\$HOME/.local/state/nekoland.log" "\$HOME/.local/state/nekoland.log.old" 2>/dev/null
     if ! nekoland >"\$HOME/.local/state/nekoland.log" 2>&1; then
@@ -349,7 +362,9 @@ if command -v netplan >/dev/null && [ "$(sudo netplan get renderer)" != NetworkM
     fi
 fi
 
-if [ -e /dev/tty1 ]; then
+if $login_window; then
+    say "Done. Nekoland's login window shows on the first console from the next start on.$network_note"
+elif [ -e /dev/tty1 ]; then
     say "Done. Log in on the first console (Ctrl+Alt+F1) to start Nekoland, or run nekoland there.$network_note"
 else
     # As in unkernel's guest, which has no consoles to switch to, and whose shells name the

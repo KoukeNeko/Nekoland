@@ -455,6 +455,7 @@ impl SessionLockHandler for Nekoland {
         // shortcut: confirmed before the next frame, the first without windows, is shown;
         // wait for that frame's presentation if a locker relies on it.
         confirmation.lock();
+        self.locked_for_switch();
         // Sleep waits for the lock to be on the displays too, or they would wake showing the
         // windows until they are next drawn.
         if self.sleep_asked.take().is_some_and(|at| at.elapsed() < SLEEP_LOCK_WAIT) {
@@ -471,6 +472,11 @@ impl SessionLockHandler for Nekoland {
     }
 
     fn unlock(&mut self) {
+        if self.greeter {
+            // Someone logged in: greetd starts their session once the login window is gone.
+            tracing::info!("logged in; the login window ends");
+            self.loop_signal.stop();
+        }
         self.lock = None;
         self.lighting.locked(false);
         self.unshown_locked = None;

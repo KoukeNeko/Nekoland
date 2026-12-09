@@ -3341,6 +3341,7 @@ dependencies = [
  "nekoland-calendar-data",
  "pango",
  "pangocairo",
+ "serde_json",
  "smithay-client-toolkit",
  "toml 0.8.23",
  "wayland-client",

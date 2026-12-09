@@ -103,6 +103,11 @@ pub struct Nekoland {
     /// Whether this is the session at the computer, which starts locked again when it ended
     /// locked.
     pub keeps_lock: bool,
+    /// Whether this is the login window greetd shows (`nekoland --greeter`), which ends once
+    /// its locker has logged someone in.
+    pub greeter: bool,
+    /// When 切換使用者 asked for the login window, to be shown once the lock covers the screen.
+    pub switch_user_once_locked: Option<std::time::Instant>,
     /// The shells of Nekoland's own services that read the clipboard, such as the
     /// launcher's history, which need not ask.
     pub clipboard_services: Vec<u32>,
@@ -310,6 +315,8 @@ impl Nekoland {
             battery_recorded: None,
             remote: std::env::var_os("XRDP_SESSION").is_some(),
             keeps_lock: false,
+            greeter: false,
+            switch_user_once_locked: None,
             clipboard_services: Vec::new(),
             night_shift: false,
             night_shift_available: false,

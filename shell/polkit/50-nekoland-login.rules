@@ -1,0 +1,10 @@
+// Fast user switching: whoever sits at the computer may open a login window beside their
+// session, as 切換使用者 does; nothing else of systemd's is let through.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("verb") == "start" &&
+        /^nekoland-login@[0-9]+\.service$/.test(action.lookup("unit") || "") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

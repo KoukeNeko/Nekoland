@@ -1,0 +1,16 @@
+#!/bin/sh
+# The session greetd starts: Nekoland, logging where a login on the first console logs, with the
+# last session's log kept beside it. Started once the login window has someone's password, a
+# session that ended locked starts unlocked, the password just given; logged in by itself
+# (--automatic, Settings' 自動登入), it starts locked, as src/lock.rs marks it.
+if [ "${1:-}" != --automatic ]; then
+    rm -f "${XDG_STATE_HOME:-$HOME/.local/state}/nekoland/locked" "/var/lib/nekoland/$USER/locked"
+fi
+# The login's profile, which greetd is told not to read for it: the lines install.sh adds there
+# for a login on the first console would start Nekoland themselves, without this.
+export NEKOLAND_SESSION=1
+[ ! -f /etc/profile ] || . /etc/profile
+[ ! -f "$HOME/.profile" ] || . "$HOME/.profile"
+mkdir -p "$HOME/.local/state"
+mv -f "$HOME/.local/state/nekoland.log" "$HOME/.local/state/nekoland.log.old" 2>/dev/null
+exec nekoland >"$HOME/.local/state/nekoland.log" 2>&1

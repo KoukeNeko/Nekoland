@@ -36,6 +36,7 @@ mod input;
 mod ipc;
 mod lighting;
 mod lock;
+mod login;
 mod lyric_sources;
 mod lyrics;
 mod qrc;
@@ -99,6 +100,7 @@ const SESSION_TYPE_WAYLAND: &str = "wayland";
 const SESSION_TARGET: &str = "nekoland-session.target";
 /// Runs the compositor for Sunshine, with no display: see `headless`.
 const HEADLESS_FLAG: &str = "--headless";
+const GREETER_FLAG: &str = "--greeter";
 
 /// Without a GPU, GTK 4 draws with OpenGL on llvmpipe, whose buffers and compiled shaders
 /// cost each program of it some 150 MB more than Cairo does (243 MB against 89 MB for the
@@ -170,7 +172,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut data = state;
 
-    listen_to_dbus(&event_loop, &mut data)?;
+    // `--greeter`: the login window greetd runs as its own user before anyone has logged in:
+    // the lock as nekoland-lock's login window over an empty desktop, and nothing else.
+    let greeter = arguments.first().is_some_and(|flag| flag == GREETER_FLAG);
+    let arguments = &arguments[usize::from(greeter)..];
+    data.greeter = greeter;
+    if greeter {
+        data.config.lock = "exec nekoland-lock --greeter".to_string();
+    } else {
+        listen_to_dbus(&event_loop, &mut data)?;
+    }
 
     // `--headless`: a session of its own for Sunshine to stream, beside whatever the
     // computer shows. Inside another session, be a window in it; on a bare console, drive
@@ -180,13 +191,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nested = !headless && (std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some());
     // An xrdp session is Nekoland's own, though it is drawn in the X server xrdp started; a
     // headless one leaves the D-Bus services to the session at the computer.
-    let owns_session = !headless && (!nested || data.remote);
-    data.keeps_lock = !headless && !nested;
+    let owns_session = !greeter && !headless && (!nested || data.remote);
+    data.keeps_lock = !greeter && !headless && !nested;
     // A remote session is open to whoever can connect to Sunshine: it starts locked, for the
     // account's password. One at the computer that ended locked starts locked too, or
     // autologin would open it. Until a locker has locked it, it is kept as locked from the
     // first frame and key, before anything starts behind it.
-    data.must_lock = headless || data.keeps_lock && lock::ended_locked();
+    data.must_lock = greeter || headless || data.keeps_lock && lock::ended_locked();
     if owns_session {
         // Portals pick their backends by the desktop's name.
         std::env::set_var("XDG_CURRENT_DESKTOP", "Nekoland");
@@ -219,10 +230,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     watch_and_serve(&event_loop, &data)?;
 
-    // X11 programs find XWayland through the environment, so everything else starts after it.
-    x11::start(&event_loop.handle(), &mut data, None, move |data| {
-        start_programs(data, owns_session, command.as_deref());
-    });
+    if greeter {
+        data.lock_screen();
+        lock::lock_until_locked(&data.loop_handle);
+    } else {
+        // X11 programs find XWayland through the environment, so everything else starts after it.
+        x11::start(&event_loop.handle(), &mut data, None, move |data| {
+            start_programs(data, owns_session, command.as_deref());
+        });
+    }
 
     event_loop.run(None, &mut data, move |data| {
         // Replies go out now rather than with the next frame, which a window hidden on the

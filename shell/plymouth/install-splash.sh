@@ -48,12 +48,13 @@ sudo update-alternatives --set default.plymouth "$dest/nekoland.plymouth"
 # it is only deactivated then, letting go of the display while its last frame stays on it, for
 # Nekoland to take over as GDM does; it quits a while later. Plymouth takes these requests only
 # from root, so systemd sends them, not Nekoland. getty is kept from waiting for the quit, and
-# from resetting tty1 to text mode, which systemd does by default. Without autologin all this is
-# left as it was, or tty1's login prompt would be hidden.
+# from resetting tty1 to text mode, which systemd does by default. Nekoland's login window takes
+# over the same. Without either all this is left as it was, or tty1's login prompt would be hidden.
 quit_dropin=/etc/systemd/system/plymouth-quit.service.d/nekoland.conf
 wait_dropin=/etc/systemd/system/plymouth-quit-wait.service.d/nekoland.conf
 getty_dropin=/etc/systemd/system/getty@tty1.service.d/nekoland-splash.conf
-if systemctl cat getty@tty1.service 2>/dev/null | grep -q -- '--autologin'; then
+if systemctl cat getty@tty1.service 2>/dev/null | grep -q -- '--autologin' ||
+    grep -q '^# Nekoland' /etc/greetd/config.toml 2>/dev/null; then
     sudo install -d "$(dirname "$quit_dropin")" "$(dirname "$wait_dropin")"
     sudo tee "$quit_dropin" >/dev/null <<'UNIT'
 [Service]

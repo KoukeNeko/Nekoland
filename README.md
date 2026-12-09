@@ -37,7 +37,9 @@ there is one, and a few lines at the end of `~/.profile` (and of `~/.zprofile` w
 on the first console, tty1, in place of its shell, so that quitting it logs out; its log is
 `~/.local/state/nekoland.log`, the one before `nekoland.log.old`. Logging in there unlocks the
 keyring with the login's password, as a desktop's login screen does (`pam_gnome_keyring` in
-`/etc/pam.d/login`), and makes it on the first login. Where netplan leaves the
+`/etc/pam.d/login`), and makes it on the first login. Where systemd boots the computer, not under
+WSL, it also installs Nekoland's login window (`shell/install-login-window.sh`, below), which
+takes the first console over from the next start on. Where netplan leaves the
 network to systemd-networkd, as on Ubuntu Server, it hands it to NetworkManager, whose
 connections Settings' 網路 page sets; run over SSH, that waits for the next boot, as applying
 it at once could cut the connection. Run it again to update. Without a checkout it clones into
@@ -300,8 +302,8 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   裝置模式 group sets each card's profile, as stereo, surround, Pro Audio or off.
   What is the system's, not Nekoland's, Settings changes as root through `sudo -A`, asking
   for the password with Nekoland's askpass: 使用者 changes the full name (`usermod`), the
-  password (`chpasswd`, asking for the current one to change the login keyring's with it) and the picture (`~/.face`), whether the first console logs in by
-  itself (a getty drop-in), and adds, makes administrators of and removes other people;
+  password (`chpasswd`, asking for the current one to change the login keyring's with it) and the picture (`~/.face`, handed to AccountsService too, whose copy the login window shows), whether the first console logs in by
+  itself (greetd's `[initial_session]` with the login window, a getty drop-in without), and adds, makes administrators of and removes other people;
   語言與地區 sets the language and the formats through `localectl`, shows a date, a time, a
   number and the currency as they then read, and adds a language with `locale-gen`; 印表機
   lists CUPS's printers, network ones it finds among them, sets the person's default with
@@ -634,6 +636,30 @@ the screen locks. PAM checks the password through the
 `nekoland-lock` service, `shell/nekoland-lock.pam` in `/etc/pam.d`. Enter checks it,
 Escape clears it; a wrong one shakes the field red. The right one lifts the ink off the
 wallpaper before the desktop shows.
+
+### Login window and switching users
+
+greetd shows Nekoland's login window on the first console: `nekoland --greeter`, run as
+greetd's own user, locks at once with `nekoland-lock --greeter`, which draws the lock's look
+with the people who can log in (uid 1000 up to `UID_MAX`, with a shell to log in with), each
+with their picture (AccountsService's, else `~/.face` where the login window can read it) or
+initial and 已登入 under those with a session already. Choosing one asks for their password,
+Escape or 取消 going back; greetd checks it through PAM (its `greetd` service, which unlocks
+the login keyring) and starts `nekoland-session`, which reads the login's profile and runs
+Nekoland, its log where a login on the console keeps it. Sleep, restart and shut down are
+under it. Its look comes from `/etc/nekoland/greeter.toml`, the keys of the lock's in
+`config.toml`, Ubuntu's wallpaper unless that names another. Should Nekoland fail to start
+there, greetd's text login `agreety` takes its place.
+
+The menu's 切換使用者⋯, the lock screen's button and `nekoland msg switch-user` lock the
+session, then bring up a login window beside it: one waiting at the seat already, or greetd
+started on the next free console by `nekoland-login@.service`, which polkit lets the person
+at the computer start (`shell/polkit/50-nekoland-login.rules`). Choosing someone who is
+logged in switches to their session, where their own lock asks for the password; anyone else
+logs in there. The session switched away from keeps running and draws nothing until it is
+shown again. 登出 names the person whose session it ends. Settings' 自動登入 sets greetd's
+initial session, logged in as the computer starts; a session that ended locked starts locked.
+`install.sh` sets it all up; the first console's getty, and its autologin, give way to it.
 
 Nekoland takes the power button and the lid from logind, through an inhibitor lock, and
 does what `power_button` and `lid_close` say; closing the lid does nothing while another

@@ -80,7 +80,29 @@ fn picture() -> PathBuf {
     glib::home_dir().join(".face")
 }
 
+/// greetd's configuration, Nekoland's login window's where shell/install-login-window.sh wrote
+/// it: then greetd's initial session is the autologin, not getty's.
+const GREETD: &str = "/etc/greetd/config.toml";
+
+fn greetd_config() -> Option<String> {
+    std::fs::read_to_string(GREETD).ok().filter(|text| text.starts_with("# Nekoland"))
+}
+
+/// Who greetd's `config` logs in by itself as it starts.
+fn greetd_autologin(config: &str) -> Option<&str> {
+    let (_, initial) = config.split_once("[initial_session]")?;
+    initial.lines().find_map(|line| line.strip_prefix("user = \"")?.strip_suffix('"'))
+}
+
+/// Root's script that sets greetd's initial session to log `$1` in, or none without `$1`.
+/// Logged in by itself, a session that ended locked starts locked (shell/nekoland-session).
+const WRITE_GREETD_AUTOLOGIN: &str = "sed -i '/^\\[initial_session\\]/,$d' /etc/greetd/config.toml && \
+    if [ -n \"${1:-}\" ]; then printf '[initial_session]\\ncommand = \"/usr/local/bin/nekoland-session --automatic\"\\nuser = \"%s\"\\n' \"$1\" >> /etc/greetd/config.toml; fi";
+
 fn logs_in_by_itself(login: &str) -> bool {
+    if let Some(config) = greetd_config() {
+        return greetd_autologin(&config) == Some(login);
+    }
     // Unquoted too, as drop-ins written before the quoting have it, until install.sh's
     // --autologin-refresh writes them again.
     let forms = [Some(login.to_string()), unit_sh_word(login)];
@@ -360,7 +382,15 @@ fn automatic_row(page: &adw::PreferencesPage, me: &str, refresh: &Rc<dyn Fn()>) 
                 }
                 refresh();
             };
-            if row.is_active() {
+            if greetd_config().is_some() {
+                // In the TOML string the name is written into.
+                if me.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
+                    return then(false);
+                }
+                let login = if row.is_active() { me.as_str() } else { "" };
+                let title = if row.is_active() { "開啟自動登入" } else { "關閉自動登入" };
+                as_root(title, &["sh", "-c", WRITE_GREETD_AUTOLOGIN, "sh", login], None, then);
+            } else if row.is_active() {
                 let marker = locked_marker();
                 let Some(dropin) = marker.to_str().and_then(|marker| autologin_dropin(&me, marker)) else {
                     eprintln!("autologin: {me} or {} cannot be written into the unit", marker.display());
@@ -689,7 +719,40 @@ fn choose_picture(button: &gtk::Button, refresh: Rc<dyn Fn()>) {
             eprintln!("picture {}: {err}", path.display());
             return alert::notice(&button, "無法使用這張圖片", None);
         }
+        share_picture();
         refresh();
+    });
+}
+
+/// Hands ~/.face to AccountsService, which keeps a copy the login window can read: it cannot
+/// look into a home folder. Its own picture anyone may set without a password.
+fn share_picture() {
+    glib::spawn_future_local(async {
+        let shared: Result<(), glib::Error> = async {
+            let bus = gio::bus_get_future(gio::BusType::System).await?;
+            let call = |path: String, interface: &'static str, method: &'static str, arg: String| {
+                bus.call_future(
+                    Some("org.freedesktop.Accounts"),
+                    &path,
+                    interface,
+                    method,
+                    Some(&(arg,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    10_000,
+                )
+            };
+            let login = glib::user_name().to_string_lossy().into_owned();
+            let found = call("/org/freedesktop/Accounts".into(), "org.freedesktop.Accounts", "FindUserByName", login).await?;
+            let user = found.child_value(0).str().unwrap_or_default().to_owned();
+            let face = picture().to_string_lossy().into_owned();
+            call(user, "org.freedesktop.Accounts.User", "SetIconFile", face).await?;
+            Ok(())
+        }
+        .await;
+        if let Err(err) = shared {
+            eprintln!("picture: AccountsService did not take it: {err}");
+        }
     });
 }
 
@@ -712,6 +775,14 @@ mod tests {
                 Person { login: "guest".into(), name: "guest".into(), admin: false },
             ]
         );
+    }
+
+    #[test]
+    fn greetd_autologin_is_read() {
+        let without = "# Nekoland\n[terminal]\nvt = 1\n\n[default_session]\ncommand = \"/usr/local/bin/nekoland-greeter\"\nuser = \"_greetd\"\n";
+        assert_eq!(greetd_autologin(without), None);
+        let with = format!("{without}\n[initial_session]\ncommand = \"/usr/local/bin/nekoland-session --automatic\"\nuser = \"neko\"\n");
+        assert_eq!(greetd_autologin(&with), Some("neko"));
     }
 
     #[test]
