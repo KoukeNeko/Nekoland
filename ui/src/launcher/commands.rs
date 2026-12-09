@@ -4,6 +4,8 @@
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
     Root,
+    Apps,
+    Commands,
     Clipboard,
     Emoji,
     Files,
@@ -56,6 +58,8 @@ const fn window(id: &'static str, title: &'static str, words: &'static str, part
 }
 
 pub const COMMANDS: &[Command] = &[
+    command("apps", "應用程式", "applications apps all 所有", "view-app-grid", Does::Open(View::Apps)),
+    command("commands", "指令", "actions commands all 所有 動作", "system-run", Does::Open(View::Commands)),
     command(
         "clipboard",
         "剪貼簿紀錄",

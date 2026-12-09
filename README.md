@@ -352,7 +352,13 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   again or when anything else is clicked. It finds applications by name, in the user's
   language too, its own commands, and files in the home folder, and takes an input
   method. It also answers sums, percentages and unit conversions (`5 km to mi`,
-  `3 坪 換成 m2`) and offers web, file and menu-item searches for what was typed. Its
+  `3 坪 換成 m2`) and offers web, file and menu-item searches for what was typed. As
+  Spotlight, the best match comes first and larger, the rest grouped by kind
+  (Ctrl+↑/↓ moves between the groups), the chosen item is shown beside them, large, with
+  what is known of it (a file's kind, size, date and folder, a picture as itself), its
+  icon takes the field's, and the field writes the rest of its name after what was
+  typed, which → fills in. Beside the empty field, applications, files, commands and
+  the clipboard's history open with Ctrl+1 to 4, applications as a grid. Its
   commands lock, sleep, restart and shut down, toggle dark mode, put the window under it
   in a half, a quarter, a third, a fourth or a sixth of the screen, larger, smaller or against an edge, and open views of their own: clipboard
   history, emoji, files, open windows, snippets, quicklinks and notes. Ctrl+K lists what
@@ -363,7 +369,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   `$XDG_DATA_HOME/nekoland/launcher.json`, and the clipboard's history, the last 300
   texts copied and none a password manager marks secret, in `clipboard.json` beside it,
   which `wl-paste --watch` adds to while Nekoland runs. `nekoland-launcher --open=VIEW`
-  opens a view directly: `clipboard`, `emoji`, `files`, `windows`, `snippets`,
+  opens a view directly: `apps`, `commands`, `clipboard`, `emoji`, `files`, `windows`, `snippets`,
   `quicklinks` or `notes`.
 
 Programs learn whether to be dark from `xdg-desktop-portal`. With

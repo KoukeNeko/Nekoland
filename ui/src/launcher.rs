@@ -2,8 +2,9 @@
 //! Raycast. It starts applications, by their names in any of the languages their desktop
 //! entries give; works out arithmetic and units; runs the system's and the active window's
 //! commands; opens files, quicklinks and web searches; and keeps the clipboard's history,
-//! snippets and notes, with views of their own that `--open` can start in: clipboard, emoji,
-//! files, snippets, quicklinks, notes or windows.
+//! snippets and notes, with views of their own that `--open` can start in: apps, commands,
+//! clipboard, emoji, files, snippets, quicklinks, notes or windows. At the root it looks and
+//! moves as Spotlight: the best match first, the rest in groups, the chosen one previewed.
 //!
 //! `nekoland-launcher --remember-clipboard`, run by `wl-paste --watch`, adds what was copied
 //! to the clipboard's history.
@@ -33,7 +34,7 @@ use std::{
 };
 
 use gtk::{gio, glib, prelude::*};
-use slint::{Image, ModelRc, VecModel};
+use slint::{Image, Model, ModelRc, VecModel};
 
 use commands::{Command, Does, View, COMMANDS};
 use ipc::msg;
@@ -302,6 +303,24 @@ fn date_time(at: i64) -> String {
         .unwrap_or_default()
 }
 
+/// What the field says after what was typed, as Spotlight's: the rest of the item in hand's
+/// name and what it is, when its name starts with what was typed, and else its name. The
+/// rest is what → fills in.
+fn complete(typed: &str, title: &str, kind: &str) -> (String, String) {
+    let typed = typed.trim_start();
+    if typed.is_empty() {
+        return Default::default();
+    }
+    let count = typed.chars().count();
+    let starts = title.chars().count() >= count
+        && title.chars().zip(typed.chars()).all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()));
+    if !starts {
+        return (String::new(), format!(" — {title}"));
+    }
+    let hint = if kind.is_empty() { String::new() } else { format!(" — {kind}") };
+    (title.chars().skip(count).collect(), hint)
+}
+
 fn first_line(text: &str) -> String {
     text.trim().lines().next().unwrap_or_default().trim().to_string()
 }
@@ -425,9 +444,10 @@ impl State {
         if typed.is_empty() {
             return Vec::new();
         }
-        let mut found = Vec::new();
+        // What is worked out or looked up for what was typed comes before what is found.
+        let mut top = Vec::new();
         if let Some((result, read)) = calc::answer(query) {
-            found.push(
+            top.push(
                 Found::new(result.clone(), Target::Answer(result))
                     .subtitle(read)
                     .glyph("=")
@@ -444,7 +464,7 @@ impl State {
                 .find(|(_, link)| !link.keyword.is_empty() && link.keyword.eq_ignore_ascii_case(keyword))
             {
                 if !rest.trim().is_empty() {
-                    found.push(
+                    top.push(
                         Found::new(
                             format!("{}：{}", link.name, rest.trim()),
                             Target::Quicklink(index, Some(rest.trim().into())),
@@ -483,7 +503,25 @@ impl State {
             }
         }
         ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then_with(|| a.2.title.cmp(&b.2.title)));
-        found.extend(ranked.into_iter().take(SHOWN).map(|(_, _, found)| found));
+        let mut ranked: Vec<Found> = ranked.into_iter().take(SHOWN).map(|(_, _, found)| found).collect();
+        // As Spotlight's: the best match on its own, larger, then the rest in groups by what
+        // they are, the group with the best of them first.
+        if top.is_empty() && !ranked.is_empty() {
+            top.push(ranked.remove(0));
+        }
+        let mut found = Vec::new();
+        if !top.is_empty() {
+            top[0].kind = "answer";
+            found.push(Found::header("最佳結果"));
+            found.extend(top);
+        }
+        while let Some(group) = ranked.first().map(|first| first.accessory.clone()) {
+            let (inside, rest): (Vec<Found>, Vec<Found>) =
+                ranked.into_iter().partition(|found| found.accessory == group);
+            ranked = rest;
+            found.push(Found::header(&group));
+            found.extend(inside);
+        }
 
         if typed.chars().count() >= 2 {
             let files = files::matching(&self.files, &typed, FILES_AT_ROOT);
@@ -515,10 +553,6 @@ impl State {
             Found::new(format!("搜尋選單項目「{query}」"), Target::SearchMenus(query.into()))
                 .icon(Some("help-browser".into())),
         );
-
-        if let Some(first) = found.first_mut().filter(|first| !matches!(first.target, Target::Header)) {
-            first.kind = "answer";
-        }
         found
     }
 
@@ -536,6 +570,30 @@ impl State {
         let matches = |text: &str| typed.is_empty() || text.to_lowercase().contains(&typed);
         match self.view {
             View::Root => self.root(query),
+            // Every application, as icons, by name; typing finds them as the root does.
+            View::Apps => {
+                let mut apps: Vec<(u8, usize)> = (0..self.apps.len())
+                    .filter_map(|index| {
+                        let app = &self.apps[index];
+                        let key = format!("app:{}", app.id);
+                        let score = if typed.is_empty() {
+                            Some(0)
+                        } else {
+                            score(&typed, &app.name, &app.words, self.alias(&key))
+                        };
+                        score.map(|score| (score, index))
+                    })
+                    .collect();
+                apps.sort_by_cached_key(|&(score, index)| (score, self.apps[index].name.to_lowercase()));
+                apps.into_iter()
+                    .map(|(_, index)| Found::new(&self.apps[index].name, Target::App(index)).kind("cell"))
+                    .collect()
+            }
+            View::Commands => COMMANDS
+                .iter()
+                .filter(|command| typed.is_empty() || score(&typed, command.title, command.words, None).is_some())
+                .map(Self::command_found)
+                .collect(),
             View::Clipboard => self
                 .clipboard
                 .iter()
@@ -708,11 +766,13 @@ impl State {
             };
             let found = &self.found[index];
             let part = found.part.unwrap_or_default();
+            // At the root the group's header says what each is.
+            let accessory = if self.view == View::Root { "" } else { found.accessory.as_str() };
             items.push(Item {
                 kind: kind.into(),
                 title: found.title.clone().into(),
                 subtitle: found.subtitle.clone().into(),
-                accessory: found.accessory.clone().into(),
+                accessory: accessory.into(),
                 icon,
                 glyph: found.glyph.clone().into(),
                 framed: found.part.is_some(),
@@ -801,16 +861,105 @@ impl State {
     /// The item in hand changed: shows what it holds and what can be done to it.
     /// Whether the list leaves room for what its items hold: not when it holds only a row
     /// to make the first of them.
+    /// At the root, the preview of what is found leaves that room too.
     fn lists_beside_detail(&self) -> bool {
-        self.found
-            .iter()
-            .any(|found| matches!(found.target, Target::Copied(_) | Target::Snippet(_) | Target::Note(_)))
+        (self.view == View::Root && !self.found.is_empty())
+            || self
+                .found
+                .iter()
+                .any(|found| matches!(found.target, Target::Copied(_) | Target::Snippet(_) | Target::Note(_)))
+    }
+
+    /// What Spotlight's preview says of an item found at the root under its name, the facts
+    /// under that, and a picture file to show instead of its icon.
+    fn preview(&self, index: usize) -> (String, Vec<Fact>, Option<PathBuf>) {
+        let fact = |label: &str, value: String| Fact { label: label.into(), value: value.into() };
+        let Some(found) = self.found.get(index) else {
+            return Default::default();
+        };
+        match &found.target {
+            Target::App(app) => {
+                let app = &self.apps[*app];
+                let mut facts = vec![fact("類型", "應用程式".into())];
+                if let Some(program) = app.exec.split_whitespace().next() {
+                    let program = program.rsplit('/').next().unwrap_or(program);
+                    facts.push(fact("執行檔", program.into()));
+                }
+                let said = if app.detail.is_empty() { found.accessory.clone() } else { app.detail.clone() };
+                (said, facts, None)
+            }
+            Target::File(path) => {
+                let metadata = std::fs::metadata(path).ok();
+                let folder = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                let (content, _) = gio::content_type_guess(Some(path), &[]);
+                let kind =
+                    if folder { "檔案夾".to_string() } else { gio::content_type_get_description(&content).to_string() };
+                let mut facts = vec![fact("種類", kind.clone())];
+                if let Some(metadata) = &metadata {
+                    if !folder {
+                        facts.push(fact("大小", glib::format_size(metadata.len()).to_string()));
+                    }
+                    let changed = metadata.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+                    if let Some(changed) = changed {
+                        facts.push(fact("修改日期", date_time(changed.as_secs() as i64)));
+                    }
+                }
+                facts.push(fact("位置", path.parent().map(tilde).unwrap_or_default()));
+                // A picture is shown as itself, unless it is too large to load as one types.
+                let picture = (!folder
+                    && content.starts_with("image/")
+                    && metadata.is_some_and(|metadata| metadata.len() < 32 << 20))
+                .then(|| path.clone());
+                (kind, facts, picture)
+            }
+            Target::Command(_) => (found.accessory.clone(), vec![fact("類型", "指令".into())], None),
+            Target::Quicklink(link, None) => {
+                let url = self.store.quicklinks().get(*link).map(|link| link.url.clone()).unwrap_or_default();
+                (url, vec![fact("類型", "快速連結".into())], None)
+            }
+            _ => (found.subtitle.clone(), Vec::new(), None),
+        }
+    }
+
+    /// Moves the item in hand to the first of the next group, or going up, of the one
+    /// before, as Spotlight's ⌘↓ and ⌘↑.
+    fn jump(&mut self, direction: i32) {
+        let header = |index: usize| matches!(self.found[index].target, Target::Header);
+        let firsts: Vec<usize> =
+            (0..self.found.len()).filter(|&index| !header(index) && (index == 0 || header(index - 1))).collect();
+        let current = self.ui().get_current() as usize;
+        let next = if direction > 0 {
+            firsts.iter().find(|&&first| first > current)
+        } else {
+            firsts.iter().rev().find(|&&first| first < current)
+        };
+        if let Some(&next) = next {
+            self.ui().set_current(next as i32);
+            self.chose(next);
+        }
     }
 
     fn chose(&mut self, index: usize) {
         let ui = self.ui();
         self.confirming = false;
         ui.set_actions_open(false);
+        let previewing = self.view == View::Root
+            && self.found.get(index).is_some_and(|found| !matches!(found.target, Target::Header));
+        let (said, preview_facts, preview_picture) =
+            if previewing { self.preview(index) } else { Default::default() };
+        ui.set_previewing(previewing);
+        let (completion, hint) = match self.found.get(index).filter(|_| previewing) {
+            Some(found) => complete(&ui.get_query(), &found.title, &found.accessory),
+            None => Default::default(),
+        };
+        ui.set_completion(completion.into());
+        ui.set_hint(hint.into());
+        if previewing {
+            let item = ui.get_items().row_data(index).unwrap_or_default();
+            ui.set_field_icon(item.icon.clone());
+            ui.set_preview(item);
+            ui.set_preview_said(said.into());
+        }
         let facts = match self.found.get(index).map(|found| &found.target) {
             Some(Target::Copied(copied)) => self.clipboard.get(*copied).map_or_else(Vec::new, |copied| {
                 let fact = |label: &str, value: String| Fact { label: label.into(), value: value.into() };
@@ -823,14 +972,16 @@ impl State {
                 facts.push(fact("複製時間", date_time(copied.at)));
                 facts
             }),
-            _ => Vec::new(),
+            _ => preview_facts,
         };
         ui.set_facts(ModelRc::from(Rc::new(VecModel::from(facts))));
         let picture = match self.found.get(index).map(|found| &found.target) {
-            Some(Target::Copied(copied)) => self.clipboard.get(*copied).and_then(|copied| copied.picture.as_deref()),
-            _ => None,
+            Some(Target::Copied(copied)) => {
+                self.clipboard.get(*copied).and_then(|copied| copied.picture.clone())
+            }
+            _ => preview_picture,
         };
-        ui.set_detail_picture(picture.and_then(|path| slint::Image::load_from_path(path).ok()).unwrap_or_default());
+        ui.set_detail_picture(picture.and_then(|path| slint::Image::load_from_path(&path).ok()).unwrap_or_default());
         let detail = match self.found.get(index).map(|found| &found.target) {
             Some(Target::Copied(copied)) => self.clipboard.get(*copied).map(|copied| copied.text.clone()),
             Some(Target::Snippet(snippet)) => {
@@ -847,7 +998,7 @@ impl State {
         } else {
             ui.set_status("".into());
             ui.set_detail(detail.unwrap_or_default().into());
-            if self.lists_beside_detail() && ui.get_detail().is_empty() {
+            if self.lists_beside_detail() && !previewing && ui.get_detail().is_empty() {
                 // Keeps the list as narrow as it was laid out.
                 ui.set_detail(" ".into());
             }
@@ -971,6 +1122,8 @@ impl State {
         ui.set_view_title(title.into());
         ui.set_placeholder(
             match view {
+                View::Apps => "搜尋應用程式",
+                View::Commands => "搜尋指令",
                 View::Emoji => "搜尋表情符號",
                 View::Files => "檔案名稱",
                 _ => "搜尋",
@@ -1369,6 +1522,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_string();
     let open_view =
         arguments.iter().find_map(|argument| argument.strip_prefix("--open=")).and_then(|view| match view {
+            "apps" => Some(View::Apps),
+            "commands" => Some(View::Commands),
             "clipboard" => Some(View::Clipboard),
             "emoji" => Some(View::Emoji),
             "files" => Some(View::Files),
@@ -1432,6 +1587,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     on!(on_activate, |state, index| state.activate(index as usize));
     on!(on_act, |state, index| state.act(index as usize));
     on!(on_chose, |state, index| state.chose(index as usize));
+    on!(on_jump, |state, direction| state.jump(direction));
+    // Ctrl+1 to 4, and the buttons beside the field, as Spotlight's ⌘1 to ⌘4: again goes back.
+    on!(on_mode, |state, mode| {
+        let view = [View::Apps, View::Files, View::Commands, View::Clipboard][mode.clamp(0, 3) as usize];
+        if state.view == view {
+            state.back();
+        } else {
+            state.open_view(view);
+        }
+    });
     on!(on_back, |state| state.back());
     on!(on_save_form, |state| state.save_form());
     on!(on_refresh, |state| {
@@ -1440,8 +1605,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.form.is_none() && matches!(state.view, View::Root | View::Files) {
             let current = state.ui().get_current();
             state.show();
-            if current < state.found.len() as i32 {
+            if current < state.found.len() as i32 && current != state.ui().get_current() {
                 state.ui().set_current(current);
+                state.chose(current as usize);
             }
         }
     });
@@ -1469,6 +1635,15 @@ mod tests {
         assert_eq!(score("ter", "Files", "terminal", None), Some(4));
         assert_eq!(score("ter", "Files", "", None), None);
         assert_eq!(score("ff", "Firefox", "", Some("ff")), Some(0));
+    }
+
+    #[test]
+    fn the_field_completes_the_name_in_hand() {
+        assert_eq!(complete("saf", "Safari", "應用程式"), ("ari".into(), " — 應用程式".into()));
+        assert_eq!(complete("SAF", "Safari", ""), ("ari".into(), String::new()));
+        assert_eq!(complete("終端", "終端機", "應用程式"), ("機".into(), " — 應用程式".into()));
+        assert_eq!(complete("fire", "Files", "應用程式"), (String::new(), " — Files".into()));
+        assert_eq!(complete("", "Files", "應用程式"), Default::default());
     }
 
     #[test]

@@ -25,6 +25,10 @@ export component Icon inherits Path {
         : name == "minimize" ? "M 3 12 L 13 12"
         : name == "maximize" ? "M 3.5 3.5 L 12.5 3.5 L 12.5 12.5 L 3.5 12.5 Z"
         : name == "check" ? "M 4 8.5 L 7 11.5 L 12.5 5"
+        : name == "apps" ? "M 3 3 L 6.5 3 L 6.5 6.5 L 3 6.5 Z M 9.5 3 L 13 3 L 13 6.5 L 9.5 6.5 Z M 3 9.5 L 6.5 9.5 L 6.5 13 L 3 13 Z M 9.5 9.5 L 13 9.5 L 13 13 L 9.5 13 Z"
+        : name == "folder" ? "M 2.5 4 L 6.5 4 L 8 5.5 L 13.5 5.5 L 13.5 12.5 L 2.5 12.5 Z"
+        : name == "bolt" ? "M 9 2 L 4 9 L 8 9 L 7 14 L 12 7 L 8 7 Z"
+        : name == "clipboard" ? "M 5.5 3.5 L 3.5 3.5 L 3.5 14 L 12.5 14 L 12.5 3.5 L 10.5 3.5 M 6 2.5 L 10 2.5 L 10 4.5 L 6 4.5 Z"
         : "";
 }
 
@@ -38,6 +42,9 @@ export component SmoothRect {
     in property <brush> background;
     in property <brush> border-color;
     in property <length> border-width;
+    // A background: without this it is sized to its children, nothing, and never drawn.
+    width: 100%;
+    height: 100%;
 
     property <float> w: root.width / 1px;
     property <float> h: root.height / 1px;
@@ -45,6 +52,12 @@ export component SmoothRect {
     property <float> k: root.radius / 1px * 1.036;
     property <float> n: root.radius / 1px * 0.5858;
     property <float> m: root.radius / 1px * 0.2929;
+    // The outline is drawn half its stroke inside, and the viewbox is what is inside that:
+    // Slint fits the viewbox into the box less the stroke keeping its proportions, so a
+    // viewbox of the whole box came out narrower, by 5 px a side for the launcher's field.
+    property <float> o: root.border-width / 1px / 2;
+    property <float> r: w - o;
+    property <float> b: h - o;
 
     if e > min(w, h) / 2: Rectangle {
         border-radius: min(root.radius, min(root.width, root.height) / 2);
@@ -55,23 +68,25 @@ export component SmoothRect {
     if e <= min(w, h) / 2: Path {
         width: root.width;
         height: root.height;
-        viewbox-width: w;
-        viewbox-height: h;
+        viewbox-x: o;
+        viewbox-y: o;
+        viewbox-width: w - 2 * o;
+        viewbox-height: h - 2 * o;
         fill: root.background;
         stroke: root.border-color;
         stroke-width: root.border-width;
-        commands: "M " + e + " 0 L " + (w - e) + " 0"
-            + " C " + (w - k) + " 0 " + (w - n) + " 0 " + (w - m) + " " + m
-            + " C " + w + " " + n + " " + w + " " + k + " " + w + " " + e
-            + " L " + w + " " + (h - e)
-            + " C " + w + " " + (h - k) + " " + w + " " + (h - n) + " " + (w - m) + " " + (h - m)
-            + " C " + (w - n) + " " + h + " " + (w - k) + " " + h + " " + (w - e) + " " + h
-            + " L " + e + " " + h
-            + " C " + k + " " + h + " " + n + " " + h + " " + m + " " + (h - m)
-            + " C 0 " + (h - n) + " 0 " + (h - k) + " 0 " + (h - e)
-            + " L 0 " + e
-            + " C 0 " + k + " 0 " + n + " " + m + " " + m
-            + " C " + n + " 0 " + k + " 0 " + e + " 0 Z";
+        commands: "M " + (o + e) + " " + o + " L " + (r - e) + " " + o
+            + " C " + (r - k) + " " + o + " " + (r - n) + " " + o + " " + (r - m) + " " + (o + m)
+            + " C " + r + " " + (o + n) + " " + r + " " + (o + k) + " " + r + " " + (o + e)
+            + " L " + r + " " + (b - e)
+            + " C " + r + " " + (b - k) + " " + r + " " + (b - n) + " " + (r - m) + " " + (b - m)
+            + " C " + (r - n) + " " + b + " " + (r - k) + " " + b + " " + (r - e) + " " + b
+            + " L " + (o + e) + " " + b
+            + " C " + (o + k) + " " + b + " " + (o + n) + " " + b + " " + (o + m) + " " + (b - m)
+            + " C " + o + " " + (b - n) + " " + o + " " + (b - k) + " " + o + " " + (b - e)
+            + " L " + o + " " + (o + e)
+            + " C " + o + " " + (o + k) + " " + o + " " + (o + n) + " " + (o + m) + " " + (o + m)
+            + " C " + (o + n) + " " + o + " " + (o + k) + " " + o + " " + (o + e) + " " + o + " Z";
     }
     @children
 }

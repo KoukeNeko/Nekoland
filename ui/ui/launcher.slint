@@ -163,6 +163,15 @@ export component Launcher inherits Window {
     in property <string> status;
     // The Appearance settings' glass, as solid as the compositor's menus.
     in property <float> glass-opacity: 0.8;
+    // At the root, as Spotlight: the item in hand shown large beside the list, with what it
+    // is said under its name; its icon in the field; and after what was typed, the rest of
+    // its name, which → fills in, and what it is.
+    in property <bool> previewing;
+    in property <Item> preview;
+    in property <string> preview-said;
+    in property <image> field-icon;
+    in property <string> completion;
+    in property <string> hint;
 
     callback edited(string);
     // Moves the item in hand by columns and rows.
@@ -176,6 +185,10 @@ export component Launcher inherits Window {
     callback chose(int);
     // Something found on another thread arrived.
     callback refresh();
+    // To the first item of the next group (1) or the one before (-1).
+    callback jump(int);
+    // Opens applications (0), files (1), commands (2) or the clipboard's history (3).
+    callback mode(int);
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -191,8 +204,18 @@ export component Launcher inherits Window {
     // The column icons stand in, the search field's included.
     property <length> icon-column: 24px;
     property <length> footer-height: 40px;
-    property <length> list-height: fixed ? 380px : min(content-height, 520px);
+    // The root's list is tall enough for the preview beside it.
+    property <length> list-height: fixed ? 380px : min(max(content-height, previewing ? 340px : 0px), 520px);
     property <bool> shows-list: form || fixed || query != "";
+    // Whether the list leaves room beside it.
+    property <bool> side: detail != "" || previewing;
+    // Spotlight's four, beside the field while nothing is typed.
+    property <[{icon: string, title: string}]> modes: [
+        { icon: "apps", title: "應用程式" },
+        { icon: "folder", title: "檔案" },
+        { icon: "bolt", title: "指令" },
+        { icon: "clipboard", title: "剪貼簿" },
+    ];
 
     title: "搜尋";
     no-frame: true;
@@ -253,6 +276,20 @@ export component Launcher inherits Window {
             }
             return accept;
         }
+        if event.modifiers.control {
+            if event.text == Key.DownArrow { root.jump(1); return accept; }
+            if event.text == Key.UpArrow { root.jump(-1); return accept; }
+            if event.text == "1" { root.mode(0); return accept; }
+            if event.text == "2" { root.mode(1); return accept; }
+            if event.text == "3" { root.mode(2); return accept; }
+            if event.text == "4" { root.mode(3); return accept; }
+        }
+        if event.text == Key.RightArrow && root.completion != "" && !event.modifiers.shift {
+            root.query += root.completion;
+            field.set-selection-offsets(2147483647, 2147483647);
+            root.edited(root.query);
+            return accept;
+        }
         if event.text == Key.DownArrow { root.move(0, 1); return accept; }
         if event.text == Key.UpArrow { root.move(0, -1); return accept; }
         if event.text == Key.Tab { root.move(0, event.modifiers.shift ? -1 : 1); return accept; }
@@ -281,12 +318,14 @@ export component Launcher inherits Window {
 
     // Keeps the item in hand in sight as the arrows move it.
     changed current => {
-        if root.items.length == 0 || !root.fixed {
+        if root.items.length == 0 {
             return;
         }
         let item = root.items[root.current];
-        if item.y < -list.content-y {
-            list.content-y = -item.y + root.row-inset;
+        // The first of a group is shown with its header.
+        let top = root.current > 0 && root.items[root.current - 1].kind == "header" ? root.items[root.current - 1].y : item.y;
+        if top < -list.content-y {
+            list.content-y = -top + root.row-inset;
         } else if item.y + item.height > -list.content-y + list.height {
             list.content-y = -(item.y + item.height - list.height + root.row-inset);
         }
@@ -314,7 +353,14 @@ export component Launcher inherits Window {
             spacing: 12px;
             if root.view-title == "": Rectangle {
                 width: root.icon-column;
-                Icon {
+                property <bool> found: root.previewing && root.query != "" && root.field-icon.width > 0;
+                // The item in hand's icon in place of the glass, as Spotlight's.
+                if found: Image {
+                    source: root.field-icon;
+                    width: root.icon-column;
+                    height: root.icon-column;
+                }
+                if !found: Icon {
                     name: "search";
                     width: 20px;
                     height: 20px;
@@ -351,9 +397,12 @@ export component Launcher inherits Window {
                 }
             }
             Rectangle {
+                // How wide what was typed and the rest of the name are, to write after them.
+                typed := Text { text: root.query; font-size: field.font-size; visible: false; }
+                rest := Text { text: root.completion; font-size: field.font-size; visible: false; }
                 field := TextInput {
                     text <=> root.query;
-                    font-size: root.view-title == "" ? 22px : 18px;
+                    font-size: root.view-title == "" ? 24px : 18px;
                     color: Theme.ink;
                     single-line: true;
                     vertical-alignment: center;
@@ -361,8 +410,34 @@ export component Launcher inherits Window {
                     selection-background-color: Theme.ink.with-alpha(0.2);
                     accessible-role: text-input;
                     accessible-label: root.placeholder;
-                    edited => { root.edited(self.text); }
+                    edited => {
+                        list.content-y = 0;
+                        root.edited(self.text);
+                    }
                     key-pressed(event) => { return root.keys(event); }
+                }
+                // The rest of the name, as if selected, and what it is.
+                if root.completion != "" && field.has-focus: Rectangle {
+                    x: typed.preferred-width;
+                    y: (parent.height - self.height) / 2;
+                    width: rest.preferred-width;
+                    height: rest.preferred-height;
+                    border-radius: 2px;
+                    background: Theme.ink.with-alpha(0.2);
+                    Text {
+                        text: root.completion;
+                        font-size: field.font-size;
+                        color: Theme.ink;
+                    }
+                }
+                if root.hint != "" && field.has-focus: Text {
+                    x: typed.preferred-width + (root.completion != "" ? rest.preferred-width : 0px);
+                    width: max(0px, parent.width - self.x);
+                    text: root.hint;
+                    font-size: field.font-size;
+                    color: Theme.ink-3;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
                 if root.query == "" && !root.form: Text {
                     x: 0;
@@ -378,6 +453,42 @@ export component Launcher inherits Window {
                     font-weight: 500;
                     color: Theme.ink;
                     vertical-alignment: center;
+                }
+            }
+            // Spotlight's applications, files, commands and clipboard, Ctrl+1 to 4: round,
+            // and saying their name as the pointer comes.
+            if root.view-title == "" && root.query == "" && !root.form: HorizontalLayout {
+                spacing: 6px;
+                for mode[index] in root.modes: Rectangle {
+                    property <bool> lit: mode-touch.has-hover;
+                    width: lit ? 32px + mode-label.preferred-width + 12px : 32px;
+                    animate width { duration: 160ms; easing: Theme.ease; }
+                    height: 32px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: self.height / 2;
+                    background: Theme.ink.with-alpha(lit ? 0.1 : 0.05);
+                    clip: true;
+                    accessible-role: button;
+                    accessible-label: mode.title;
+                    accessible-action-default => { root.mode(index); }
+                    Icon {
+                        x: 8px;
+                        y: 8px;
+                        name: mode.icon;
+                    }
+                    mode-label := Text {
+                        x: 30px;
+                        text: mode.title;
+                        font-size: Theme.text-small;
+                        color: Theme.ink;
+                        vertical-alignment: center;
+                        opacity: lit ? 1 : 0;
+                        animate opacity { duration: 160ms; easing: Theme.ease; }
+                    }
+                    mode-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.mode(index); }
+                    }
                 }
             }
         }
@@ -432,10 +543,9 @@ export component Launcher inherits Window {
             visible: !root.form && root.shows-list;
             x: 0;
             y: root.field-height + 1px;
-            width: root.detail != "" ? 340px : parent.width;
+            width: root.side ? 340px : parent.width;
             height: root.list-height;
             content-height: root.content-height;
-            interactive: root.fixed;
 
             // What is chosen is solid ink, and slides to the item the arrows move to.
             if root.items.length > 0 && root.items[root.current].kind != "header": Rectangle {
@@ -478,10 +588,19 @@ export component Launcher inherits Window {
                     padding: 8px;
                     spacing: 4px;
                     alignment: center;
-                    Text {
+                    if item.glyph != "": Text {
                         text: item.glyph;
                         font-size: 28px;
                         horizontal-alignment: center;
+                    }
+                    // An application, in the applications' grid.
+                    if item.glyph == "": HorizontalLayout {
+                        alignment: center;
+                        Image {
+                            source: item.icon;
+                            width: 36px;
+                            height: 36px;
+                        }
                     }
                     Text {
                         text: item.title;
@@ -617,8 +736,8 @@ export component Launcher inherits Window {
             }
         }
 
-        // What the item in hand holds.
-        if !root.form && root.detail != "": pane := Rectangle {
+        // What the item in hand holds, or at the root, the item itself.
+        if !root.form && root.side: pane := Rectangle {
             x: 340px;
             y: root.field-height + 1px;
             width: parent.width - 340px;
@@ -630,7 +749,63 @@ export component Launcher inherits Window {
             }
             property <length> fact-height: 28px;
             property <length> facts-height: root.facts.length > 0 ? 2 * root.row-inset + 1px + root.facts.length * fact-height : 0;
-            if root.detail-picture.width > 0: Image {
+            // As Spotlight's preview: the item large, a picture as itself, its name and what
+            // it is under it.
+            if root.previewing: VerticalLayout {
+                x: 1px;
+                y: 0;
+                width: parent.width - 1px;
+                height: parent.height - parent.facts-height;
+                padding: root.edge;
+                spacing: 8px;
+                alignment: center;
+                if root.detail-picture.width > 0: Image {
+                    source: root.detail-picture;
+                    image-fit: contain;
+                    height: min(180px, parent.height / 2);
+                }
+                if root.detail-picture.width == 0: HorizontalLayout {
+                    alignment: center;
+                    if root.preview.glyph == "" && !root.preview.framed: Image {
+                        source: root.preview.icon;
+                        width: 96px;
+                        height: 96px;
+                    }
+                    if root.preview.framed: ScreenPart {
+                        width: 96px;
+                        height: 64px;
+                        border-width: 2.5px;
+                        part-x: root.preview.part-x;
+                        part-y: root.preview.part-y;
+                        part-w: root.preview.part-w;
+                        part-h: root.preview.part-h;
+                        ink: Theme.ink-2;
+                    }
+                    if root.preview.glyph != "": Text {
+                        text: root.preview.glyph;
+                        font-size: 64px;
+                        color: Theme.ink-2;
+                    }
+                }
+                Text {
+                    text: root.preview.title;
+                    font-size: 17px;
+                    font-weight: 600;
+                    color: Theme.ink;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.preview-said != "": Text {
+                    text: root.preview-said;
+                    font-size: 13px;
+                    color: Theme.ink-2;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    max-height: 54px;
+                    overflow: elide;
+                }
+            }
+            if !root.previewing && root.detail-picture.width > 0: Image {
                 x: root.edge;
                 y: root.edge;
                 width: parent.width - 2 * root.edge;
@@ -638,7 +813,7 @@ export component Launcher inherits Window {
                 source: root.detail-picture;
                 image-fit: contain;
             }
-            if root.detail-picture.width == 0: Flickable {
+            if !root.previewing && root.detail-picture.width == 0: Flickable {
                 x: 1px;
                 y: 0;
                 width: parent.width - 1px;
