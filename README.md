@@ -248,12 +248,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   Trash is emptied from its right-click menu after asking.
 - Notifications are shown by Nekoland, which serves `org.freedesktop.Notifications`:
   banners on glass under the menu bar, which go when their time is up unless pointed
-  at; a click does what the program offers for it, and its other actions are buttons
-  down the banner's right side. A program that offers KDE's `inline-reply` gets a 回覆
-  button that opens a field on the banner, typed into with Fcitx too: Return sends what
-  was typed back as `NotificationReplied`, and Escape or a click elsewhere leaves it. A
-  banner asking to be answered, urgency critical, stays until it is, and comes through
-  Do Not Disturb. What is not transient is kept after
+  at; a click does what the program offers for it. What is not transient is kept after
   its banner for the Notification Center, the newest 50 of them, until Nekoland
   restarts; one its program closes or replaces goes from there too.
 - The Notification Center, as the Mac's, opens from the bell or the clock in the menu bar, on the
@@ -365,7 +360,13 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   what is known of it (a file's kind, size, date and folder, a picture as itself), its
   icon takes the field's, and the field writes the rest of its name after what was
   typed, which → fills in; Ctrl+B searches the web for it. ↑ in the empty field brings
-  back what was last searched for, and ↑ again the searches before it. Once typing pauses, what was
+  back what was last searched for, and ↑ again the searches before it; 清除搜尋紀錄, or
+  清除 in Settings' 隱私 page, forgets them. `kind:pdf report` or `/pdf report` keeps only
+  that kind (apps, commands, files, folders, pdf, images, documents, music, movies, or
+  their Chinese names), and `/` alone lists them. `200 eur in usd`, `nt$1500 to jpy` or
+  `100 美元 換成 台幣` converts money at [ExchangeRate-API](https://www.exchangerate-api.com)'s
+  rates of the day, asked for when one is typed and kept half a day; only the base
+  currency is sent. Once typing pauses, what was
   typed is sent to Google, as Spotlight sends it to Apple, and its suggestions are listed
   under Google 建議; Settings' 隱私 page, under Spotlight, and the command
   開啟或關閉 Google 建議 stop or resume this, the command's preview saying which it is now. A 字典 group and its pane are there for definitions, with no
@@ -1070,9 +1071,8 @@ it in effect, or says why not; `'unset KEY'` puts one back at its default.
   which is drawn into a dmabuf when the program gives one, as Sunshine does; and the
   screen does not turn off when idle.
 - X11 windows have no title bars.
-- A notification's actions and reply field are on its banner only, not in the
-  Notification Center, which forgets notifications when Nekoland restarts. A reply is
-  sent with Return; the field has no send button.
+- Notifications show no buttons for their actions, and the Notification Center forgets
+  them when Nekoland restarts.
 
 ## Origin
 
