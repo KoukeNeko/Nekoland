@@ -13,9 +13,14 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
 };
 
+use smithay::input::keyboard::Keysym;
+
 use crate::{
+    appgrid::draw_candidates,
     dbus::{Event, Expiry, Notification, Request},
     glass::Tier,
+    hover::Note,
+    ime::{Candidates, ImeEvent},
     menubar::{Overlay, MENU_BAR_HEIGHT},
     text::{self, Picture},
     Nekoland,
@@ -105,6 +110,20 @@ pub struct Notices {
     pub(crate) kept: Vec<Kept>,
     /// Counts each change to `kept`, for the Notification Center to tell when to draw again.
     pub(crate) kept_revision: u64,
+    /// The reply being typed on a banner, which takes the keys meanwhile.
+    pub(crate) replying: Option<Reply>,
+}
+
+/// The action that opens a reply field on a banner, rather than going to its program.
+const REPLY: &str = "inline-reply";
+
+/// A reply being typed on a banner: the banner stays until it is sent or left.
+pub(crate) struct Reply {
+    id: u32,
+    pub(crate) field: Note,
+    candidates: Option<Candidates>,
+    candidates_picture: Option<(Candidates, Picture)>,
+    candidates_id: Id,
 }
 
 /// What a notification's card shows besides the notification itself.
@@ -352,18 +371,115 @@ fn draw_count(cr: &Context, count: &pango::Layout, x: i32, middle: i32, ink: Rgb
     pangocairo::functions::show_layout(cr, count);
 }
 
-fn draw_banner(notification: &Notification, icon: Option<&ImageSurface>, dark: bool, body: bool) -> Option<Picture> {
-    let (_, _, _, tint) = colors(dark);
+/// The width of a banner's column of action buttons, as the Mac's alert banners have.
+const ACTIONS_WIDTH: i32 = 84;
+/// The least height of each of those buttons.
+const ACTION_ROW: i32 = 28;
+const MAX_ACTIONS: usize = 3;
+
+/// The actions a banner shows as buttons: all but the click's own, the first few.
+fn buttons(notification: &Notification) -> Vec<(&str, &str)> {
+    notification
+        .actions
+        .chunks_exact(2)
+        .filter(|pair| pair[0] != "default")
+        .map(|pair| match (pair[0].as_str(), pair[1].as_str()) {
+            (REPLY, "") => (REPLY, "回覆"),
+            pair => pair,
+        })
+        .take(MAX_ACTIONS)
+        .collect()
+}
+
+/// Which of `count` buttons, stacked in the column at the right of a banner `width` by
+/// `height`, the point `(x, y)` in it is on.
+fn action_at(count: usize, width: i32, height: i32, x: f64, y: f64) -> Option<usize> {
+    if count == 0 || x < f64::from(width - ACTIONS_WIDTH) || x >= f64::from(width) || y < 0.0 || height <= 0 {
+        return None;
+    }
+    let row = (y * count as f64 / f64::from(height)).floor() as usize;
+    (row < count).then_some(row)
+}
+
+/// A reply field's text laid out: what is typed with what the input method composes
+/// underlined, or what to type there; whether it is that, and where the caret is.
+fn reply_layout(cr: &Context, notification: &Notification, note: &Note) -> (pango::Layout, bool, usize) {
+    let caret = note.caret.unwrap_or(note.text.len());
+    let mut shown = note.text.clone();
+    shown.insert_str(caret, &note.preedit);
+    let empty = shown.is_empty();
+    let placeholder = match notification.reply_placeholder.as_str() {
+        "" => "回覆",
+        placeholder => placeholder,
+    };
+    let text = if empty { placeholder } else { &shown };
+    let layout = layout(cr, text, BODY_FONT, WIDTH - PADDING * 2 - 18, BODY_LINES);
+    if !note.preedit.is_empty() {
+        let attributes = pango::AttrList::new();
+        let mut underline = pango::AttrInt::new_underline(pango::Underline::Single);
+        underline.set_start_index(caret as u32);
+        underline.set_end_index((caret + note.preedit.len()) as u32);
+        attributes.insert(underline);
+        layout.set_attributes(Some(&attributes));
+    }
+    (layout, empty, if empty { 0 } else { caret + note.preedit.len() })
+}
+
+/// How tall a reply field is, and the room under it.
+fn reply_height(cr: &Context, notification: &Notification, note: &Note) -> i32 {
+    reply_layout(cr, notification, note).0.pixel_size().1 + 10 + PADDING
+}
+
+/// The reply field under a banner's card, from `top`, with its caret.
+fn draw_reply(cr: &Context, notification: &Notification, note: &Note, ink: Rgb, top: i32) -> Option<()> {
+    let (layout, empty, caret) = reply_layout(cr, notification, note);
+    let (x, y) = (f64::from(PADDING), f64::from(top));
+    let (w, h) = (f64::from(WIDTH - PADDING * 2), f64::from(layout.pixel_size().1 + 10));
+    let radius = f64::from(crate::radius::CONTROL);
+    text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, radius - 0.5);
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.06);
+    cr.fill_preserve().ok()?;
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.2);
+    cr.set_line_width(1.0);
+    cr.stroke().ok()?;
+    cr.set_source_rgba(ink.0, ink.1, ink.2, if empty { 0.45 } else { 1.0 });
+    cr.move_to(x + 9.0, y + 5.0);
+    pangocairo::functions::show_layout(cr, &layout);
+    let (strong, _) = layout.cursor_pos(caret as i32);
+    let scale = f64::from(pango::SCALE);
+    cr.set_source_rgb(ink.0, ink.1, ink.2);
+    cr.rectangle(
+        x + 9.0 + f64::from(strong.x()) / scale,
+        y + 5.0 + f64::from(strong.y()) / scale,
+        1.5,
+        f64::from(strong.height()) / scale,
+    );
+    cr.fill().ok()
+}
+
+/// A banner; with a reply being typed, its field under the card in place of the buttons.
+fn draw_banner(
+    notification: &Notification,
+    icon: Option<&ImageSurface>,
+    dark: bool,
+    body: bool,
+    reply: Option<&Note>,
+) -> Option<Picture> {
+    let (ink, _, _, tint) = colors(dark);
     let time = relative_time(Duration::ZERO);
+    let buttons = if reply.is_some() { Vec::new() } else { buttons(notification) };
+    let card_width = if buttons.is_empty() { WIDTH } else { WIDTH - ACTIONS_WIDTH };
     let face = Face {
         app: None,
         count: 1,
         hide_time: false,
         time: &time,
-        width: WIDTH,
+        width: card_width,
         body,
     };
-    let height = card_height(notification, &face)?;
+    let card = card_height(notification, &face)?.max(ACTION_ROW * buttons.len() as i32);
+    let probe = Context::new(ImageSurface::create(Format::ARgb32, 1, 1).ok()?).ok()?;
+    let height = card + reply.map_or(0, |note| reply_height(&probe, notification, note));
 
     let surface = text::canvas(WIDTH, height).ok()?;
     {
@@ -382,6 +498,37 @@ fn draw_banner(notification: &Notification, icon: Option<&ImageSurface>, dark: b
         cr.set_line_width(1.0);
         cr.stroke().ok()?;
         draw_card(&cr, notification, icon, dark, &face)?;
+        if let Some(note) = reply {
+            draw_reply(&cr, notification, note, ink, card)?;
+        }
+        if !buttons.is_empty() {
+            // A hairline down the card's edge and between the buttons, each label in the middle
+            // of its row.
+            let line = |x0: f64, y0: f64, x1: f64, y1: f64| {
+                cr.move_to(x0, y0);
+                cr.line_to(x1, y1);
+            };
+            let left = f64::from(card_width) + 0.5;
+            let row = f64::from(height) / buttons.len() as f64;
+            line(left, 0.0, left, f64::from(height));
+            for index in 1..buttons.len() {
+                let y = (row * index as f64).round() + 0.5;
+                line(left, y, f64::from(WIDTH), y);
+            }
+            cr.set_source_rgba(ink.0, ink.1, ink.2, 0.14);
+            cr.set_line_width(1.0);
+            cr.stroke().ok()?;
+            cr.set_source_rgb(ink.0, ink.1, ink.2);
+            for (index, (_, label)) in buttons.iter().enumerate() {
+                let label = layout(&cr, label, "11", ACTIONS_WIDTH - 8, 1);
+                let (w, h) = label.pixel_size();
+                cr.move_to(
+                    f64::from(card_width + (ACTIONS_WIDTH - w) / 2),
+                    row * index as f64 + (row - f64::from(h)) / 2.0,
+                );
+                pangocairo::functions::show_layout(&cr, &label);
+            }
+        }
     }
     text::picture(surface)
 }
@@ -421,7 +568,7 @@ impl Nekoland {
                 if !notification.transient {
                     self.keep_notice(notification.clone());
                 }
-                if self.is_quiet() {
+                if self.is_quiet() && !notification.urgent {
                     return;
                 }
                 if self.lighting.flashes_notifications() {
@@ -525,6 +672,9 @@ impl Nekoland {
         };
         let rect = self.notice_rects().into_iter().find(|(shown, _)| *shown == index).map(|(_, rect)| rect);
         let banner = self.notices.banners.remove(index);
+        if self.replying_to() == Some(id) {
+            self.notices.replying = None;
+        }
         if let (Some(rect), Some(picture), true) = (rect, banner.picture, self.config.animations) {
             self.notices.leaving.push(Leaving {
                 picture,
@@ -598,11 +748,12 @@ impl Nekoland {
     pub fn refresh_notices(&mut self) {
         let now = Instant::now();
         let hovered = self.notices.hovered;
+        let replying = self.replying_to();
         let expired: Vec<u32> = self
             .notices
             .banners
             .iter()
-            .filter(|banner| Some(banner.notification.id) != hovered)
+            .filter(|banner| Some(banner.notification.id) != hovered && Some(banner.notification.id) != replying)
             .filter(|banner| banner.deadline.is_some_and(|deadline| deadline <= now))
             .map(|banner| banner.notification.id)
             .collect();
@@ -623,11 +774,25 @@ impl Nekoland {
         let previews = self.config.notification_previews;
         for index in stale {
             let notification = self.notices.banners[index].notification.clone();
+            let reply = self
+                .notices
+                .replying
+                .as_ref()
+                .filter(|reply| reply.id == notification.id)
+                .map(|reply| reply.field.clone());
             let waits = text::icon_waits();
             let icon = self.notification_icon(&notification);
             let banner = &mut self.notices.banners[index];
-            banner.picture = draw_banner(&notification, icon.as_ref(), dark, previews);
+            banner.picture = draw_banner(&notification, icon.as_ref(), dark, previews, reply.as_ref());
             banner.drawn_dark = (text::icon_waits() == waits).then_some(dark);
+        }
+        if let Some(reply) = self.notices.replying.as_mut() {
+            if reply.candidates.as_ref() != reply.candidates_picture.as_ref().map(|(drawn, _)| drawn) {
+                reply.candidates_picture = reply
+                    .candidates
+                    .as_ref()
+                    .and_then(|candidates| Some((candidates.clone(), draw_candidates(candidates)?)));
+            }
         }
 
         // Each shown banner glides from where it is to where it now stands, as one above it
@@ -701,7 +866,23 @@ impl Nekoland {
                 picture: &leaving.picture,
             })
         });
-        self.notice_rects()
+        let rects = self.notice_rects();
+        // The input method's candidates for a reply, under its banner and over everything.
+        let candidates = self.notices.replying.as_ref().and_then(|reply| {
+            let (_, picture) = reply.candidates_picture.as_ref()?;
+            let (_, rect) = rects
+                .iter()
+                .find(|(index, _)| self.notices.banners[*index].notification.id == reply.id)?;
+            Some(Overlay {
+                fade: 1.0,
+                id: &reply.candidates_id,
+                rect: Rectangle::new(rect.loc + Point::from((0, rect.size.h + 4)), picture.size),
+                glass: None,
+                alpha: 1.0,
+                picture,
+            })
+        });
+        let banners = rects
             .into_iter()
             .filter_map(|(index, rect)| {
                 let banner = &self.notices.banners[index];
@@ -718,8 +899,8 @@ impl Nekoland {
                     picture: banner.picture.as_ref()?,
                 })
             })
-            .chain(leaving)
-            .collect()
+            .chain(leaving);
+        candidates.into_iter().chain(banners).collect()
     }
 
     /// Whether banners are there to see: not over a fullscreen window, nor while the
@@ -764,8 +945,13 @@ impl Nekoland {
     }
 
     /// A banner pressed sinks under the pointer until it is let go.
+    /// A press away from a banner being replied to leaves the reply.
     pub fn notice_press(&mut self, pos: Point<f64, Logical>) -> bool {
-        let Some(id) = self.notice_at(pos) else {
+        let at = self.notice_at(pos);
+        if self.replying_to().is_some_and(|id| at != Some(id)) {
+            self.end_reply();
+        }
+        let Some(id) = at else {
             return false;
         };
         if let Some(banner) = self.notices.banners.iter_mut().find(|banner| banner.notification.id == id) {
@@ -787,10 +973,114 @@ impl Nekoland {
         };
         banner.held = Some((pressed, Some((now, crate::motion::notice_sunk(pressed)))));
         let id = banner.notification.id;
-        if self.notice_at(pos) == Some(id) {
+        // One being replied to waits for its reply, whatever of it is clicked.
+        if self.notice_at(pos) == Some(id) && self.replying_to() != Some(id) {
             self.notices.hovered = None;
-            self.activate_notice(id);
+            match self.notice_action_at(id, pos) {
+                Some(key) if key == REPLY => self.start_reply(id),
+                Some(key) => {
+                    if let Some(bus) = &self.menu_bar.bus {
+                        bus.send(Request::NotificationAction { id, key });
+                    }
+                    self.close_notice(id, DISMISSED);
+                }
+                None => self.activate_notice(id),
+            }
         }
+    }
+
+    fn replying_to(&self) -> Option<u32> {
+        self.notices.replying.as_ref().map(|reply| reply.id)
+    }
+
+    /// Draws the banner of `id` again, at the next refresh.
+    fn redraw_banner(&mut self, id: u32) {
+        if let Some(banner) = self.notices.banners.iter_mut().find(|banner| banner.notification.id == id) {
+            banner.drawn_dark = None;
+        }
+    }
+
+    /// Opens a reply field on the banner of `id`, which takes the keys until it is sent.
+    fn start_reply(&mut self, id: u32) {
+        self.end_reply();
+        let mut field = Note::default();
+        field.caret = Some(0);
+        self.notices.replying = Some(Reply {
+            id,
+            field,
+            candidates: None,
+            candidates_picture: None,
+            candidates_id: Id::new(),
+        });
+        self.redraw_banner(id);
+    }
+
+    /// Leaves the reply unsent; its banner goes on as it was.
+    fn end_reply(&mut self) {
+        if let Some(reply) = self.notices.replying.take() {
+            self.redraw_banner(reply.id);
+        }
+    }
+
+    /// A key while a reply is typed: Return sends it, Escape leaves it, others edit it.
+    /// Returns whether a reply was being typed.
+    pub fn notice_reply_key(&mut self, sym: Keysym, typed: Option<char>) -> bool {
+        let Some(reply) = self.notices.replying.as_mut() else {
+            return false;
+        };
+        let id = reply.id;
+        match sym {
+            Keysym::Escape => self.end_reply(),
+            Keysym::Return | Keysym::KP_Enter => {
+                let text = reply.field.text.trim().to_string();
+                if !text.is_empty() {
+                    if let Some(bus) = &self.menu_bar.bus {
+                        bus.send(Request::NotificationReplied { id, text });
+                    }
+                    self.close_notice(id, DISMISSED);
+                }
+            }
+            _ => {
+                if !reply.field.key(sym) {
+                    if let Some(character) = typed.filter(|character| !character.is_control()) {
+                        reply.field.insert(&character.to_string());
+                    }
+                }
+                self.redraw_banner(id);
+            }
+        }
+        true
+    }
+
+    /// What the input method says goes into the reply being typed.
+    pub fn notice_reply_ime(&mut self, event: ImeEvent) {
+        let Some(reply) = self.notices.replying.as_mut() else {
+            return;
+        };
+        let id = reply.id;
+        match event {
+            ImeEvent::Commit(text) => reply.field.insert(&text),
+            ImeEvent::Preedit(text) => reply.field.preedit = text,
+            ImeEvent::Candidates(candidates) => reply.candidates = candidates,
+            ImeEvent::Key(raw) => {
+                let sym = Keysym::from(raw);
+                self.notice_reply_key(sym, sym.key_char());
+                return;
+            }
+        }
+        self.redraw_banner(id);
+    }
+
+    /// The key of the action whose button on the banner of `id` is at `pos`, if any.
+    fn notice_action_at(&self, id: u32, pos: Point<f64, Logical>) -> Option<String> {
+        let (index, rect) = self
+            .notice_rects()
+            .into_iter()
+            .find(|(index, _)| self.notices.banners[*index].notification.id == id)?;
+        let buttons = buttons(&self.notices.banners[index].notification);
+        let at = pos - rect.loc.to_f64();
+        let row = action_at(buttons.len(), rect.size.w, rect.size.h, at.x, at.y)?;
+        Some(buttons[row].0.to_string())
     }
 
     /// How large a banner held down or just let go is drawn, around its middle.
@@ -857,11 +1147,36 @@ mod tests {
             actions: Vec::new(),
             timeout: Expiry::AsSet,
             transient: false,
+            urgent: false,
+            reply_placeholder: String::new(),
         }
     }
 
     fn ids(kept: &[Kept]) -> Vec<u32> {
         kept.iter().map(|kept| kept.notification.id).collect()
+    }
+
+    #[test]
+    fn a_banners_buttons_stand_in_a_column_at_its_right() {
+        let mut asked = notification(1, "KoukeDrop");
+        asked.actions = ["default", "", "decline", "拒絕", "accept", "接受"].map(String::from).to_vec();
+        let shown: Vec<&str> = buttons(&asked).iter().map(|(key, _)| *key).collect();
+        assert_eq!(shown, ["decline", "accept"]);
+        // Two buttons in a banner 80 high: the top half the first, the bottom the second.
+        let right = f64::from(WIDTH - 10);
+        assert_eq!(action_at(2, WIDTH, 80, right, 10.0), Some(0));
+        assert_eq!(action_at(2, WIDTH, 80, right, 70.0), Some(1));
+        // Left of the column is the card, which does what a click does.
+        assert_eq!(action_at(2, WIDTH, 80, 20.0, 10.0), None);
+        assert_eq!(action_at(0, WIDTH, 80, right, 10.0), None);
+        assert_eq!(action_at(2, WIDTH, 80, right, 80.0), None);
+    }
+
+    #[test]
+    fn a_reply_button_has_words_when_its_program_gives_none() {
+        let mut chat = notification(1, "Chat");
+        chat.actions = ["inline-reply", ""].map(String::from).to_vec();
+        assert_eq!(buttons(&chat), [("inline-reply", "回覆")]);
     }
 
     #[test]

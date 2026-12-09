@@ -239,7 +239,10 @@ impl crate::state::Nekoland {
         let sym = keysym.modified_sym();
         // Ctrl+Space switches the input method; other shortcuts stay the compositor's.
         let naming_desktop = self.overview.as_ref().is_some_and(|overview| overview.renaming.is_some());
-        let renaming = self.desktop.renaming.is_some() || self.hover.note_mut().is_some() || naming_desktop;
+        let renaming = self.notices.replying.is_some()
+            || self.desktop.renaming.is_some()
+            || self.hover.note_mut().is_some()
+            || naming_desktop;
         let typing = (self.overview.is_some() || renaming)
             && self.menu_bar.menu().is_none()
             && !(modifiers.alt || modifiers.logo)
@@ -263,7 +266,8 @@ impl crate::state::Nekoland {
             Some(overview) => (overview.renaming.as_mut(), overview.apps.as_mut()),
             None => (None, None),
         };
-        let focused = match (self.hover.note_mut(), &mut self.desktop.renaming, naming, apps) {
+        let reply = self.notices.replying.as_mut().map(|reply| &mut reply.field);
+        let focused = match (reply.or_else(|| self.hover.note_mut()), &mut self.desktop.renaming, naming, apps) {
             (Some(note), ..) => &mut note.ime_focused,
             (None, Some(rename), ..) => &mut rename.ime_focused,
             (None, None, Some(naming), _) => &mut naming.ime_focused,
@@ -293,6 +297,10 @@ impl crate::state::Nekoland {
     /// the applications' text field.
     pub fn ime_event(&mut self, event: ImeEvent) {
         use smithay::input::keyboard::Keysym;
+        if self.notices.replying.is_some() {
+            self.notice_reply_ime(event);
+            return;
+        }
         if let Some(note) = self.hover.note_mut() {
             match event {
                 ImeEvent::Commit(text) => self.hover_note_commit(&text),

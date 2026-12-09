@@ -135,12 +135,12 @@ enum Spot {
     Note,
 }
 
-/// The file's note, and its field while it takes keys.
+/// The file's note, and its field while it takes keys; a notification's reply field too.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
-    text: String,
+    pub(crate) text: String,
     /// Where typing goes, in bytes; none while the field does not take keys.
-    caret: Option<usize>,
+    pub(crate) caret: Option<usize>,
     pub preedit: String,
     pub ime_focused: bool,
     error: Option<String>,
@@ -192,14 +192,14 @@ impl Hover {
 }
 
 impl Note {
-    fn insert(&mut self, typed: &str) {
+    pub(crate) fn insert(&mut self, typed: &str) {
         let caret = self.caret.unwrap_or(self.text.len());
         self.text.insert_str(caret, typed);
         self.caret = Some(caret + typed.len());
     }
 
     /// A key that edits the note; false for one that does not.
-    fn key(&mut self, sym: Keysym) -> bool {
+    pub(crate) fn key(&mut self, sym: Keysym) -> bool {
         let Some(caret) = self.caret else {
             return false;
         };

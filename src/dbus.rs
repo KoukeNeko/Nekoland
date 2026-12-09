@@ -100,6 +100,11 @@ pub enum Request {
         id: u32,
         key: String,
     },
+    /// What was typed in a notification's reply field, as KDE's `inline-reply` has it.
+    NotificationReplied {
+        id: u32,
+        text: String,
+    },
     Activate {
         app_id: String,
         action: String,
@@ -197,6 +202,12 @@ pub struct Notification {
     pub timeout: Expiry,
     /// Whether the program asked for it to be shown and not kept, with the `transient` hint.
     pub transient: bool,
+    /// Critical, with the `urgency` hint 2: shown through Do Not Disturb and kept on screen
+    /// until answered, as a request to accept files is.
+    pub urgent: bool,
+    /// What its reply field says before anything is typed, KDE's
+    /// `x-kde-reply-placeholder-text` hint; empty for the usual words.
+    pub reply_placeholder: String,
 }
 
 /// How long a notification is shown.
@@ -452,7 +463,8 @@ impl Notifications {
     #[allow(clippy::unused_self)]
     fn get_capabilities(&self) -> Vec<&'static str> {
         // Persistence: what is not transient stays in the Notification Center after its banner.
-        vec!["body", "actions", "icon-static", "persistence"]
+        // Inline reply: an "inline-reply" action opens a field on the banner, as KDE's does.
+        vec!["body", "actions", "icon-static", "persistence", "inline-reply"]
     }
 
     // The arguments are the D-Bus method's, owned as zbus reads them off the message.
@@ -499,6 +511,10 @@ impl Notifications {
             .get("transient")
             .and_then(|value| bool::try_from(value.clone()).ok())
             .unwrap_or(false);
+        let urgent = hints
+            .get("urgency")
+            .and_then(|value| u8::try_from(value.clone()).ok())
+            == Some(2);
         let _ = self.events.send(Event::Notify(Notification {
             id,
             app_name,
@@ -507,8 +523,10 @@ impl Notifications {
             summary,
             body: plain_text(&body),
             actions,
-            timeout,
+            timeout: if urgent { Expiry::UntilDismissed } else { timeout },
             transient,
+            urgent,
+            reply_placeholder: text("x-kde-reply-placeholder-text"),
         }));
         id
     }
@@ -879,6 +897,15 @@ fn serve(
                     NOTIFICATIONS_NAME,
                     "ActionInvoked",
                     &(id, key.as_str()),
+                );
+            }
+            Request::NotificationReplied { id, text } => {
+                let _ = connection.emit_signal(
+                    None::<()>,
+                    NOTIFICATIONS_PATH,
+                    NOTIFICATIONS_NAME,
+                    "NotificationReplied",
+                    &(id, text.as_str()),
                 );
             }
             Request::Gone(name) => {

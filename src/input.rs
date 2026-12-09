@@ -670,7 +670,7 @@ impl Nekoland {
             ..
         } = *modifiers;
 
-        if self.hover_key(sym, typed) {
+        if self.notice_reply_key(sym, typed) || self.hover_key(sym, typed) {
             return true;
         }
         if self.keyboard_frame_key(sym, ctrl) {
