@@ -669,6 +669,11 @@ fn icon(app: &App, size: i32) -> gtk::Widget {
         .valign(gtk::Align::Center)
         .build();
     let url = app.icon_url.clone();
+    // Kept as a file, so that it is made into Nekoland's as an app's own icon is.
+    let saved = web_icon_file(&url);
+    if saved.is_file() {
+        return own_icon(&saved, size);
+    }
     if let Some(texture) = WEB_ICONS.with_borrow(|fetched| fetched.get(&url).cloned()) {
         holder.append(&gtk::Image::builder().paintable(&texture).pixel_size(size).build());
         return holder.upcast();
@@ -688,18 +693,26 @@ fn icon(app: &App, size: i32) -> gtk::Widget {
                 let waiting = FETCHING
                     .with_borrow_mut(|fetching| fetching.remove(&url))
                     .unwrap_or_default();
-                let Some(texture) =
-                    bytes.and_then(|bytes| gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok())
-                else {
+                let Some((bytes, texture)) = bytes.and_then(|bytes| {
+                    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(&bytes)).ok()?;
+                    Some((bytes, texture))
+                }) else {
                     return;
                 };
+                let saved = web_icon_file(&url);
+                let kept = saved.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+                    && std::fs::write(&saved, &bytes).is_ok();
                 WEB_ICONS.with_borrow_mut(|fetched| fetched.insert(url, texture.clone()));
                 for (holder, size) in waiting {
                     let Some(holder) = holder.upgrade() else { continue };
                     if let Some(tile) = holder.first_child() {
                         holder.remove(&tile);
                     }
-                    holder.append(&gtk::Image::builder().paintable(&texture).pixel_size(size).build());
+                    if kept {
+                        holder.append(&own_icon(&saved, size));
+                    } else {
+                        holder.append(&gtk::Image::builder().paintable(&texture).pixel_size(size).build());
+                    }
                 }
             },
         );
@@ -813,6 +826,47 @@ fn restyle_later(source: PathBuf, holder: &gtk::Box, size: i32) {
     });
 }
 
+/// The icon file at `path`, or Nekoland's made from it when Appearance's switch has other
+/// apps' icons made into Nekoland's: its own until that is made.
+fn own_icon(path: &Path, size: i32) -> gtk::Widget {
+    let own = gtk::Image::builder()
+        .file(path.to_string_lossy())
+        .pixel_size(size)
+        .build();
+    if !RESTYLES.with(|on| *on) {
+        return own.upcast();
+    }
+    let made = restyled(path);
+    if made.is_file() {
+        return gtk::Image::builder()
+            .file(made.to_string_lossy())
+            .pixel_size(size)
+            .build()
+            .upcast();
+    }
+    let holder = gtk::Box::builder()
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .build();
+    holder.append(&own);
+    restyle_later(path.to_path_buf(), &holder, size);
+    holder.upcast()
+}
+
+/// Where the icon fetched from `url` is kept: named after the address, as stores name their
+/// icons alike (icon.png), with the address's extension, which GdkPixbuf reads it by.
+fn web_icon_file(url: &str) -> PathBuf {
+    let name = glib::compute_checksum_for_string(glib::ChecksumType::Sha1, url).unwrap_or_default();
+    let extension = Path::new(url.split(['?', '#']).next().unwrap_or(url))
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| extension.len() <= 4)
+        .unwrap_or("png");
+    glib::user_cache_dir()
+        .join("nekoland/market-web-icons")
+        .join(format!("{name}.{extension}"))
+}
+
 fn local_icon(app: &App, size: i32) -> gtk::Widget {
     let names: Vec<&str> = [app.icon_name.as_str(), app.key.as_str()]
         .into_iter()
@@ -827,29 +881,7 @@ fn local_icon(app: &App, size: i32) -> gtk::Widget {
             .upcast();
     }
     if let Some(path) = &app.icon {
-        let own = gtk::Image::builder()
-            .file(path.to_string_lossy())
-            .pixel_size(size)
-            .build();
-        if !RESTYLES.with(|on| *on) {
-            return own.upcast();
-        }
-        let made = restyled(path);
-        if made.is_file() {
-            return gtk::Image::builder()
-                .file(made.to_string_lossy())
-                .pixel_size(size)
-                .build()
-                .upcast();
-        }
-        // Its own icon until Nekoland's is made from it.
-        let holder = gtk::Box::builder()
-            .halign(gtk::Align::Start)
-            .valign(gtk::Align::Center)
-            .build();
-        holder.append(&own);
-        restyle_later(path.clone(), &holder, size);
-        return holder.upcast();
+        return own_icon(path, size);
     }
     let themed = gdk::Display::default().is_some_and(|display| {
         !app.icon_name.is_empty() && gtk::IconTheme::for_display(&display).has_icon(&app.icon_name)
