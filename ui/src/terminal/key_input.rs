@@ -173,7 +173,7 @@ impl KeyInputState {
                 return action;
             }
         }
-        self.encode(controller, key, keycode, modifiers, event, flags)
+        Self::encode(controller, key, keycode, modifiers, event, flags)
     }
 
     /// A key let go that is not the program's to hear of.
@@ -190,7 +190,7 @@ impl KeyInputState {
         if self.input_method_on.get() && self.filter(controller) && !self.preedit.text().is_empty() {
             return Action::Swallow;
         }
-        match self.encode(controller, key, keycode, modifiers, KeyEvent::Release, flags) {
+        match Self::encode(controller, key, keycode, modifiers, KeyEvent::Release, flags) {
             Action::Pass => Action::Swallow,
             action => action,
         }
@@ -227,7 +227,6 @@ impl KeyInputState {
     }
 
     fn encode(
-        &self,
         controller: &gtk::EventControllerKey,
         key: gdk::Key,
         keycode: u32,

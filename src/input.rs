@@ -102,305 +102,343 @@ impl Nekoland {
         }
         let locked = self.is_locked();
         match event {
-            InputEvent::Keyboard { event, .. } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-                let key_state = event.state();
-                if key_state == KeyState::Pressed {
-                    self.lighting.key();
-                }
-
-                self.seat.get_keyboard().unwrap().input::<(), _>(
-                    self,
-                    event.key_code(),
-                    key_state,
-                    serial,
-                    time,
-                    |state, modifiers, keysym| {
-                        let code = keysym.raw_code();
-                        let pressed = key_state == KeyState::Pressed;
-                        // Locked or not: logind leaves it to Nekoland.
-                        if keysym.modified_sym() == Keysym::XF86_PowerOff {
-                            if pressed {
-                                state.power_action(state.config.power_button);
-                            }
-                            return FilterResult::Intercept(());
-                        }
-                        // The sleep key and the one logind would hibernate with both sleep,
-                        // locked or not, as there is no hibernating from the menu either.
-                        if matches!(
-                            keysym.modified_sym(),
-                            Keysym::XF86_Sleep | Keysym::XF86_Suspend | Keysym::XF86_Hibernate
-                        ) {
-                            if pressed {
-                                state.sleep();
-                            }
-                            return FilterResult::Intercept(());
-                        }
-                        if locked {
-                            return state.locked_key(keysym.modified_sym(), pressed);
-                        }
-                        if state.ime_key(modifiers, &keysym, pressed, time) {
-                            if pressed {
-                                state.suppressed_keys.insert(code);
-                            } else {
-                                state.key_released(keysym.modified_sym());
-                                state.suppressed_keys.remove(&code);
-                            }
-                            return FilterResult::Intercept(());
-                        }
-                        let bounce = std::time::Duration::from_millis(state.config.bounce_keys_ms.into());
-                        if pressed && state.key_released_at.get(&code).is_some_and(|at| at.elapsed() < bounce) {
-                            state.suppressed_keys.insert(code);
-                            return FilterResult::Intercept(());
-                        }
-                        if !pressed && !bounce.is_zero() {
-                            state.key_released_at.insert(code, std::time::Instant::now());
-                        }
-                        let modifier = keysym.raw_syms().first().copied().and_then(StickyKeys::modifier);
-                        if state.config.sticky_keys {
-                            let keyboard = state.seat.get_keyboard().unwrap();
-                            let alone = keyboard.pressed_keys().len() <= 1;
-                            if let Some(latched) = state.sticky.key(code, modifier, pressed, alone) {
-                                keyboard.set_latched_modifiers(state, &latched);
-                            }
-                        }
-                        let handled = match key_state {
-                            KeyState::Pressed => {
-                                // Letters by their plain symbol, so that Shift does not change them;
-                                // the rest as the keymap gives them, which is where VT switching comes from.
-                                let modified = keysym.modified_sym();
-                                let sym = match keysym.raw_syms().first().copied() {
-                                    Some(raw) if modified.key_char().is_some() => raw,
-                                    _ => modified,
-                                };
-                                let handled =
-                                    state.key_pressed(modifiers, sym, keysym.modified_sym().key_char());
-                                if handled {
-                                    state.suppressed_keys.insert(code);
-                                } else if state.config.slow_keys_ms > 0 && modifier.is_none() {
-                                    // Held back until it is let go, to be sent then if it was held long enough.
-                                    state.slow_pressed.insert(code, std::time::Instant::now());
-                                    return FilterResult::Intercept(());
-                                }
-                                handled
-                            }
-                            KeyState::Released => {
-                                if let Some(at) = state.slow_pressed.remove(&code) {
-                                    let slow = std::time::Duration::from_millis(state.config.slow_keys_ms.into());
-                                    if at.elapsed() < slow {
-                                        return FilterResult::Intercept(());
-                                    }
-                                    let keyboard = state.seat.get_keyboard().unwrap();
-                                    keyboard.input_forward(state, code, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
-                                    return FilterResult::Forward;
-                                }
-                                state.key_released(keysym.modified_sym());
-                                state.switcher_modifiers(modifiers.ctrl, modifiers.alt, modifiers.logo);
-                                state.suppressed_keys.remove(&code)
-                            }
-                        };
-                        if handled {
-                            FilterResult::Intercept(())
-                        } else {
-                            FilterResult::Forward
-                        }
-                    },
-                );
-                if std::mem::take(&mut self.sticky.release_after) {
-                    self.sticky.latched = [false; 4];
-                    let keyboard = self.seat.get_keyboard().unwrap();
-                    keyboard.set_latched_modifiers(self, &ModifiersState::default());
-                }
-            }
-            InputEvent::PointerMotion { event, .. } => {
-                // With every display unplugged there is nowhere for the pointer to be.
-                if self.space.outputs().next().is_none() {
-                    return;
-                }
-                let pointer = self.seat.get_pointer().unwrap();
-                let from = pointer.current_location();
-                let relative = RelativeMotionEvent {
-                    delta: event.delta(),
-                    delta_unaccel: event.delta_unaccel(),
-                    utime: event.time(),
-                };
-                let held = self.pointer_held(&pointer, from);
-                // A game looking around with the mouse has only the movement, not the pointer.
-                if let Some((surface, origin, Held::Locked)) = held {
-                    pointer.relative_motion(self, Some((surface, origin)), &relative);
-                    pointer.frame(self);
-                    return;
-                }
-                // An output whose mode could not be set has no place, so the pointer cannot be on it.
-                let places: Vec<_> = self
-                    .space
-                    .outputs()
-                    .filter_map(|output| self.space.output_geometry(output))
-                    .map(|geometry| geometry.to_f64())
-                    .collect();
-                let mut pos = from + event.delta();
-                // It goes on to the output it moves onto, or stops at the edge of the one it is on,
-                // sliding along it: moved up and across at the top, it still crosses to the next.
-                let on_an_output = |pos| places.iter().any(|place| place.contains(pos));
-                if !on_an_output(pos) {
-                    let Some(bounds) =
-                        places.iter().find(|place| place.contains(from)).or(places.first()).copied()
-                    else {
-                        return;
-                    };
-                    pos.y = pos.y.clamp(bounds.loc.y, bounds.loc.y + bounds.size.h - 1.0);
-                    if !on_an_output(pos) {
-                        pos.x = pos.x.clamp(bounds.loc.x, bounds.loc.x + bounds.size.w - 1.0);
-                    }
-                }
-                if let Some((surface, origin, Held::Confined(region))) = &held {
-                    let inside = self
-                        .surface_under(pos)
-                        .is_some_and(|(under, _)| under == *surface)
-                        && region
-                            .as_ref()
-                            .is_none_or(|region| region.contains((pos - *origin).to_i32_round()));
-                    if !inside {
-                        pos = from;
-                    }
-                }
-
-                // A window holding the pointer keeps it from the menu bar, the Dock and the corners.
-                if !locked && held.is_none() {
-                    self.compositor_motion(pos);
-                }
-                let under = self.surface_under(pos);
-                self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
-                pointer.motion(
-                    self,
-                    under.clone(),
-                    &MotionEvent {
-                        location: pos,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.relative_motion(self, under.clone(), &relative);
-                pointer.frame(self);
-                self.hold_pointer(&pointer, under.as_ref());
-            }
+            InputEvent::Keyboard { event, .. } => self.keyboard_input::<I>(&event, locked),
+            InputEvent::PointerMotion { event, .. } => self.pointer_motion::<I>(&event, locked),
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                // The first output with a mode: one whose mode could not be set has no place.
-                let Some(output_geo) =
-                    self.space.outputs().find_map(|output| self.space.output_geometry(output))
-                else {
-                    return;
-                };
-
-                let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
-
-                let serial = SERIAL_COUNTER.next_serial();
-
-                let pointer = self.seat.get_pointer().unwrap();
-
-                if !locked {
-                    self.compositor_motion(pos);
-                }
-                let under = self.surface_under(pos);
-                self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
-
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
+                self.pointer_motion_absolute::<I>(&event, locked);
             }
-            InputEvent::PointerButton { event, .. } => {
-                let pointer = self.seat.get_pointer().unwrap();
-                let serial = SERIAL_COUNTER.next_serial();
-                let button = event.button_code();
-                let button_state = event.state();
-
-                if locked {
-                    self.focus_lock();
-                } else if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-                    self.super_tap = false;
-                    self.pointer_pressed(button, serial);
-                } else if ButtonState::Released == button_state {
-                    self.menu_bar_release(pointer.current_location());
-                    self.dock_release(pointer.current_location());
-                    self.desktop_release();
-                    self.overview_release(pointer.current_location());
-                    self.notice_release(pointer.current_location());
-                }
-
-                pointer.button(
-                    self,
-                    &ButtonEvent {
-                        button,
-                        state: button_state,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
-            }
-            InputEvent::PointerAxis { event, .. } => {
-                let source = event.source();
-                let speed = self.config.scroll_speed;
-
-                let horizontal_amount = event
-                    .amount(Axis::Horizontal)
-                    .unwrap_or_else(|| event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.)
-                    * speed;
-                let vertical_amount = event
-                    .amount(Axis::Vertical)
-                    .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.)
-                    * speed;
-                let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal).map(|v120| v120 * speed);
-                let vertical_amount_discrete = event.amount_v120(Axis::Vertical).map(|v120| v120 * speed);
-
-                let mut frame = AxisFrame::new(event.time_msec()).source(source);
-                if horizontal_amount != 0.0 {
-                    frame = frame.value(Axis::Horizontal, horizontal_amount);
-                    if let Some(discrete) = horizontal_amount_discrete {
-                        frame = frame.v120(Axis::Horizontal, discrete as i32);
-                    }
-                }
-                if vertical_amount != 0.0 {
-                    frame = frame.value(Axis::Vertical, vertical_amount);
-                    if let Some(discrete) = vertical_amount_discrete {
-                        frame = frame.v120(Axis::Vertical, discrete as i32);
-                    }
-                }
-
-                if source == AxisSource::Finger {
-                    if event.amount(Axis::Horizontal) == Some(0.0) {
-                        frame = frame.stop(Axis::Horizontal);
-                    }
-                    if event.amount(Axis::Vertical) == Some(0.0) {
-                        frame = frame.stop(Axis::Vertical);
-                    }
-                }
-
-                let pointer = self.seat.get_pointer().unwrap();
-                if !locked
-                    && (self.notification_center_scroll(pointer.current_location(), vertical_amount)
-                        || self.stats_scroll(pointer.current_location(), vertical_amount)
-                        || self.sound_scroll(pointer.current_location(), vertical_amount)
-                        || self.dock_scroll(pointer.current_location(), vertical_amount)
-                        || self.overview_scroll(pointer.current_location(), vertical_amount + horizontal_amount)
-                        || self.apps_scroll(vertical_amount + horizontal_amount))
-                {
-                    return;
-                }
-                pointer.axis(self, frame);
-                pointer.frame(self);
-            }
+            InputEvent::PointerButton { event, .. } => self.pointer_button::<I>(&event, locked),
+            InputEvent::PointerAxis { event, .. } => self.pointer_axis::<I>(&event, locked),
             InputEvent::SwitchToggle { event } => self.lid_switched(&event),
             _ => {}
         }
+    }
+
+    /// A key pressed or let go: the input method, the shortcuts and the accessibility
+    /// settings see it before the window with the keyboard does.
+    fn keyboard_input<I: InputBackend>(&mut self, event: &I::KeyboardKeyEvent, locked: bool) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = Event::time_msec(event);
+        let key_state = event.state();
+        if key_state == KeyState::Pressed {
+            self.lighting.key();
+        }
+
+        self.seat.get_keyboard().unwrap().input::<(), _>(
+            self,
+            event.key_code(),
+            key_state,
+            serial,
+            time,
+            |state, modifiers, keysym| {
+                let code = keysym.raw_code();
+                let pressed = key_state == KeyState::Pressed;
+                // Locked or not: logind leaves it to Nekoland.
+                if keysym.modified_sym() == Keysym::XF86_PowerOff {
+                    if pressed {
+                        state.power_action(state.config.power_button);
+                    }
+                    return FilterResult::Intercept(());
+                }
+                // The sleep key and the one logind would hibernate with both sleep,
+                // locked or not, as there is no hibernating from the menu either.
+                if matches!(
+                    keysym.modified_sym(),
+                    Keysym::XF86_Sleep | Keysym::XF86_Suspend | Keysym::XF86_Hibernate
+                ) {
+                    if pressed {
+                        state.sleep();
+                    }
+                    return FilterResult::Intercept(());
+                }
+                if locked {
+                    return state.locked_key(keysym.modified_sym(), pressed);
+                }
+                if state.ime_key(modifiers, &keysym, pressed, time) {
+                    if pressed {
+                        state.suppressed_keys.insert(code);
+                    } else {
+                        state.key_released(keysym.modified_sym());
+                        state.suppressed_keys.remove(&code);
+                    }
+                    return FilterResult::Intercept(());
+                }
+                let bounce = std::time::Duration::from_millis(state.config.bounce_keys_ms.into());
+                if pressed && state.key_released_at.get(&code).is_some_and(|at| at.elapsed() < bounce) {
+                    state.suppressed_keys.insert(code);
+                    return FilterResult::Intercept(());
+                }
+                if !pressed && !bounce.is_zero() {
+                    state.key_released_at.insert(code, std::time::Instant::now());
+                }
+                let modifier = keysym.raw_syms().first().copied().and_then(StickyKeys::modifier);
+                if state.config.sticky_keys {
+                    let keyboard = state.seat.get_keyboard().unwrap();
+                    let alone = keyboard.pressed_keys().len() <= 1;
+                    if let Some(latched) = state.sticky.key(code, modifier, pressed, alone) {
+                        keyboard.set_latched_modifiers(state, &latched);
+                    }
+                }
+                state.key_to_shortcuts(modifiers, &keysym, key_state, modifier, time)
+            },
+        );
+        if std::mem::take(&mut self.sticky.release_after) {
+            self.sticky.latched = [false; 4];
+            let keyboard = self.seat.get_keyboard().unwrap();
+            keyboard.set_latched_modifiers(self, &ModifiersState::default());
+        }
+    }
+
+    /// A key past the power keys, the lock, the input method and the bounce and sticky keys:
+    /// a shortcut it stands for, held back as a slow key, or the window's. `modifier` is which
+    /// modifier the key is, if it is one.
+    fn key_to_shortcuts(
+        &mut self,
+        modifiers: &ModifiersState,
+        keysym: &smithay::input::keyboard::KeysymHandle<'_>,
+        key_state: KeyState,
+        modifier: Option<usize>,
+        time: u32,
+    ) -> FilterResult<()> {
+        let code = keysym.raw_code();
+        let handled = match key_state {
+            KeyState::Pressed => {
+                // Letters by their plain symbol, so that Shift does not change them;
+                // the rest as the keymap gives them, which is where VT switching comes from.
+                let modified = keysym.modified_sym();
+                let sym = match keysym.raw_syms().first().copied() {
+                    Some(raw) if modified.key_char().is_some() => raw,
+                    _ => modified,
+                };
+                let handled = self.key_pressed(modifiers, sym, keysym.modified_sym().key_char());
+                if handled {
+                    self.suppressed_keys.insert(code);
+                } else if self.config.slow_keys_ms > 0 && modifier.is_none() {
+                    // Held back until it is let go, to be sent then if it was held long enough.
+                    self.slow_pressed.insert(code, std::time::Instant::now());
+                    return FilterResult::Intercept(());
+                }
+                handled
+            }
+            KeyState::Released => {
+                if let Some(at) = self.slow_pressed.remove(&code) {
+                    let slow = std::time::Duration::from_millis(self.config.slow_keys_ms.into());
+                    if at.elapsed() < slow {
+                        return FilterResult::Intercept(());
+                    }
+                    let keyboard = self.seat.get_keyboard().unwrap();
+                    keyboard.input_forward(self, code, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
+                    return FilterResult::Forward;
+                }
+                self.key_released(keysym.modified_sym());
+                self.switcher_modifiers(modifiers.ctrl, modifiers.alt, modifiers.logo);
+                self.suppressed_keys.remove(&code)
+            }
+        };
+        if handled {
+            FilterResult::Intercept(())
+        } else {
+            FilterResult::Forward
+        }
+    }
+
+    /// The pointer moved by `event`'s delta, kept on the outputs and in a window that
+    /// holds it.
+    fn pointer_motion<I: InputBackend>(&mut self, event: &I::PointerMotionEvent, locked: bool) {
+        // With every display unplugged there is nowhere for the pointer to be.
+        if self.space.outputs().next().is_none() {
+            return;
+        }
+        let pointer = self.seat.get_pointer().unwrap();
+        let from = pointer.current_location();
+        let relative = RelativeMotionEvent {
+            delta: event.delta(),
+            delta_unaccel: event.delta_unaccel(),
+            utime: event.time(),
+        };
+        let held = self.pointer_held(&pointer, from);
+        // A game looking around with the mouse has only the movement, not the pointer.
+        if let Some((surface, origin, Held::Locked)) = held {
+            pointer.relative_motion(self, Some((surface, origin)), &relative);
+            pointer.frame(self);
+            return;
+        }
+        // An output whose mode could not be set has no place, so the pointer cannot be on it.
+        let places: Vec<_> = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(smithay::utils::Rectangle::to_f64)
+            .collect();
+        let mut pos = from + event.delta();
+        // It goes on to the output it moves onto, or stops at the edge of the one it is on,
+        // sliding along it: moved up and across at the top, it still crosses to the next.
+        let on_an_output = |pos| places.iter().any(|place| place.contains(pos));
+        if !on_an_output(pos) {
+            let Some(bounds) =
+                places.iter().find(|place| place.contains(from)).or_else(|| places.first()).copied()
+            else {
+                return;
+            };
+            pos.y = pos.y.clamp(bounds.loc.y, bounds.loc.y + bounds.size.h - 1.0);
+            if !on_an_output(pos) {
+                pos.x = pos.x.clamp(bounds.loc.x, bounds.loc.x + bounds.size.w - 1.0);
+            }
+        }
+        if let Some((surface, origin, Held::Confined(region))) = &held {
+            let inside = self
+                .surface_under(pos)
+                .is_some_and(|(under, _)| under == *surface)
+                && region
+                    .as_ref()
+                    .is_none_or(|region| region.contains((pos - *origin).to_i32_round()));
+            if !inside {
+                pos = from;
+            }
+        }
+
+        // A window holding the pointer keeps it from the menu bar, the Dock and the corners.
+        if !locked && held.is_none() {
+            self.compositor_motion(pos);
+        }
+        let under = self.surface_under(pos);
+        self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
+        pointer.motion(
+            self,
+            under.clone(),
+            &MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: event.time_msec(),
+            },
+        );
+        pointer.relative_motion(self, under.clone(), &relative);
+        pointer.frame(self);
+        self.hold_pointer(&pointer, under.as_ref());
+    }
+
+    /// The pointer moved to a place on the first output, as a tablet or a remote
+    /// session moves it.
+    fn pointer_motion_absolute<I: InputBackend>(
+        &mut self,
+        event: &I::PointerMotionAbsoluteEvent,
+        locked: bool,
+    ) {
+        // The first output with a mode: one whose mode could not be set has no place.
+        let Some(output_geo) =
+            self.space.outputs().find_map(|output| self.space.output_geometry(output))
+        else {
+            return;
+        };
+
+        let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+
+        let serial = SERIAL_COUNTER.next_serial();
+
+        let pointer = self.seat.get_pointer().unwrap();
+
+        if !locked {
+            self.compositor_motion(pos);
+        }
+        let under = self.surface_under(pos);
+        self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
+
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: pos,
+                serial,
+                time: event.time_msec(),
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// A button pressed or let go, which what the compositor draws sees first.
+    fn pointer_button<I: InputBackend>(&mut self, event: &I::PointerButtonEvent, locked: bool) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let serial = SERIAL_COUNTER.next_serial();
+        let button = event.button_code();
+        let button_state = event.state();
+
+        if locked {
+            self.focus_lock();
+        } else if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+            self.super_tap = false;
+            self.pointer_pressed(button, serial);
+        } else if ButtonState::Released == button_state {
+            self.menu_bar_release(pointer.current_location());
+            self.dock_release(pointer.current_location());
+            self.desktop_release();
+            self.overview_release(pointer.current_location());
+            self.notice_release(pointer.current_location());
+        }
+
+        pointer.button(
+            self,
+            &ButtonEvent {
+                button,
+                state: button_state,
+                serial,
+                time: event.time_msec(),
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// A scroll, at the speed set, which what the compositor draws may take first.
+    fn pointer_axis<I: InputBackend>(&mut self, event: &I::PointerAxisEvent, locked: bool) {
+        let source = event.source();
+        let speed = self.config.scroll_speed;
+
+        let horizontal_amount = event
+            .amount(Axis::Horizontal)
+            .unwrap_or_else(|| event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.)
+            * speed;
+        let vertical_amount = event
+            .amount(Axis::Vertical)
+            .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.)
+            * speed;
+        let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal).map(|v120| v120 * speed);
+        let vertical_amount_discrete = event.amount_v120(Axis::Vertical).map(|v120| v120 * speed);
+
+        let mut frame = AxisFrame::new(event.time_msec()).source(source);
+        if horizontal_amount != 0.0 {
+            frame = frame.value(Axis::Horizontal, horizontal_amount);
+            if let Some(discrete) = horizontal_amount_discrete {
+                frame = frame.v120(Axis::Horizontal, discrete as i32);
+            }
+        }
+        if vertical_amount != 0.0 {
+            frame = frame.value(Axis::Vertical, vertical_amount);
+            if let Some(discrete) = vertical_amount_discrete {
+                frame = frame.v120(Axis::Vertical, discrete as i32);
+            }
+        }
+
+        if source == AxisSource::Finger {
+            if event.amount(Axis::Horizontal) == Some(0.0) {
+                frame = frame.stop(Axis::Horizontal);
+            }
+            if event.amount(Axis::Vertical) == Some(0.0) {
+                frame = frame.stop(Axis::Vertical);
+            }
+        }
+
+        let pointer = self.seat.get_pointer().unwrap();
+        if !locked
+            && (self.notification_center_scroll(pointer.current_location(), vertical_amount)
+                || self.stats_scroll(pointer.current_location(), vertical_amount)
+                || self.sound_scroll(pointer.current_location(), vertical_amount)
+                || self.dock_scroll(pointer.current_location(), vertical_amount)
+                || self.overview_scroll(pointer.current_location(), vertical_amount + horizontal_amount)
+                || self.apps_scroll(vertical_amount + horizontal_amount))
+        {
+            return;
+        }
+        pointer.axis(self, frame);
+        pointer.frame(self);
     }
 }
 
@@ -511,7 +549,7 @@ impl Nekoland {
         let on_popup = self
             .space
             .element_under(pos)
-            .and_then(|(window, _)| window.x11_surface().map(|surface| surface.is_override_redirect()))
+            .and_then(|(window, _)| window.x11_surface().map(smithay::xwayland::X11Surface::is_override_redirect))
             .unwrap_or(false);
         if !on_popup {
             crate::xtray::close_menu(pos, self.display_scale());
@@ -668,6 +706,19 @@ impl Nekoland {
             self.loop_signal.stop();
             return true;
         }
+        self.bound_shortcut(modifiers, sym) || self.media_key(sym)
+    }
+
+    /// Runs the action the shortcuts bind to `sym` with `modifiers`, unless the window that
+    /// has the keyboard keeps it. Returns whether one ran.
+    fn bound_shortcut(&mut self, modifiers: &ModifiersState, sym: Keysym) -> bool {
+        let ModifiersState {
+            ctrl,
+            alt,
+            logo,
+            shift,
+            ..
+        } = *modifiers;
         let combo = Combo {
             ctrl,
             alt,
@@ -692,7 +743,12 @@ impl Nekoland {
             self.run_action(action, extended);
             return true;
         }
+        false
+    }
 
+    /// Does what a media, brightness or other special key does by itself, or switches the
+    /// console for a VT key. Returns whether `sym` was one.
+    fn media_key(&mut self, sym: Keysym) -> bool {
         let player = |method: &'static str| {
             std::thread::spawn(move || {
                 if let Some(player) = crate::system::read_player() {
@@ -737,9 +793,9 @@ impl Nekoland {
     }
 
     /// Lets the window that has the keyboard no longer take the shortcuts' keys.
-    fn restore_shortcuts(&mut self) {
+    fn restore_shortcuts(&self) {
         let focus = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
-        if let Some(surface) = focus.as_ref().and_then(|focus| focus.wl_surface()) {
+        if let Some(surface) = focus.as_ref().and_then(WaylandFocus::wl_surface) {
             if let Some(inhibitor) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface) {
                 inhibitor.inactivate();
             }
@@ -749,7 +805,7 @@ impl Nekoland {
     /// Whether the window that has the keyboard asked for every key, shortcuts too.
     fn shortcuts_inhibited(&self) -> bool {
         let focus = self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus());
-        let surface = focus.as_ref().and_then(|focus| focus.wl_surface());
+        let surface = focus.as_ref().and_then(WaylandFocus::wl_surface);
         surface.is_some_and(|surface| {
             self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface).is_some_and(|inhibitor| inhibitor.is_active())
         })
@@ -795,7 +851,7 @@ impl Nekoland {
                 self.window_command("resize");
             }
             "overview" => self.toggle_overview(),
-            "close-window" => close(focused),
+            "close-window" => close(focused.as_ref()),
             "quit-app" => {
                 if let Some(window) = focused {
                     self.quit_app(&app_id(&window));
@@ -846,6 +902,14 @@ impl Nekoland {
             "restore-all" => {
                 self.restore_minimized();
             }
+            id => self.run_more_action(id, focused.as_ref()),
+        }
+    }
+
+    /// Does the system action named `id` that `run_action` leaves to it: snapping, carrying
+    /// and the rest, and those numbered, as a workspace or a place in the Dock.
+    fn run_more_action(&mut self, id: &str, focused: Option<&Window>) {
+        match id {
             "snap-left" => self.snap_by_key(Direction::Left),
             "snap-right" => self.snap_by_key(Direction::Right),
             "snap-up" => self.snap_by_key(Direction::Up),
@@ -858,13 +922,13 @@ impl Nekoland {
                 if let Some(window) = focused {
                     let last = self.workspaces.count().saturating_sub(1) as isize;
                     let active = self.workspaces.active as isize;
-                    let step = match action.id {
+                    let step = match id {
                         "carry-left" => -1,
                         "carry-right" => 1,
                         "carry-first" => -active,
                         _ => last - active,
                     };
-                    self.carry_window_by(&window, step);
+                    self.carry_window_by(window, step);
                 }
             }
             "emoji" => config::spawn("nekoland-launcher --open=emoji"),
@@ -1035,8 +1099,8 @@ impl Nekoland {
     }
 }
 
-fn close(window: Option<Window>) {
-    match window.as_ref().map(Window::underlying_surface) {
+fn close(window: Option<&Window>) {
+    match window.map(Window::underlying_surface) {
         Some(WindowSurface::Wayland(toplevel)) => toplevel.send_close(),
         Some(WindowSurface::X11(surface)) => {
             let _ = surface.close();

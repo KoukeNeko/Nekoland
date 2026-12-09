@@ -1,7 +1,7 @@
 //! What the automation API (`api.rs`) asks of the windows, answered on the main thread: the windows, tabs and panes,
 //! and the commands on a pane, found in whichever window has it. And the agent states for the subscribers, from the poll.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, rc::Rc};
 
 use gtk::prelude::*;
 use vte4::prelude::*;
@@ -50,7 +50,7 @@ fn tail(text: &[String], lines: usize) -> String {
 /// The screen's lines without the blank ones under the last that has text.
 fn screen_text(pane: &Pane) -> Vec<String> {
     let mut lines = palette_items::screen_lines(pane.screen.upcast_ref());
-    while lines.last().is_some_and(|line| line.is_empty()) {
+    while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
     lines
@@ -92,7 +92,7 @@ pub fn answer(request: Request) -> api::Answer {
             "windows": all_windows().iter().map(|window| window.describe()).collect::<Vec<_>>(),
         })),
         Request::NewTab { profile, cwd, command } => {
-            front_window().ok_or(NO_WINDOW)?.api_new_tab(profile.as_deref(), cwd.map(PathBuf::from), &command)
+            front_window().ok_or(NO_WINDOW)?.api_new_tab(profile.as_deref(), cwd.as_deref().map(Path::new), &command)
         }
         Request::Notify { title, body, pane: None } => {
             let page = front_window().and_then(|window| window.selected_page()).ok_or("the window has no tab")?;
@@ -217,11 +217,11 @@ impl Window {
     }
 
     /// A tab, as the command line opens one: a profile by name, a folder, a program.
-    fn api_new_tab(&self, profile: Option<&str>, cwd: Option<PathBuf>, command: &[String]) -> api::Answer {
+    fn api_new_tab(&self, profile: Option<&str>, cwd: Option<&Path>, command: &[String]) -> api::Answer {
         if let Some(wanted) = profile.filter(|wanted| !profile_exists(wanted)) {
             return Err(format!("no profile {wanted}"));
         }
-        let page = Page::new(cwd.as_deref(), profile, command).map_err(|error| error.to_string())?;
+        let page = Page::new(cwd, profile, command).map_err(|error| error.to_string())?;
         let page = self.add_page(page, None);
         focus_pane(&page);
         let pane = page.focused_pane().map(|pane| pane.id().to_string());

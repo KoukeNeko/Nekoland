@@ -2,10 +2,14 @@
 //! with them, and list from them what each kind's block can leave out. Kinds read from text
 //! are read by their own readers, so what they list cannot drift from what the panel shows.
 
+use std::fmt::Write as _;
+
 use super::*;
 
 /// The samples, each with its content type; the first is a plain file, with every detail a
 /// file can have.
+// It is a table, one made-up file after another in the order the settings list them.
+#[allow(clippy::too_many_lines)]
 pub fn samples() -> Vec<(Facts, &'static str)> {
     let mut plain = sample("會議紀錄.txt", "text/plain", 4_812, None);
     plain.0.tags = vec!["工作".into(), "重要".into()];
@@ -572,19 +576,18 @@ pub fn catalogue() -> String {
                 Part::Fields(fields, _) => labels(fields),
                 _ => Vec::new(),
             };
-            names.extend(
-                found
-                    .into_iter()
-                    .filter(|name| !names.contains(name))
-                    .collect::<Vec<_>>(),
-            );
+            for name in found {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
         }
         lines.push((block.name.to_string(), names));
     }
-    lines
-        .into_iter()
-        .map(|(name, labels)| format!("{name}\t{}\n", labels.join("\t")))
-        .collect()
+    lines.into_iter().fold(String::new(), |mut text, (name, labels)| {
+        let _ = writeln!(text, "{name}\t{}", labels.join("\t"));
+        text
+    })
 }
 
 /// A label as `hover_hide` names it: git's last commit carries its date after a dot.

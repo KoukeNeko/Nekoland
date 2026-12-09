@@ -172,6 +172,8 @@ impl Matcher {
     }
 
     /// A byte that is not plain text: an escape sequence goes by, a line break ends the line.
+    // A table of each mode in turn reads more plainly than arms of different modes merged.
+    #[allow(clippy::match_same_arms)]
     fn step(&mut self, byte: u8, program: Option<&str>, fired: &mut Vec<Fired>) {
         self.mode = match (self.mode, byte) {
             (Mode::Text, ESCAPE) => Mode::Escape,
@@ -229,13 +231,12 @@ fn fire(rule: &Rule, line: &str, program: Option<&str>, fired: &mut Vec<Fired>) 
         return;
     };
     match rule.trigger.action {
-        TriggerAction::Highlight => {}
         TriggerAction::Notify => fired.push(Fired::Notify(expand(&rule.trigger.text, &captures))),
         TriggerAction::Badge => fired.push(Fired::Badge),
         TriggerAction::Send if rule.trigger.allow_send => {
             fired.push(Fired::Send(expand(&rule.trigger.text, &captures)));
         }
-        TriggerAction::Send => {}
+        TriggerAction::Highlight | TriggerAction::Send => {}
         TriggerAction::Bell => fired.push(Fired::Bell),
     }
 }

@@ -112,34 +112,15 @@ fn serve() -> Result<(), glib::Error> {
 fn begin(pendings: &Pendings, parameters: &glib::Variant, invocation: gio::DBusMethodInvocation) {
     let text = |index| parameters.child_value(index).str().unwrap_or_default().to_owned();
     let (message, cookie) = (text(1), text(4));
-    let details: HashMap<String, String> = parameters
-        .child_value(3)
-        .iter()
-        .filter_map(|entry| {
-            Some((
-                entry.child_value(0).str()?.to_owned(),
-                entry.child_value(1).str()?.to_owned(),
-            ))
-        })
-        .collect();
-    let uids: Vec<u32> = parameters
-        .child_value(5)
-        .iter()
-        .filter(|identity| identity.child_value(0).str() == Some("unix-user"))
-        .filter_map(|identity| {
-            glib::VariantDict::new(Some(&identity.child_value(1)))
-                .lookup::<u32>("uid")
-                .ok()
-                .flatten()
-        })
-        .collect();
+    let details = details(parameters);
+    let uids = unix_users(parameters);
     // The person logged in, when they may answer; else the first who may, such as an
     // administrator.
     let me = unsafe { libc::getuid() };
     let Some(user) = uids
         .iter()
         .find(|uid| **uid == me)
-        .or(uids.first())
+        .or_else(|| uids.first())
         .and_then(|uid| user_name(*uid))
     else {
         invocation.return_dbus_error(
@@ -148,47 +129,7 @@ fn begin(pendings: &Pendings, parameters: &glib::Variant, invocation: gio::DBusM
         );
         return;
     };
-
-    let password = gtk::PasswordEntry::builder()
-        .placeholder_text("密碼")
-        .show_peek_icon(true)
-        .activates_default(true)
-        .width_request(alert::FIELD_WIDTH)
-        .build();
-    let warning = gtk::Label::builder()
-        .xalign(0.0)
-        .wrap(true)
-        .css_classes(["error"])
-        .visible(false)
-        .build();
-    let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    fields.append(&password);
-    fields.append(&warning);
-
-    let mut body = glib::markup_escape_text(&message).to_string();
-    if user_name(me).as_deref() != Some(user.as_str()) {
-        body.push_str(&format!(
-            "\n輸入 <b>{}</b> 的密碼。",
-            glib::markup_escape_text(&user)
-        ));
-    }
-    let alert = adw::AlertDialog::new(Some("需要認證"), Some(&body));
-    alert.set_body_use_markup(true);
-    let asking = details
-        .get("polkit.subject-pid")
-        .and_then(|pid| pid.parse().ok())
-        .and_then(asker::of);
-    match &asking {
-        Some((_, icon)) => alert::set_picture(&alert, &asker::picture(icon)),
-        None => alert::set_icon(&alert, "system-lock-screen-symbolic"),
-    }
-    alert.set_extra_child(Some(&fields));
-    alert.add_responses(&[("cancel", "取消"), ("auth", "認證")]);
-    alert.set_response_appearance("auth", adw::ResponseAppearance::Suggested);
-    alert.set_default_response(Some("auth"));
-    alert.set_close_response("cancel");
-    // It stays up until the password is right, so a wrong one is said in place.
-    alert.set_can_close(false);
+    let (alert, fields, password, warning) = auth_alert(&message, me, &user, &details);
 
     let pending = Rc::new(Pending {
         alert: alert.clone(),
@@ -251,9 +192,14 @@ fn begin(pendings: &Pendings, parameters: &glib::Variant, invocation: gio::DBusM
             asker::shake(&fields);
         });
     });
-    // A response asks to close first too; only a close attempt no response follows, such as
-    // Escape or 取消, cancels.
-    let pendings = pendings.clone();
+    cancel_on_close(&alert, pending, pendings.clone());
+    // Without a parent the alert is a window of its own.
+    alert.present(None::<&gtk::Widget>);
+}
+
+/// A response asks to close first too; only a close attempt no response follows, such as
+/// Escape or 取消, cancels.
+fn cancel_on_close(alert: &adw::AlertDialog, pending: Rc<Pending>, pendings: Pendings) {
     alert.connect_close_attempt(move |_| {
         let (pending, pendings) = (pending.clone(), pendings.clone());
         glib::idle_add_local_once(move || {
@@ -265,8 +211,86 @@ fn begin(pendings: &Pendings, parameters: &glib::Variant, invocation: gio::DBusM
             }
         });
     });
-    // Without a parent the alert is a window of its own.
-    alert.present(None::<&gtk::Widget>);
+}
+
+/// The details polkitd gives about what asks, such as its pid.
+fn details(parameters: &glib::Variant) -> HashMap<String, String> {
+    parameters
+        .child_value(3)
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                entry.child_value(0).str()?.to_owned(),
+                entry.child_value(1).str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// The users polkitd says may answer, by uid.
+fn unix_users(parameters: &glib::Variant) -> Vec<u32> {
+    parameters
+        .child_value(5)
+        .iter()
+        .filter(|identity| identity.child_value(0).str() == Some("unix-user"))
+        .filter_map(|identity| {
+            glib::VariantDict::new(Some(&identity.child_value(1)))
+                .lookup::<u32>("uid")
+                .ok()
+                .flatten()
+        })
+        .collect()
+}
+
+/// The alert that asks for `user`'s password, with who asks when it is known; it comes back
+/// with its fields, the password entry and the line that says what went wrong.
+fn auth_alert(
+    message: &str,
+    me: u32,
+    user: &str,
+    details: &HashMap<String, String>,
+) -> (adw::AlertDialog, gtk::Box, gtk::PasswordEntry, gtk::Label) {
+    let password = gtk::PasswordEntry::builder()
+        .placeholder_text("密碼")
+        .show_peek_icon(true)
+        .activates_default(true)
+        .width_request(alert::FIELD_WIDTH)
+        .build();
+    let warning = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["error"])
+        .visible(false)
+        .build();
+    let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    fields.append(&password);
+    fields.append(&warning);
+
+    let mut body = glib::markup_escape_text(message).to_string();
+    if user_name(me).as_deref() != Some(user) {
+        body.push_str(&format!(
+            "\n輸入 <b>{}</b> 的密碼。",
+            glib::markup_escape_text(user)
+        ));
+    }
+    let alert = adw::AlertDialog::new(Some("需要認證"), Some(&body));
+    alert.set_body_use_markup(true);
+    let asking = details
+        .get("polkit.subject-pid")
+        .and_then(|pid| pid.parse().ok())
+        .and_then(asker::of);
+    match &asking {
+        Some((_, icon)) => alert::set_picture(&alert, &asker::picture(icon)),
+        None => alert::set_icon(&alert, "system-lock-screen-symbolic"),
+    }
+    alert.set_extra_child(Some(&fields));
+    alert.add_responses(&[("cancel", "取消"), ("auth", "認證")]);
+    alert.set_response_appearance("auth", adw::ResponseAppearance::Suggested);
+    alert.set_default_response(Some("auth"));
+    alert.set_close_response("cancel");
+    // It stays up until the password is right, so a wrong one is said in place.
+    alert.set_can_close(false);
+    (alert, fields, password, warning)
 }
 
 /// Tells polkitd the authentication was cancelled, and closes its alert.

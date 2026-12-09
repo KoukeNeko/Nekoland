@@ -585,7 +585,7 @@ fn draw_arrow(cr: &cairo::Context, mark: &Mark) {
     }
     // The shaft stops short of the tip, under the head.
     let back = head * 0.8;
-    let mut shaft = points.clone();
+    let mut shaft = points;
     shaft[n - 1] = (tip.0 - back * angle.cos(), tip.1 - back * angle.sin());
     stroke_points(cr, mark, &shaft, width);
     let head_path = [

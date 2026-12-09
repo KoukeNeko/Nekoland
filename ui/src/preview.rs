@@ -705,11 +705,10 @@ fn magick_coder(path: &Path) -> Option<&'static str> {
         "ico" => "ico",
         "tga" => "tga",
         "xbm" => "xbm",
-        "dng" => "dng",
+        "dng" | "raw" => "dng",
         "cr3" => "cr3",
         "3fr" => "3fr",
         "fff" => "fff",
-        "raw" => "dng",
         _ => return None,
     })
 }
@@ -751,6 +750,16 @@ async fn read_off_thread(read: impl FnOnce() -> Result<Pixbuf, String> + Send + 
     Ok(Pixbuf::from_bytes(&bytes, gtk::gdk_pixbuf::Colorspace::Rgb, alpha, 8, width, height, stride))
 }
 
+/// Whether there is something to undo and something to redo: in the PDF shown, else in the
+/// picture.
+fn undo_redo(pdf: Option<&Pdf>, item: Option<&Item>) -> (bool, bool) {
+    match (pdf, item) {
+        (Some(pdf), _) => (!pdf.undo.borrow().is_empty(), !pdf.redo.borrow().is_empty()),
+        (None, Some(item)) => (!item.undo.borrow().is_empty(), !item.redo.borrow().is_empty()),
+        _ => (false, false),
+    }
+}
+
 fn is_pdf(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
 }
@@ -780,197 +789,263 @@ fn sidebar_list(empty: &str) -> (gtk::ListBox, gtk::ScrolledWindow) {
     (list, scrolled)
 }
 
+/// The picture shown, the layer the marks are drawn on over it, and the view that scrolls them.
+fn picture_canvas() -> (gtk::Picture, gtk::DrawingArea, gtk::ScrolledWindow) {
+    let picture = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Fill)
+        .can_shrink(true)
+        .css_classes(["pv-sheet"])
+        .build();
+    let mark_layer = gtk::DrawingArea::builder().can_target(false).build();
+    let canvas = gtk::Overlay::builder()
+        .child(&picture)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    canvas.add_overlay(&mark_layer);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&canvas)
+        .hexpand(true)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["pv-canvas"])
+        .build();
+    (picture, mark_layer, scroll)
+}
+
+/// The column a PDF's pages are put in, and the view that scrolls it.
+fn pdf_pages() -> (gtk::Box, gtk::ScrolledWindow) {
+    // A PDF's pages in rows, an `EDGE` around and between them.
+    let pdf_column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(EDGE)
+        .halign(gtk::Align::Center)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .focusable(true)
+        .build();
+    pdf_column.set_cursor_from_name(Some("text"));
+    // The column takes the focus when a page is pressed; scrolled to it, the view would jump
+    // to its end mid-drag.
+    let pdf_view = gtk::Viewport::builder().child(&pdf_column).scroll_to_focus(false).build();
+    let pdf_scroll = gtk::ScrolledWindow::builder()
+        .child(&pdf_view)
+        .hexpand(true)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["pv-canvas"])
+        .build();
+    (pdf_column, pdf_scroll)
+}
+
+/// The contact sheet, and the view that scrolls it.
+fn contact_sheet() -> (gtk::FlowBox, gtk::ScrolledWindow) {
+    let sheet = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .activate_on_single_click(false)
+        .homogeneous(true)
+        .column_spacing(EDGE as u32)
+        .row_spacing(EDGE as u32)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .valign(gtk::Align::Start)
+        .build();
+    let sheet_scroll = gtk::ScrolledWindow::builder().child(&sheet).hscrollbar_policy(gtk::PolicyType::Never).css_classes(["pv-canvas"]).build();
+    (sheet, sheet_scroll)
+}
+
+/// What the window shows: nothing yet, a picture in `scroll`, a PDF in `pdf_scroll` or the
+/// contact sheet in `sheet_scroll`, one at a time, with the magnifier's layer over them.
+fn view_stack(scroll: &gtk::ScrolledWindow, pdf_scroll: &gtk::ScrolledWindow, sheet_scroll: &gtk::ScrolledWindow) -> (gtk::Stack, gtk::DrawingArea, gtk::Overlay) {
+    let open_button = gtk::Button::builder()
+        .label("打開⋯")
+        .halign(gtk::Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .action_name("win.open")
+        .build();
+    let empty = adw::StatusPage::builder()
+        .icon_name("image-x-generic-symbolic")
+        .title("選擇要預覽的檔案")
+        .child(&open_button)
+        .build();
+    let stack = gtk::Stack::new();
+    stack.add_named(&empty, Some("empty"));
+    stack.add_named(scroll, Some("view"));
+    stack.add_named(pdf_scroll, Some("pdf"));
+    stack.add_named(sheet_scroll, Some("sheet"));
+    let loupe_layer = gtk::DrawingArea::builder().can_target(false).build();
+    let view = gtk::Overlay::builder().child(&stack).build();
+    view.add_overlay(&loupe_layer);
+    (stack, loupe_layer, view)
+}
+
+/// The sidebar's lists, of thumbnails, contents, notes and bookmarks, and the stack that shows
+/// one of them.
+fn sidebar_lists() -> (gtk::ListBox, gtk::ListBox, gtk::ListBox, gtk::ListBox, gtk::Stack) {
+    let list = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::Multiple)
+        .build();
+    let thumbnails_page = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+    let (contents, contents_page) = sidebar_list("沒有目錄");
+    let (notes, notes_page) = sidebar_list("沒有標示重點和附註");
+    let (bookmarks, bookmarks_page) = sidebar_list("沒有書籤");
+    let sidebar_stack = gtk::Stack::new();
+    sidebar_stack.add_named(&thumbnails_page, Some(Sidebar::Thumbnails.key()));
+    sidebar_stack.add_named(&contents_page, Some(Sidebar::Contents.key()));
+    sidebar_stack.add_named(&notes_page, Some(Sidebar::Notes.key()));
+    sidebar_stack.add_named(&bookmarks_page, Some(Sidebar::Bookmarks.key()));
+    (list, contents, notes, bookmarks, sidebar_stack)
+}
+
+/// 縮小, the zoom shown, which toggles 實際大小, and 放大, linked; the zoom's button too.
+fn zoom_box() -> (gtk::Box, gtk::Button) {
+    let zoom_out = gtk::Button::builder().icon_name("zoom-out-symbolic").tooltip_text("縮小").action_name("win.zoom-out").build();
+    let zoom_button = gtk::Button::builder().css_classes(["numeric"]).action_name("win.zoom-toggle").build();
+    let zoom_in = gtk::Button::builder().icon_name("zoom-in-symbolic").tooltip_text("放大").action_name("win.zoom-in").build();
+    let zoom_box = gtk::Box::builder().css_classes(["linked"]).build();
+    zoom_box.append(&zoom_out);
+    zoom_box.append(&zoom_button);
+    zoom_box.append(&zoom_in);
+    (zoom_box, zoom_button)
+}
+
+/// 標示重點, with its menu of the kinds of mark and their colours.
+fn highlight_button() -> adw::SplitButton {
+    let highlight_menu = gio::Menu::new();
+    let kinds = gio::Menu::new();
+    kinds.append(Some("標示重點"), Some("win.mark::highlight"));
+    kinds.append(Some("底線"), Some("win.mark::underline"));
+    kinds.append(Some("刪除線"), Some("win.mark::strikeout"));
+    highlight_menu.append_section(None, &kinds);
+    let colours = gio::Menu::new();
+    for (index, (_, name)) in MARK_COLOURS.iter().enumerate() {
+        colours.append(Some(name), Some(&format!("win.mark-colour::{index}")));
+    }
+    highlight_menu.append_section(None, &colours);
+    adw::SplitButton::builder()
+        .icon_name("format-text-rich-symbolic")
+        .tooltip_text("標示重點")
+        .dropdown_tooltip("標示重點樣式")
+        .menu_model(&highlight_menu)
+        .action_name("win.highlight")
+        .build()
+}
+
+/// 搜尋: the count of matches, the entry and its options, hidden until a PDF is shown; the
+/// entry and the count too.
+fn find_box() -> (gtk::Box, gtk::SearchEntry, gtk::Label) {
+    let find_entry = gtk::SearchEntry::builder().placeholder_text("搜尋").width_chars(14).build();
+    let find_count = gtk::Label::builder().css_classes(["dim-label", "numeric"]).visible(false).build();
+    let find_menu = gio::Menu::new();
+    let words = gio::Menu::new();
+    words.append(Some("完全符合"), Some("win.find-words::phrase"));
+    words.append(Some("任何符合"), Some("win.find-words::any"));
+    let order = gio::Menu::new();
+    order.append(Some("搜尋等級"), Some("win.find-order::rank"));
+    order.append(Some("頁面順序"), Some("win.find-order::page"));
+    find_menu.append_section(None, &words);
+    find_menu.append_section(None, &order);
+    let find_options = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("搜尋選項").menu_model(&find_menu).css_classes(["flat"]).build();
+    let find_box = gtk::Box::builder().spacing(GAP).visible(false).build();
+    find_box.append(&find_count);
+    find_box.append(&find_entry);
+    find_box.append(&find_options);
+    (find_box, find_entry, find_count)
+}
+
+/// The header bar: the title, and the sidebar's button before it; after it `find_box`, 標記,
+/// 旋轉, `highlight_button`, `zoom_box` and 檢閱器. The title and the sidebar's button too.
+fn header_bar(zoom_box: &gtk::Box, highlight_button: &adw::SplitButton, find_box: &gtk::Box) -> (adw::HeaderBar, adw::WindowTitle, adw::SplitButton) {
+    let title = adw::WindowTitle::new("預覽程式", "");
+    let sidebar_button = adw::SplitButton::builder()
+        .icon_name("sidebar-show-symbolic")
+        .tooltip_text("側邊欄")
+        .dropdown_tooltip("顯示方式")
+        .menu_model(&menus::sidebar_menu())
+        .action_name("win.toggle-sidebar")
+        .build();
+    let info = gtk::Button::builder()
+        .icon_name("document-properties-symbolic")
+        .tooltip_text("顯示檢閱器")
+        .action_name("win.info")
+        .build();
+    let rotate_button = gtk::Button::builder()
+        .icon_name("object-rotate-left-symbolic")
+        .tooltip_text("向左旋轉")
+        .action_name("win.rotate-left")
+        .build();
+    let markup_toggle = gtk::ToggleButton::builder()
+        .icon_name("document-edit-symbolic")
+        .tooltip_text("顯示標記工具列")
+        .action_name("win.markup")
+        .build();
+    let header = adw::HeaderBar::builder().title_widget(&title).build();
+    header.pack_start(&sidebar_button);
+    header.pack_end(find_box);
+    header.pack_end(&markup_toggle);
+    header.pack_end(&rotate_button);
+    header.pack_end(highlight_button);
+    header.pack_end(zoom_box);
+    header.pack_end(&info);
+    (header, title, sidebar_button)
+}
+
+/// The window around `view`: `header` and the markup bar over it, `sidebar_stack` beside it;
+/// the markup bar, the toolbar view, the bar's revealer and the split view too.
+fn frame(
+    app: &adw::Application,
+    header: &adw::HeaderBar,
+    view: &gtk::Overlay,
+    sidebar_stack: &gtk::Stack,
+) -> (markup::Bar, adw::ToolbarView, gtk::Revealer, adw::OverlaySplitView, adw::ApplicationWindow) {
+    let bar = markup::build_bar();
+    let content = adw::ToolbarView::new();
+    content.add_top_bar(header);
+    // It slides down from under the toolbar and back up into it.
+    let markup_bar = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .child(&bar.bar)
+        .build();
+    content.add_top_bar(&markup_bar);
+    content.set_content(Some(view));
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(sidebar_stack)
+        .content(&content)
+        .show_sidebar(false)
+        .build();
+    split::sidebar(&split, "preview");
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("預覽程式")
+        .default_width(960)
+        .default_height(700)
+        .content(&split)
+        .build();
+    (bar, content, markup_bar, split, window)
+}
+
 impl Win {
     fn open(app: &adw::Application) -> Rc<Win> {
-        let picture = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Fill)
-            .can_shrink(true)
-            .css_classes(["pv-sheet"])
-            .build();
-        let mark_layer = gtk::DrawingArea::builder().can_target(false).build();
-        let canvas = gtk::Overlay::builder()
-            .child(&picture)
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::Center)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        canvas.add_overlay(&mark_layer);
-        let scroll = gtk::ScrolledWindow::builder()
-            .child(&canvas)
-            .hexpand(true)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .css_classes(["pv-canvas"])
-            .build();
-        let open_button = gtk::Button::builder()
-            .label("打開⋯")
-            .halign(gtk::Align::Center)
-            .css_classes(["pill", "suggested-action"])
-            .action_name("win.open")
-            .build();
-        let empty = adw::StatusPage::builder()
-            .icon_name("image-x-generic-symbolic")
-            .title("選擇要預覽的檔案")
-            .child(&open_button)
-            .build();
-        // A PDF's pages in rows, an `EDGE` around and between them.
-        let pdf_column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(EDGE)
-            .halign(gtk::Align::Center)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .focusable(true)
-            .build();
-        pdf_column.set_cursor_from_name(Some("text"));
-        // The column takes the focus when a page is pressed; scrolled to it, the view would jump
-        // to its end mid-drag.
-        let pdf_view = gtk::Viewport::builder().child(&pdf_column).scroll_to_focus(false).build();
-        let pdf_scroll = gtk::ScrolledWindow::builder()
-            .child(&pdf_view)
-            .hexpand(true)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .css_classes(["pv-canvas"])
-            .build();
-        let sheet = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
-            .activate_on_single_click(false)
-            .homogeneous(true)
-            .column_spacing(EDGE as u32)
-            .row_spacing(EDGE as u32)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .valign(gtk::Align::Start)
-            .build();
-        let sheet_scroll = gtk::ScrolledWindow::builder().child(&sheet).hscrollbar_policy(gtk::PolicyType::Never).css_classes(["pv-canvas"]).build();
-        let stack = gtk::Stack::new();
-        stack.add_named(&empty, Some("empty"));
-        stack.add_named(&scroll, Some("view"));
-        stack.add_named(&pdf_scroll, Some("pdf"));
-        stack.add_named(&sheet_scroll, Some("sheet"));
-        let loupe_layer = gtk::DrawingArea::builder().can_target(false).build();
-        let view = gtk::Overlay::builder().child(&stack).build();
-        view.add_overlay(&loupe_layer);
-
-        let list = gtk::ListBox::builder()
-            .css_classes(["navigation-sidebar"])
-            .selection_mode(gtk::SelectionMode::Multiple)
-            .build();
-        let thumbnails_page = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
-        let (contents, contents_page) = sidebar_list("沒有目錄");
-        let (notes, notes_page) = sidebar_list("沒有標示重點和附註");
-        let (bookmarks, bookmarks_page) = sidebar_list("沒有書籤");
-        let sidebar_stack = gtk::Stack::new();
-        sidebar_stack.add_named(&thumbnails_page, Some(Sidebar::Thumbnails.key()));
-        sidebar_stack.add_named(&contents_page, Some(Sidebar::Contents.key()));
-        sidebar_stack.add_named(&notes_page, Some(Sidebar::Notes.key()));
-        sidebar_stack.add_named(&bookmarks_page, Some(Sidebar::Bookmarks.key()));
-
-        let title = adw::WindowTitle::new("預覽程式", "");
-        let sidebar_button = adw::SplitButton::builder()
-            .icon_name("sidebar-show-symbolic")
-            .tooltip_text("側邊欄")
-            .dropdown_tooltip("顯示方式")
-            .menu_model(&menus::sidebar_menu())
-            .action_name("win.toggle-sidebar")
-            .build();
-        let info = gtk::Button::builder()
-            .icon_name("document-properties-symbolic")
-            .tooltip_text("顯示檢閱器")
-            .action_name("win.info")
-            .build();
-        let zoom_out = gtk::Button::builder().icon_name("zoom-out-symbolic").tooltip_text("縮小").action_name("win.zoom-out").build();
-        let zoom_button = gtk::Button::builder().css_classes(["numeric"]).action_name("win.zoom-toggle").build();
-        let zoom_in = gtk::Button::builder().icon_name("zoom-in-symbolic").tooltip_text("放大").action_name("win.zoom-in").build();
-        let zoom_box = gtk::Box::builder().css_classes(["linked"]).build();
-        zoom_box.append(&zoom_out);
-        zoom_box.append(&zoom_button);
-        zoom_box.append(&zoom_in);
-        let highlight_menu = gio::Menu::new();
-        let kinds = gio::Menu::new();
-        kinds.append(Some("標示重點"), Some("win.mark::highlight"));
-        kinds.append(Some("底線"), Some("win.mark::underline"));
-        kinds.append(Some("刪除線"), Some("win.mark::strikeout"));
-        highlight_menu.append_section(None, &kinds);
-        let colours = gio::Menu::new();
-        for (index, (_, name)) in MARK_COLOURS.iter().enumerate() {
-            colours.append(Some(name), Some(&format!("win.mark-colour::{index}")));
-        }
-        highlight_menu.append_section(None, &colours);
-        let highlight_button = adw::SplitButton::builder()
-            .icon_name("format-text-rich-symbolic")
-            .tooltip_text("標示重點")
-            .dropdown_tooltip("標示重點樣式")
-            .menu_model(&highlight_menu)
-            .action_name("win.highlight")
-            .build();
-        let rotate_button = gtk::Button::builder()
-            .icon_name("object-rotate-left-symbolic")
-            .tooltip_text("向左旋轉")
-            .action_name("win.rotate-left")
-            .build();
-        let markup_toggle = gtk::ToggleButton::builder()
-            .icon_name("document-edit-symbolic")
-            .tooltip_text("顯示標記工具列")
-            .action_name("win.markup")
-            .build();
-        let find_entry = gtk::SearchEntry::builder().placeholder_text("搜尋").width_chars(14).build();
-        let find_count = gtk::Label::builder().css_classes(["dim-label", "numeric"]).visible(false).build();
-        let find_menu = gio::Menu::new();
-        let words = gio::Menu::new();
-        words.append(Some("完全符合"), Some("win.find-words::phrase"));
-        words.append(Some("任何符合"), Some("win.find-words::any"));
-        let order = gio::Menu::new();
-        order.append(Some("搜尋等級"), Some("win.find-order::rank"));
-        order.append(Some("頁面順序"), Some("win.find-order::page"));
-        find_menu.append_section(None, &words);
-        find_menu.append_section(None, &order);
-        let find_options = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("搜尋選項").menu_model(&find_menu).css_classes(["flat"]).build();
-        let find_box = gtk::Box::builder().spacing(GAP).visible(false).build();
-        find_box.append(&find_count);
-        find_box.append(&find_entry);
-        find_box.append(&find_options);
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
-        header.pack_start(&sidebar_button);
-        header.pack_end(&find_box);
-        header.pack_end(&markup_toggle);
-        header.pack_end(&rotate_button);
-        header.pack_end(&highlight_button);
-        header.pack_end(&zoom_box);
-        header.pack_end(&info);
-
-        let bar = markup::build_bar();
-        let content = adw::ToolbarView::new();
-        content.add_top_bar(&header);
-        // It slides down from under the toolbar and back up into it.
-        let markup_bar = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .child(&bar.bar)
-            .build();
-        content.add_top_bar(&markup_bar);
-        content.set_content(Some(&view));
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_stack)
-            .content(&content)
-            .show_sidebar(false)
-            .build();
-        split::sidebar(&split, "preview");
-        let window = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("預覽程式")
-            .default_width(960)
-            .default_height(700)
-            .content(&split)
-            .build();
+        let (picture, mark_layer, scroll) = picture_canvas();
+        let (pdf_column, pdf_scroll) = pdf_pages();
+        let (sheet, sheet_scroll) = contact_sheet();
+        let (stack, loupe_layer, view) = view_stack(&scroll, &pdf_scroll, &sheet_scroll);
+        let (list, contents, notes, bookmarks, sidebar_stack) = sidebar_lists();
+        let (zoom_box, zoom_button) = zoom_box();
+        let highlight_button = highlight_button();
+        let (find_box, find_entry, find_count) = find_box();
+        let (header, title, sidebar_button) = header_bar(&zoom_box, &highlight_button, &find_box);
+        let (bar, content, markup_bar, split, window) = frame(app, &header, &view, &sidebar_stack);
         let prefs = PREFS.with(Rc::clone);
         let layout = prefs.borrow().first_layout;
         let background_css = gtk::CssProvider::new();
@@ -1054,21 +1129,27 @@ impl Win {
             background_css,
             adjusting: RefCell::new(None),
         });
-        WINDOWS.with(|windows| windows.borrow_mut().push(win.clone()));
-        let weak = Rc::downgrade(&win);
-        win.window.connect_destroy(move |_| {
+        win.start();
+        win
+    }
+
+    /// Keeps the new window among the others until it is destroyed, gives it its actions and
+    /// what it answers, and shows it, empty.
+    fn start(self: &Rc<Self>) {
+        WINDOWS.with(|windows| windows.borrow_mut().push(self.clone()));
+        let weak = Rc::downgrade(self);
+        self.window.connect_destroy(move |_| {
             if let Some(closing) = weak.upgrade() {
                 WINDOWS.with(|windows| windows.borrow_mut().retain(|kept| !Rc::ptr_eq(kept, &closing)));
             }
         });
-        win.add_actions();
-        win.connect();
-        win.connect_markup();
-        win.apply_background();
-        win.fill_signatures();
-        win.show_nothing();
-        win.window.present();
-        win
+        self.add_actions();
+        self.connect();
+        self.connect_markup();
+        self.apply_background();
+        self.fill_signatures();
+        self.show_nothing();
+        self.window.present();
     }
 
     /// Adds an action called `name` that runs `run`, given the target it is activated with when
@@ -1093,13 +1174,14 @@ impl Win {
         self.window.add_action(&action);
     }
 
-    fn set_action_state(&self, name: &str, state: glib::Variant) {
+    fn set_action_state(&self, name: &str, state: &glib::Variant) {
         if let Some(action) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
-            action.set_state(&state);
+            action.set_state(state);
         }
     }
 
-    fn add_actions(self: &Rc<Self>) {
+    /// The actions that take no target and keep no state, each running one of the window's own.
+    fn add_plain_actions(self: &Rc<Self>) {
         let plain: &[(&str, fn(&Rc<Win>))] = &[
             ("open", |win| win.choose_files()),
             ("new-from-clipboard", |win| win.new_from_clipboard()),
@@ -1182,6 +1264,10 @@ impl Win {
         for &(name, run) in plain {
             self.action(name, None, None, move |win, _| run(win));
         }
+    }
+
+    fn add_actions(self: &Rc<Self>) {
+        self.add_plain_actions();
         let text = Some(glib::VariantTy::STRING);
         let with_text: &[(&str, fn(&Rc<Win>, &str))] = &[
             ("open-recent", |win, path| win.open_files(vec![PathBuf::from(path)])),
@@ -1212,7 +1298,7 @@ impl Win {
             let name_owned = (*name).to_owned();
             self.action(name, text, Some(initial.to_variant()), move |win, target| {
                 if let Some(key) = target.and_then(|target| target.str()) {
-                    win.set_action_state(&name_owned, key.to_variant());
+                    win.set_action_state(&name_owned, &key.to_variant());
                     run(win, key);
                 }
             });
@@ -1232,7 +1318,7 @@ impl Win {
             let name_owned = name.to_owned();
             self.action(name, None, Some(false.to_variant()), move |win, _| {
                 let on = !win.toggled(&name_owned);
-                win.set_action_state(&name_owned, on.to_variant());
+                win.set_action_state(&name_owned, &on.to_variant());
                 run(win, on);
             });
         }
@@ -1272,11 +1358,76 @@ impl Win {
             let weak = weak.clone();
             move |window, _| {
                 if let Some(win) = weak.upgrade() {
-                    win.set_action_state("fullscreen", window.is_fullscreen().to_variant());
+                    win.set_action_state("fullscreen", &window.is_fullscreen().to_variant());
                 }
             }
         });
+        self.connect_scrolling();
+        self.connect_gestures();
+        self.connect_find();
 
+        let pan = gtk::GestureDrag::new();
+        let origin = Rc::new(Cell::new((0.0, 0.0)));
+        pan.connect_drag_begin({
+            let (weak, origin) = (weak.clone(), origin.clone());
+            move |_, _, _| {
+                if let Some(win) = weak.upgrade().filter(|win| win.tool.get().is_none()) {
+                    origin.set((win.scroll.hadjustment().value(), win.scroll.vadjustment().value()));
+                }
+            }
+        });
+        pan.connect_drag_update({
+            let weak = weak.clone();
+            move |_, dx, dy| {
+                if let Some(win) = weak.upgrade().filter(|win| win.tool.get().is_none()) {
+                    win.scroll.hadjustment().set_value(origin.get().0 - dx);
+                    win.scroll.vadjustment().set_value(origin.get().1 - dy);
+                }
+            }
+        });
+        self.scroll.add_controller(pan);
+        self.drag_out();
+
+        let double = gtk::GestureClick::new();
+        double.connect_pressed({
+            let weak = weak.clone();
+            move |_, presses, _, _| {
+                if let (2, Some(win)) = (presses, weak.upgrade().filter(|win| win.tool.get().is_none())) {
+                    let _ = WidgetExt::activate_action(&win.window, "win.zoom-toggle", None);
+                }
+            }
+        });
+        self.scroll.add_controller(double);
+
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        drop.connect_drop({
+            let weak = weak.clone();
+            move |_, value, _, _| {
+                let (Some(win), Ok(files)) = (weak.upgrade(), value.get::<gdk::FileList>()) else {
+                    return false;
+                };
+                win.add_files(files.files().iter().filter_map(gio::prelude::FileExt::path).collect());
+                true
+            }
+        });
+        self.stack.add_controller(drop);
+        self.connect_view();
+
+        self.window.connect_close_request({
+            let weak = weak;
+            move |_| match weak.upgrade() {
+                Some(win) if !win.closing.get() => {
+                    win.close_window();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+    }
+
+    /// Fit following the window's size, and the PDF's pages following what is scrolled to.
+    fn connect_scrolling(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
         // Fit follows the window's size.
         for adjustment in [
             self.scroll.hadjustment(),
@@ -1312,7 +1463,7 @@ impl Win {
         // window is laid out, when a scroll would not move what is shown, so it waits for
         // that to be over.
         pages.connect_changed({
-            let weak = weak.clone();
+            let weak = weak;
             move |_| {
                 let weak = weak.clone();
                 glib::idle_add_local_once(move || {
@@ -1322,7 +1473,12 @@ impl Win {
                 });
             }
         });
+    }
 
+    /// The wheel, the touchpad's swipe and the pinch on the picture and on the PDF: Ctrl and
+    /// the wheel or a pinch zoom, and a swipe turns the page.
+    fn connect_gestures(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
         for scroll in [&self.scroll, &self.pdf_scroll] {
             let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             wheel.connect_scroll({
@@ -1392,7 +1548,11 @@ impl Win {
             });
             scroll.add_controller(pinch);
         }
+    }
 
+    /// 搜尋: what is typed looked for, and the matches gone through.
+    fn connect_find(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
         self.find_entry.connect_search_changed({
             let weak = weak.clone();
             move |_| {
@@ -1411,7 +1571,7 @@ impl Win {
             });
         }
         self.find_entry.connect_previous_match({
-            let weak = weak.clone();
+            let weak = weak;
             move |_| {
                 if let Some(win) = weak.upgrade() {
                     win.step_match(-1);
@@ -1419,64 +1579,6 @@ impl Win {
             }
         });
         self.find_entry.connect_stop_search(|entry| entry.set_text(""));
-
-        let pan = gtk::GestureDrag::new();
-        let origin = Rc::new(Cell::new((0.0, 0.0)));
-        pan.connect_drag_begin({
-            let (weak, origin) = (weak.clone(), origin.clone());
-            move |_, _, _| {
-                if let Some(win) = weak.upgrade().filter(|win| win.tool.get().is_none()) {
-                    origin.set((win.scroll.hadjustment().value(), win.scroll.vadjustment().value()));
-                }
-            }
-        });
-        pan.connect_drag_update({
-            let weak = weak.clone();
-            move |_, dx, dy| {
-                if let Some(win) = weak.upgrade().filter(|win| win.tool.get().is_none()) {
-                    win.scroll.hadjustment().set_value(origin.get().0 - dx);
-                    win.scroll.vadjustment().set_value(origin.get().1 - dy);
-                }
-            }
-        });
-        self.scroll.add_controller(pan);
-        self.drag_out();
-
-        let double = gtk::GestureClick::new();
-        double.connect_pressed({
-            let weak = weak.clone();
-            move |_, presses, _, _| {
-                if let (2, Some(win)) = (presses, weak.upgrade().filter(|win| win.tool.get().is_none())) {
-                    let _ = WidgetExt::activate_action(&win.window, "win.zoom-toggle", None);
-                }
-            }
-        });
-        self.scroll.add_controller(double);
-
-        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
-        drop.connect_drop({
-            let weak = weak.clone();
-            move |_, value, _, _| {
-                let (Some(win), Ok(files)) = (weak.upgrade(), value.get::<gdk::FileList>()) else {
-                    return false;
-                };
-                win.add_files(files.files().iter().filter_map(|file| file.path()).collect());
-                true
-            }
-        });
-        self.stack.add_controller(drop);
-        self.connect_view();
-
-        self.window.connect_close_request({
-            let weak = weak.clone();
-            move |_| match weak.upgrade() {
-                Some(win) if !win.closing.get() => {
-                    win.close_window();
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
-        });
     }
 
     /// What is shown dragged out as a file, with its picture for programs that take only
@@ -1643,7 +1745,7 @@ impl Win {
         let mut thumbnails = Vec::new();
         for (at, item) in items.iter().enumerate() {
             let (row, thumbnail) = thumbnail_row(item, at);
-            self.drag_rows(&row);
+            Self::drag_rows(&row);
             self.list.append(&row);
             thumbnails.push((item.clone(), thumbnail));
         }
@@ -2079,7 +2181,7 @@ impl Win {
             let Some(win) = weak.upgrade().filter(|win| win.finding.get() == finding) else { return };
             let shown = win.item().and_then(|item| item.page).map_or(0, |page| page as usize - 1);
             // 搜尋等級 starts from the page with the most; 頁面順序, from the page shown.
-            let at = if by_rank { None } else { found.iter().position(|(page, _)| *page >= shown) }.or((!found.is_empty()).then_some(0));
+            let at = if by_rank { None } else { found.iter().position(|(page, _)| *page >= shown) }.or_else(|| (!found.is_empty()).then_some(0));
             *win.matches.borrow_mut() = found;
             win.match_at.set(at);
             win.show_match();
@@ -2136,7 +2238,7 @@ impl Win {
 
     fn redraw_pages(&self) {
         if let Some(pdf) = self.pdf.borrow().clone() {
-            pdf.pages.iter().for_each(|page| page.queue_draw());
+            pdf.pages.iter().for_each(WidgetExt::queue_draw);
         }
     }
 
@@ -2206,7 +2308,7 @@ impl Win {
 
     fn update_title(&self, item: &Item) {
         let locked = !item.untitled && is_locked(&item.path);
-        self.set_action_state("lock", locked.to_variant());
+        self.set_action_state("lock", &locked.to_variant());
         let edited = if self.is_edited(item) {
             " — 已編輯"
         } else if locked {
@@ -2257,21 +2359,10 @@ impl Win {
         let several = self.items.borrow().len() > 1;
         let typing = self.typing.get();
         let has_mask = self.image_mask.borrow().as_ref().is_some_and(|mask| !mask.is_empty());
-        let has_text = self.selection.get().is_some();
-        let has_area = self.area.get().is_some();
+        let (has_text, has_area) = (self.selection.get().is_some(), self.area.get().is_some());
         let has_chosen = self.chosen.borrow().is_some();
-        let can_undo = match (&pdf, &item) {
-            (Some(pdf), _) => !pdf.undo.borrow().is_empty(),
-            (None, Some(item)) => !item.undo.borrow().is_empty(),
-            _ => false,
-        };
-        let can_redo = match (&pdf, &item) {
-            (Some(pdf), _) => !pdf.redo.borrow().is_empty(),
-            (None, Some(item)) => !item.redo.borrow().is_empty(),
-            _ => false,
-        };
-        let has_history = !self.back.borrow().is_empty();
-        let has_future = !self.forward.borrow().is_empty();
+        let (can_undo, can_redo) = undo_redo(pdf.as_deref(), item.as_deref());
+        let (has_history, has_future) = (!self.back.borrow().is_empty(), !self.forward.borrow().is_empty());
         let paths: HashSet<PathBuf> = self.items.borrow().iter().map(|item| item.path.clone()).collect();
         self.find_box.set_visible(is_page);
         for (name, on) in [
@@ -2525,7 +2616,7 @@ impl Win {
             return self.end_slideshow();
         }
         if self.loupe.get() {
-            self.set_action_state("loupe", false.to_variant());
+            self.set_action_state("loupe", &false.to_variant());
             return self.set_loupe(false);
         }
         if self.window.is_fullscreen() {
@@ -2682,7 +2773,7 @@ fn main() -> glib::ExitCode {
         }
     });
     app.connect_open(|app, files, _| {
-        let paths: Vec<PathBuf> = files.iter().filter_map(|file| file.path()).collect();
+        let paths: Vec<PathBuf> = files.iter().filter_map(gio::prelude::FileExt::path).collect();
         // Files opened together share a window, or each has its own, as 設定 says.
         if PREFS.with(|prefs| prefs.borrow().group_files) {
             Win::open(app).open_files(paths);
@@ -2892,7 +2983,7 @@ mod tests {
         assert_eq!(page_count(&path), Ok(1));
         let other = dir.join("other.pdf");
         std::fs::copy(&path, &other).unwrap();
-        rebuild_pdf(&path, &[(path.clone(), 1), (other.clone(), 1), (path.clone(), 1)]).unwrap();
+        rebuild_pdf(&path, &[(path.clone(), 1), (other, 1), (path.clone(), 1)]).unwrap();
         assert_eq!(page_count(&path), Ok(3));
         std::fs::remove_dir_all(&dir).unwrap();
     }

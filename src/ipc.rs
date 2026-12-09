@@ -72,15 +72,15 @@ fn read_client(handle: &LoopHandle<'static, Nekoland>, stream: UnixStream) -> st
                     Ok(read) if message.len() + read <= MAX_MESSAGE as usize => {
                         message.extend_from_slice(&chunk[..read]);
                     }
-                    Ok(_) => return Ok(PostAction::Remove),
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => return Ok(PostAction::Remove),
+                    // A message too long, or a read that failed.
+                    _ => return Ok(PostAction::Remove),
                 }
             }
             let message = String::from_utf8_lossy(&message);
             if let Some(command) = message.trim().strip_prefix("after-launcher ") {
-                after_launcher(&later, &mut *data, command.to_string());
+                after_launcher(&later, data, command.to_string());
                 return Ok(PostAction::Remove);
             }
             if let Some(reply) = run(&mut *data, message.trim()) {
@@ -98,7 +98,7 @@ fn read_client(handle: &LoopHandle<'static, Nekoland>, stream: UnixStream) -> st
 
 /// `after-launcher COMMAND`: what the launcher asks of the window it was opened over, done
 /// once the launcher has closed and that window has the keyboard back.
-fn after_launcher(handle: &LoopHandle<'static, Nekoland>, state: &mut crate::Nekoland, command: String) {
+fn after_launcher(handle: &LoopHandle<'static, Nekoland>, state: &crate::Nekoland, command: String) {
     state.close_launcher_unless(None);
     let inserted = handle.insert_source(Timer::from_duration(AFTER_LAUNCHER), move |_, _, data| {
         let state = &mut *data;
@@ -233,6 +233,14 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         "xsettings" => crate::xsettings::sync(),
         // The VPN helper's profiles changed order in Settings, which the helper tells no watcher.
         "vpn" => crate::vpn::reread(),
+        other => return run_displays(state, other),
+    }
+    None
+}
+
+/// Does what `run` leaves to it of a message: the displays' questions.
+fn run_displays(state: &mut crate::Nekoland, message: &str) -> Option<String> {
+    match message {
         // The output's mode, then every mode it has, one a line, as WIDTHxHEIGHT@HZ; the main
         // display's, or with a name that display's.
         modes if argument(modes, "modes").is_some() => {
@@ -289,20 +297,26 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             } else {
                 state.connected_outputs.clone()
             };
-            return Some(
-                outputs
-                    .iter()
-                    .map(|output| {
-                        let size = crate::udev::logical_size(output);
-                        let (place, on) = match state.space.output_geometry(output) {
-                            Some(area) => (area.loc, "on"),
-                            None => (output.current_location(), "off"),
-                        };
-                        format!("{}\t{}x{}\t{}\t{}\t{on}\n", output.name(), size.w, size.h, place.x, place.y)
-                    })
-                    .collect(),
-            );
+            return Some(outputs.iter().fold(String::new(), |mut text, output| {
+                use std::fmt::Write as _;
+                let size = crate::udev::logical_size(output);
+                let (place, on) = match state.space.output_geometry(output) {
+                    Some(area) => (area.loc, "on"),
+                    None => (output.current_location(), "off"),
+                };
+                let _ = writeln!(text, "{}\t{}x{}\t{}\t{}\t{on}", output.name(), size.w, size.h, place.x, place.y);
+                text
+            }));
         }
+        other => return run_settings(state, other),
+    }
+    None
+}
+
+/// Does what `run_displays` leaves to it of a message: one display's settings, the
+/// compositor's own, and what it is asked of the readings, the hover panel and the windows.
+fn run_settings(state: &mut crate::Nekoland, message: &str) -> Option<String> {
+    match message {
         // The output as Settings shows it: `current` and `preferred` modes as WIDTHxHEIGHT@HZ,
         // the `scale` drawn with and the `density_scale` used when the settings name none,
         // then whether it can take `ten_bit` colour and `variable_refresh`.
@@ -373,16 +387,22 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         // The windows `after-launcher focus` can switch to, one a line: application ID,
         // a tab, and title.
         "windows" => {
-            return Some(
-                launcher_windows(state)
-                    .iter()
-                    .map(|window| {
-                        let (title, app_id) = window_names(window);
-                        format!("{app_id}\t{}\n", title.replace(['\t', '\n'], " "))
-                    })
-                    .collect(),
-            );
+            return Some(launcher_windows(state).iter().fold(String::new(), |mut text, window| {
+                use std::fmt::Write as _;
+                let (title, app_id) = window_names(window);
+                let _ = writeln!(text, "{app_id}\t{}", title.replace(['\t', '\n'], " "));
+                text
+            }));
         }
+        other => return run_windows(state, other),
+    }
+    None
+}
+
+/// Does what `run_settings` leaves to it of a message: the windows' questions, for screen
+/// sharing, 截圖 and the task manager, and the stream's size.
+fn run_windows(state: &mut crate::Nekoland, message: &str) -> Option<String> {
+    match message {
         // The windows a screen share can show, the topmost first: the name
         // ext-foreign-toplevel-list gives it, its application ID and its title, tab between.
         "capturable-windows" => {
@@ -447,9 +467,18 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         "tasks" => return Some(task_windows(state)),
         // The process the keyring's password prompt is for, when one asked lately.
         "keyring-caller" => {
-            let pid = state.menu_bar.bus.as_ref().and_then(|bus| bus.keyring_caller());
+            let pid = state.menu_bar.bus.as_ref().and_then(super::dbus::Bus::keyring_caller);
             return Some(pid.map(|pid| format!("{pid}\n")).unwrap_or_default());
         }
+        other => return run_commands(state, other),
+    }
+    None
+}
+
+/// Does what `run_windows` leaves to it of a message: what the panels, the overview, tests
+/// and scripts ask to be done, as their own clicks and keys would do it.
+fn run_commands(state: &mut crate::Nekoland, message: &str) -> Option<String> {
+    match message {
         quit if quit.starts_with("quit-app ") => state.quit_app(&quit["quit-app ".len()..]),
         force if force.starts_with("force-quit-app ") => {
             state.force_quit_app(&force["force-quit-app ".len()..]);

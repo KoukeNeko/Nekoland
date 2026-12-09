@@ -66,7 +66,7 @@ fn carried_file() -> PathBuf {
 fn installed_program() -> io::Result<PathBuf> {
     let running = std::env::current_exe()?;
     let text = running.to_string_lossy();
-    Ok(text.strip_suffix(REPLACED_SUFFIX).map_or(running.clone(), PathBuf::from))
+    Ok(text.strip_suffix(REPLACED_SUFFIX).map_or_else(|| running.clone(), PathBuf::from))
 }
 
 /// Whether a newer copy was installed over the running one.

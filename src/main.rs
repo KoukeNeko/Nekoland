@@ -157,34 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
-        tracing_subscriber::fmt().with_env_filter(env_filter).init();
-    } else {
-        tracing_subscriber::fmt().init();
-    }
-
-    // Logging in on a seat gives the session CAP_WAKE_ALARM as an ambient capability, which
-    // everything started from here would inherit; bubblewrap, which the image loaders run in,
-    // will not start with any, so no icon or picture could be read.
-    // SAFETY: only clears this process's ambient set.
-    if unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) } != 0 {
-        tracing::warn!("could not clear the ambient capabilities: {}", std::io::Error::last_os_error());
-    }
-
-    // The Mac thickens the outlines of all its text. FreeType can do so only for CFF fonts,
-    // which Noto Sans CJK is: here by 0.4px at any stem width, where its own curve leaves
-    // stems as wide as those at 2x alone. Latin is set heavier instead; see
-    // text::TEXT_WEIGHT. FreeType reads this as it starts, here and in what starts here.
-    if std::env::var_os("FREETYPE_PROPERTIES").is_none() {
-        std::env::set_var(
-            "FREETYPE_PROPERTIES",
-            "cff:no-stem-darkening=0 cff:darkening-parameters=500,400,1000,400,3000,400,8000,400",
-        );
-    }
-    draw_gtk_without_gl_when_gpuless();
-    find_flatpak_and_snap_apps();
-    // Once the data folders are known, to be read while the rest starts.
-    text::read_applications();
+    prepare_process();
 
     let mut event_loop: EventLoop<'static, Nekoland> = EventLoop::try_new()?;
 
@@ -195,30 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut data = state;
 
-    // The menu bar's application menus and status items come over D-Bus, on a thread.
-    let (dbus_events, dbus_channel) = smithay::reexports::calloop::channel::channel();
-    event_loop
-        .handle()
-        .insert_source(dbus_channel, |event, _, data| {
-            if let smithay::reexports::calloop::channel::Event::Msg(event) = event {
-                data.notice_event(&event);
-                data.menu_bar_event(event);
-                // What it changed is drawn at once, rather than at the next look.
-                if let Some(redraw) = &data.redraw {
-                    redraw.ping();
-                }
-            }
-        })
-        .map_err(|err| err.error)?;
-    sound::watch(dbus_events.clone());
-    system::watch_network_and_battery(dbus_events.clone());
-    system::watch_orientation(dbus_events.clone());
-    vpn::watch(dbus_events.clone());
-    privacy::watch_devices(dbus_events.clone());
-    data.events = Some(dbus_events.clone());
-    data.menu_bar.bus = dbus::start(dbus_events)
-        .inspect_err(|err| tracing::warn!("the menu bar has no D-Bus: {err}"))
-        .ok();
+    listen_to_dbus(&event_loop, &mut data)?;
 
     // `--headless`: a session of its own for Sunshine to stream, beside whatever the
     // computer shows. Inside another session, be a window in it; on a bare console, drive
@@ -249,15 +199,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         xsettings::find_cursor_stand_ins();
     }
     if headless {
-        crate::headless::init_headless(&mut event_loop, &mut data)?;
+        crate::headless::init_headless(&event_loop, &mut data)?;
     } else if nested {
         // XWayland takes DISPLAY; the clipboard of xrdp's client is on this one.
         if let Some(host) = std::env::var_os("DISPLAY") {
             std::env::set_var(HOST_DISPLAY, host);
         }
-        crate::winit::init_winit(&mut event_loop, &mut data)?;
+        crate::winit::init_winit(&event_loop, &mut data)?;
     } else {
-        crate::udev::init_udev(&mut event_loop, &mut data)?;
+        crate::udev::init_udev(&event_loop, &mut data)?;
     }
 
     let command = match arguments {
@@ -265,6 +215,101 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
 
+    watch_and_serve(&event_loop, &data)?;
+
+    // X11 programs find XWayland through the environment, so everything else starts after it.
+    x11::start(&event_loop.handle(), &mut data, None, move |data| {
+        start_programs(data, owns_session, command.as_deref());
+    });
+
+    event_loop.run(None, &mut data, move |_| {
+        // Nekoland is running
+    })?;
+    data.lighting.finish();
+    if owns_session {
+        // The graphical session ends with it, and the units bound to it.
+        let stopped = std::process::Command::new("systemctl")
+            .args(["--user", "stop", SESSION_TARGET])
+            .status();
+        if !stopped.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            tracing::warn!("{SESSION_TARGET} is left running: {stopped:?}");
+        }
+    }
+
+    Ok(())
+}
+
+/// Sets up logging and what the process and everything it starts inherit, before the
+/// compositor starts.
+fn prepare_process() {
+    if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    } else {
+        tracing_subscriber::fmt().init();
+    }
+
+    // Logging in on a seat gives the session CAP_WAKE_ALARM as an ambient capability, which
+    // everything started from here would inherit; bubblewrap, which the image loaders run in,
+    // will not start with any, so no icon or picture could be read.
+    // SAFETY: only clears this process's ambient set.
+    if unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) } != 0 {
+        tracing::warn!("could not clear the ambient capabilities: {}", std::io::Error::last_os_error());
+    }
+
+    // The Mac thickens the outlines of all its text. FreeType can do so only for CFF fonts,
+    // which Noto Sans CJK is: here by 0.4px at any stem width, where its own curve leaves
+    // stems as wide as those at 2x alone. Latin is set heavier instead; see
+    // text::TEXT_WEIGHT. FreeType reads this as it starts, here and in what starts here.
+    if std::env::var_os("FREETYPE_PROPERTIES").is_none() {
+        std::env::set_var(
+            "FREETYPE_PROPERTIES",
+            "cff:no-stem-darkening=0 cff:darkening-parameters=500,400,1000,400,3000,400,8000,400",
+        );
+    }
+    draw_gtk_without_gl_when_gpuless();
+    find_flatpak_and_snap_apps();
+    // Once the data folders are known, to be read while the rest starts.
+    text::read_applications();
+}
+
+/// Starts the threads that watch D-Bus, and hands what they hear to the compositor.
+fn listen_to_dbus(
+    event_loop: &EventLoop<'static, Nekoland>,
+    data: &mut Nekoland,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The menu bar's application menus and status items come over D-Bus, on a thread.
+    let (dbus_events, dbus_channel) = smithay::reexports::calloop::channel::channel();
+    event_loop
+        .handle()
+        .insert_source(dbus_channel, |event, _, data| {
+            if let smithay::reexports::calloop::channel::Event::Msg(event) = event {
+                data.notice_event(&event);
+                data.menu_bar_event(event);
+                // What it changed is drawn at once, rather than at the next look.
+                if let Some(redraw) = &data.redraw {
+                    redraw.ping();
+                }
+            }
+        })
+        .map_err(|err| err.error)?;
+    sound::watch(dbus_events.clone());
+    system::watch_network_and_battery(dbus_events.clone());
+    system::watch_orientation(dbus_events.clone());
+    vpn::watch(dbus_events.clone());
+    privacy::watch_devices(dbus_events.clone());
+    data.events = Some(dbus_events.clone());
+    data.menu_bar.bus = dbus::start(dbus_events)
+        .inspect_err(|err| tracing::warn!("the menu bar has no D-Bus: {err}"))
+        .ok();
+    Ok(())
+}
+
+/// Starts what serves and watches the session beside drawing it: the control socket, the
+/// idle timer, the lights, handing memory back, and the applications' folders.
+fn watch_and_serve(
+    event_loop: &EventLoop<'static, Nekoland>,
+    data: &Nekoland,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = ipc::listen(&event_loop.handle(), &data.socket_name) {
         tracing::warn!("no control socket: {err}");
     }
@@ -307,103 +352,96 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::set_var("LD_PRELOAD", preload);
         }
     }
-
-    // X11 programs find XWayland through the environment, so everything else starts after it.
-    x11::start(&event_loop.handle(), &mut data, None, move |data| {
-        let mut portal_restart = None;
-        // Services D-Bus starts, such as the portal that tells programs whether to be dark,
-        // have to find this display, and the screen-share picker the portal runs, Nekoland's
-        // socket; a nested compositor leaves the outer session's alone.
-        if owns_session {
-            let renderer = std::env::var_os(GTK_RENDERER).map_or("", |_| GTK_RENDERER);
-            // Told in the script that starts the portal again, rather than waited for here,
-            // where systemd, busy at login, can take a second to answer.
-            let environment = format!(
-                "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
-                 {SESSION_TYPE} LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
-                 || echo 'D-Bus services will not find this display' >&2"
-            );
-            // The portal, and units such as the person's own, start in a graphical session
-            // only. The menu bar's question of dark or light started the portal before it could
-            // know the desktop's name, and it picks its backends once, as it starts: the file
-            // chooser would be GTK's. GTK's backend, which answers dark or light, may have hit
-            // its start limit while the last session's display was gone, and would answer
-            // nothing until systemd let it start again.
-            let restart = format!(
-                "{environment}\n\
-                 systemctl --user start {SESSION_TARGET}; \
-                 systemctl --user reset-failed xdg-desktop-portal-gtk.service; \
-                 systemctl --user try-restart xdg-desktop-portal.service"
-            );
-            // Sunshine, when Settings set it to stream this desktop, started with the user's
-            // services, before there was a display to find; an xrdp session is not streamed.
-            portal_restart = Some(if data.remote {
-                restart
-            } else {
-                format!("{restart}\nsystemctl --user try-restart {} &", headless::DESKTOP_UNIT)
-            });
-        }
-        if data.remote {
-            // shortcut: text only, and xrdp's side is looked at twice a second; bridge the
-            // selections in the compositor once other kinds of content are wanted across.
-            data.clipboard_services.extend(config::spawned(include_str!("../shell/xrdp-clipboard.sh")));
-        }
-        // The launcher's clipboard history; it ends with the display it watches. Without a
-        // type, wl-paste takes one from the name of the file its output goes to, and the log
-        // would make it skip pictures.
-        data.clipboard_services.extend(config::spawned("wl-paste --watch nekoland-launcher --remember-clipboard > /dev/null"));
-        // The polkit agent, which asks for the password when a program, such as Bitwarden's
-        // system authentication, asks polkit.
-        config::spawn("exec nekoland-polkit-agent");
-        // The screen reader, when Settings' 協助工具 turned it on, as GNOME starts it.
-        config::spawn(
-            "[ \"$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled 2>/dev/null)\" = true ] && exec orca",
-        );
-        // Nekoland comes with no web browser: Market asks for one until there is one or the
-        // person skips it, and otherwise ends at once.
-        config::spawn("nekoland-store --choose-browser");
-        // The servers set to mount at login; it ends once they are, or after a few minutes.
-        config::spawn("nekoland-files --mount-servers");
-        if data.must_lock {
-            data.lock_screen();
-            lock::lock_until_locked(&data.loop_handle);
-        }
-        let config = &data.config;
-        let mut apps = config.autostart.clone();
-        match &command {
-            Some(command) => apps.push(command.clone()),
-            // Something to start from, when nothing else was asked for.
-            None if config.autostart.is_empty() => apps.push(config.terminal.clone()),
-            None => {}
-        }
-        match portal_restart {
-            // A program asks the portal whether to be dark as it starts, and keeps the answer:
-            // these start once the portal is back.
-            Some(restart) => {
-                let started: String = apps.iter().map(|app| format!("(\n{app}\n) &\n")).collect();
-                config::spawn(&format!("{restart}\n{started}"));
-            }
-            None => apps.iter().for_each(|app| config::spawn(app)),
-        }
-        data.wallpaper = config::start_wallpaper(
-            data.desktop_wallpaper(data.workspaces.active).as_deref(),
-            config.wallpaper_mode,
-        );
-    });
-
-    event_loop.run(None, &mut data, move |_| {
-        // Nekoland is running
-    })?;
-    data.lighting.finish();
-    if owns_session {
-        // The graphical session ends with it, and the units bound to it.
-        let stopped = std::process::Command::new("systemctl")
-            .args(["--user", "stop", SESSION_TARGET])
-            .status();
-        if !stopped.as_ref().is_ok_and(|status| status.success()) {
-            tracing::warn!("{SESSION_TARGET} is left running: {stopped:?}");
-        }
-    }
-
     Ok(())
+}
+
+/// The script that tells D-Bus services of this display and starts the portal again, for a
+/// session that is Nekoland's own.
+fn portal_restart(remote: bool) -> String {
+    let renderer = std::env::var_os(GTK_RENDERER).map_or("", |_| GTK_RENDERER);
+    // Told in the script that starts the portal again, rather than waited for here,
+    // where systemd, busy at login, can take a second to answer.
+    let environment = format!(
+        "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
+         {SESSION_TYPE} LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
+         || echo 'D-Bus services will not find this display' >&2"
+    );
+    // The portal, and units such as the person's own, start in a graphical session
+    // only. The menu bar's question of dark or light started the portal before it could
+    // know the desktop's name, and it picks its backends once, as it starts: the file
+    // chooser would be GTK's. GTK's backend, which answers dark or light, may have hit
+    // its start limit while the last session's display was gone, and would answer
+    // nothing until systemd let it start again.
+    let restart = format!(
+        "{environment}\n\
+         systemctl --user start {SESSION_TARGET}; \
+         systemctl --user reset-failed xdg-desktop-portal-gtk.service; \
+         systemctl --user try-restart xdg-desktop-portal.service"
+    );
+    // Sunshine, when Settings set it to stream this desktop, started with the user's
+    // services, before there was a display to find; an xrdp session is not streamed.
+    if remote {
+        restart
+    } else {
+        format!("{restart}\nsystemctl --user try-restart {} &", headless::DESKTOP_UNIT)
+    }
+}
+
+/// Starts the session's programs once XWayland is there: the services, the lock if it must
+/// be, what starts at login or `command`, and the wallpaper.
+fn start_programs(data: &mut Nekoland, owns_session: bool, command: Option<&str>) {
+    // Services D-Bus starts, such as the portal that tells programs whether to be dark,
+    // have to find this display, and the screen-share picker the portal runs, Nekoland's
+    // socket; a nested compositor leaves the outer session's alone.
+    let portal_restart = owns_session.then(|| portal_restart(data.remote));
+    if data.remote {
+        // shortcut: text only, and xrdp's side is looked at twice a second; bridge the
+        // selections in the compositor once other kinds of content are wanted across.
+        data.clipboard_services.extend(config::spawned(include_str!("../shell/xrdp-clipboard.sh")));
+    }
+    // The launcher's clipboard history; it ends with the display it watches. Without a
+    // type, wl-paste takes one from the name of the file its output goes to, and the log
+    // would make it skip pictures.
+    data.clipboard_services.extend(config::spawned("wl-paste --watch nekoland-launcher --remember-clipboard > /dev/null"));
+    // The polkit agent, which asks for the password when a program, such as Bitwarden's
+    // system authentication, asks polkit.
+    config::spawn("exec nekoland-polkit-agent");
+    // The screen reader, when Settings' 協助工具 turned it on, as GNOME starts it.
+    config::spawn(
+        "[ \"$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled 2>/dev/null)\" = true ] && exec orca",
+    );
+    // Nekoland comes with no web browser: Market asks for one until there is one or the
+    // person skips it, and otherwise ends at once.
+    config::spawn("nekoland-store --choose-browser");
+    // The servers set to mount at login; it ends once they are, or after a few minutes.
+    config::spawn("nekoland-files --mount-servers");
+    if data.must_lock {
+        data.lock_screen();
+        lock::lock_until_locked(&data.loop_handle);
+    }
+    let config = &data.config;
+    let mut apps = config.autostart.clone();
+    match command {
+        Some(command) => apps.push(command.to_owned()),
+        // Something to start from, when nothing else was asked for.
+        None if config.autostart.is_empty() => apps.push(config.terminal.clone()),
+        None => {}
+    }
+    match portal_restart {
+        // A program asks the portal whether to be dark as it starts, and keeps the answer:
+        // these start once the portal is back.
+        Some(restart) => {
+            use std::fmt::Write as _;
+            let started = apps.iter().fold(String::new(), |mut started, app| {
+                let _ = write!(started, "(\n{app}\n) &\n");
+                started
+            });
+            config::spawn(&format!("{restart}\n{started}"));
+        }
+        None => apps.iter().for_each(|app| config::spawn(app)),
+    }
+    data.wallpaper = config::start_wallpaper(
+        data.desktop_wallpaper(data.workspaces.active).as_deref(),
+        config.wallpaper_mode,
+    );
 }

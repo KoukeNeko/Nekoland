@@ -350,7 +350,7 @@ fn route_state_label(state: &str, shadowed_by: Option<&str>) -> String {
     match route_state(state) {
         "INSTALLED" => "已安裝".into(),
         "PENDING" => "等待中".into(),
-        "SHADOWED" => shadowed_by.map_or("被遮蔽".into(), |name| format!("被 {name} 遮蔽")),
+        "SHADOWED" => shadowed_by.map_or_else(|| "被遮蔽".into(), |name| format!("被 {name} 遮蔽")),
         "BLOCKED" => "被本機網路阻擋".into(),
         "FAILED" => "失敗".into(),
         _ => "未知".into(),
@@ -1436,6 +1436,8 @@ fn property_row(title: &str) -> adw::ActionRow {
         .build()
 }
 
+// The update closure puts right every row the page makes here, so they are made in one place.
+#[allow(clippy::too_many_lines)]
 fn open_profile(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     let Some(profile) = model.profile(id) else { return };
     let page = adw::PreferencesPage::new();
@@ -1474,32 +1476,9 @@ fn open_profile(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     traffic.add(&graph);
     page.add(&traffic);
 
-    let details = group("");
-    let remote = property_row("遠端");
-    let interface = property_row("介面");
-    let addresses = property_row("位址");
-    let dns = property_row("DNS");
-    let public_key = property_row("公開金鑰");
-    let copy = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
-        .tooltip_text("拷貝")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    public_key.add_suffix(&copy);
-    for row in [&remote, &interface, &addresses, &dns, &public_key] {
-        details.add(row);
-    }
+    let (details, detail_rows) = profile_details(model, id);
     page.add(&details);
-
-    let more = group("");
-    let routes_row = navigation_row("路由與 DNS");
-    let logs_row = navigation_row("記錄");
-    let configuration_row = navigation_row("組態");
-    for row in [&routes_row, &logs_row, &configuration_row] {
-        more.add(row);
-    }
-    page.add(&more);
+    page.add(&profile_more(model, id));
 
     let behaviour = group("設定");
     let name = adw::EntryRow::builder().title("名稱").show_apply_button(true).build();
@@ -1527,161 +1506,28 @@ fn open_profile(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     on_demand.add(&ethernet);
     on_demand.add(&wifi);
     page.add(&on_demand);
-
-    let actions = group("");
-    let forget =
-        adw::ActionRow::builder().title("移除已儲存的登入資訊").activatable(true).visible(false).build();
-    let remove =
-        adw::ActionRow::builder().title("移除設定檔").activatable(true).css_classes(["error"]).build();
-    actions.add(&forget);
-    actions.add(&remove);
-    page.add(&actions);
+    page.add(&profile_actions(model, id, &page));
 
     let updating = Rc::new(Cell::new(false));
     let since: Rc<Cell<Option<i64>>> = Rc::default();
     let id = id.to_string();
 
     // What is typed or switched goes to the helper; its watch puts the page right after.
-    let changed_setting = {
+    let changed_setting: Rc<dyn Fn(&gtk::Widget, String)> = {
         let (model, id, updating) = (model.clone(), id.clone(), updating.clone());
-        move |widget: &gtk::Widget, flag: String| {
+        Rc::new(move |widget: &gtk::Widget, flag: String| {
             if updating.get() {
                 return;
             }
             if let Some(profile) = model.profile(&id) {
                 set_profile(widget, &model, &["set", &flag, &profile.id]);
             }
-        }
+        })
     };
-    let (setting, ids) = (changed_setting.clone(), id.clone());
-    let named = model.clone();
-    let commit_name = move |row: &adw::EntryRow| {
-        let typed = row.text().trim().to_string();
-        let Some(profile) = named.profile(&ids) else {
-            return;
-        };
-        if typed.is_empty() {
-            return row.set_text(&profile.name);
-        }
-        if typed != profile.name {
-            setting(row.upcast_ref(), format!("-name={typed}"));
-        }
-    };
-    name.connect_apply(commit_name);
-    let setting = changed_setting.clone();
-    auto_connect.connect_active_notify(move |row| {
-        setting(row.upcast_ref(), format!("-auto-connect={}", row.is_active()))
-    });
-    let setting = changed_setting.clone();
-    tunnel_mode.connect_selected_notify(move |row| {
-        if let Some((_, flag, _)) = TUNNEL_MODES.get(row.selected() as usize) {
-            setting(row.upcast_ref(), format!("-tunnel-mode={flag}"));
-        }
-    });
-    let setting = changed_setting.clone();
-    exclude_private.connect_active_notify(move |row| {
-        setting(row.upcast_ref(), format!("-exclude-private-ips={}", row.is_active()))
-    });
-    for row in [&ethernet, &wifi] {
-        let (setting, ethernet, wifi) = (changed_setting.clone(), ethernet.downgrade(), wifi.downgrade());
-        row.connect_active_notify(move |row| {
-            let (Some(ethernet), Some(wifi)) = (ethernet.upgrade(), wifi.upgrade()) else {
-                return;
-            };
-            let networks: Vec<&str> = [(ethernet.is_active(), "ethernet"), (wifi.is_active(), "wifi")]
-                .into_iter()
-                .filter_map(|(on, network)| on.then_some(network))
-                .collect();
-            let networks = if networks.is_empty() { "off".to_string() } else { networks.join(",") };
-            setting(row.upcast_ref(), format!("-on-demand={networks}"));
-        });
-    }
-    for (button, place) in [(&up, "up"), (&down, "down")] {
-        let (ids, moved) = (id.clone(), model.clone());
-        button.connect_clicked(move |button| move_profile(button, &moved, &ids, place));
-    }
-    let (toggled, ids, quiet) = (model.clone(), id.clone(), updating.clone());
-    switch.connect_active_notify(move |switch| {
-        if let Some(profile) = toggled.profile(&ids).filter(|_| !quiet.get()) {
-            set_enabled(switch, &profile, switch.is_active());
-        }
-    });
-    let (retried, ids) = (model.clone(), id.clone());
-    retry.connect_clicked(move |button| {
-        if let Some(profile) = retried.profile(&ids) {
-            set_enabled(button, &profile, true);
-        }
-    });
-    let (copied, ids) = (model.clone(), id.clone());
-    copy.connect_clicked(move |button| {
-        if let Some(profile) = copied.profile(&ids) {
-            button.clipboard().set_text(&profile.summary.public_key);
-        }
-    });
-    let (opened, ids) = (model.clone(), id.clone());
-    routes_row.connect_activated(move |row| profile_routes(row, &opened, &ids));
-    let (opened, ids) = (model.clone(), id.clone());
-    logs_row
-        .connect_activated(move |row| logs_page(row, &format!("「{}」的記錄", opened.name_of(&ids)), &ids));
-    let (opened, ids) = (model.clone(), id.clone());
-    configuration_row.connect_activated(move |row| configuration_page(row, &opened, &ids));
-    let (ids, shown_forget) = (id.clone(), forget.downgrade());
-    forget.connect_activated(move |_| {
-        let (ids, shown_forget) = (ids.clone(), shown_forget.clone());
-        glib::spawn_future_local(async move {
-            keyring::forget(&ids, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
-            if let Some(row) = shown_forget.upgrade() {
-                row.set_visible(false);
-            }
-        });
-    });
-    let (removed, ids) = (model.clone(), id.clone());
-    remove.connect_activated(move |row| {
-        let Some(profile) = removed.profile(&ids) else {
-            return;
-        };
-        let (parent, id) = (row.clone(), profile.id.clone());
-        alert::confirm(
-            row,
-            &format!("移除「{}」？", profile.name),
-            Some("設定檔及其已儲存的登入資訊將被移除。"),
-            "移除",
-            move || {
-                let target = id.clone();
-                plaitway(&["remove", &target], move |result| match result {
-                    Ok(_) => {
-                        glib::spawn_future_local(async move {
-                            keyring::forget(&id, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
-                        });
-                    }
-                    Err(err) => alert::notice(&parent, "無法移除設定檔", Some(&err)),
-                });
-            },
-        );
-    });
-    let (ids, shown_forget) = (id.clone(), forget.downgrade());
-    page.connect_map(move |_| {
-        let (ids, shown_forget) = (ids.clone(), shown_forget.clone());
-        glib::spawn_future_local(async move {
-            let kept = keyring::has(&ids, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
-            if let Some(row) = shown_forget.upgrade() {
-                row.set_visible(kept);
-            }
-        });
-    });
-
-    let ticking = since.clone();
-    let shown_uptime = uptime.downgrade();
-    glib::timeout_add_seconds_local(1, move || {
-        let Some(uptime) = shown_uptime.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        if let Some(since) = ticking.get() {
-            let now = glib::DateTime::now_utc().map(|now| now.to_unix()).unwrap_or(since);
-            uptime.set_label(&format_uptime(now - since));
-        }
-        glib::ControlFlow::Continue
-    });
+    connect_profile_settings(model, &id, &changed_setting, &name, &auto_connect, &tunnel_mode, &exclude_private);
+    connect_on_demand(&changed_setting, &ethernet, &wifi);
+    connect_profile_controls(model, &id, &updating, [&up, &down], &switch, &retry);
+    tick_uptime(&since, &uptime);
 
     let attention_rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
     let shown = model.clone();
@@ -1714,76 +1560,17 @@ fn open_profile(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
         switch.set_active(profile.desired_enabled);
         switch.set_sensitive(profile.state() != "DISCONNECTING");
         switch.update_property(&[gtk::accessible::Property::Label(&profile.name)]);
-
-        for row in attention_rows.take() {
-            attention.remove(&row);
-        }
-        let lost = profile
-            .status
-            .routes
-            .iter()
-            .filter(|route| matches!(route_state(&route.state), "BLOCKED" | "FAILED"))
-            .count();
-        let mut rows = Vec::new();
-        if lost > 0 {
-            let row = navigation_row("未生效的路由");
-            row.add_prefix(&warning_icon());
-            row.add_suffix(
-                &gtk::Label::builder().label(lost.to_string()).css_classes(["numeric", "dim-label"]).build(),
-            );
-            let (opened, ids) = (shown.clone(), profile.id.clone());
-            row.connect_activated(move |row| profile_routes(row, &opened, &ids));
-            rows.push(row);
-        }
-        for warning in &profile.status.warnings {
-            let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(warning))
-                .title_lines(0)
-                .title_selectable(true)
-                .build();
-            row.add_prefix(&warning_icon());
-            rows.push(row);
-        }
-        for row in &rows {
-            attention.add(row);
-        }
-        attention.set_visible(!rows.is_empty());
-        attention_rows.replace(rows);
+        show_attention(&attention, &attention_rows, &shown, &profile);
 
         traffic.set_visible(profile.connected());
         let rate = shown.rate(&profile.id);
         let per_second = |bytes: f64| format!("{}/秒", glib::format_size(bytes.round() as u64));
-        received_rate.set_label(&rate.map_or("–".into(), |(rx, _)| per_second(rx)));
-        sent_rate.set_label(&rate.map_or("–".into(), |(_, tx)| per_second(tx)));
+        received_rate.set_label(&rate.map_or_else(|| "–".into(), |(rx, _)| per_second(rx)));
+        sent_rate.set_label(&rate.map_or_else(|| "–".into(), |(_, tx)| per_second(tx)));
         received.set_subtitle(&glib::format_size(profile.status.rx_bytes));
         sent.set_subtitle(&glib::format_size(profile.status.tx_bytes));
         graph.queue_draw();
-
-        // The endpoint in use, or the ones the profile names while it is not connected.
-        let named_remotes: Vec<String> = profile.summary.endpoints.iter().map(format_endpoint).collect();
-        let remote_text = if profile.status.remote.is_empty() {
-            named_remotes.join("\n")
-        } else {
-            profile.status.remote.clone()
-        };
-        let in_use = if profile.status.addresses.is_empty() {
-            &profile.summary.addresses
-        } else {
-            &profile.status.addresses
-        };
-        for (row, value) in [
-            (&remote, remote_text),
-            (&interface, profile.status.interface_name.clone()),
-            (&addresses, in_use.join(", ")),
-            (&dns, profile.summary.dns_servers.join(", ")),
-            (&public_key, profile.summary.public_key.clone()),
-        ] {
-            row.set_visible(!value.is_empty());
-            row.set_subtitle(&glib::markup_escape_text(&value));
-        }
-        details.set_visible(
-            [&remote, &interface, &addresses, &dns, &public_key].iter().any(|row| row.is_visible()),
-        );
+        show_details(&details, &detail_rows, &profile);
 
         // What is being typed stays until it is applied.
         if !name.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
@@ -1811,6 +1598,287 @@ fn open_profile(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     };
     update();
     model.listen(update);
+}
+
+/// Where a profile connects to, its interface, addresses, DNS servers and public key, which
+/// can be copied: the group, and its rows in that order.
+fn profile_details(model: &Rc<Model>, id: &str) -> (adw::PreferencesGroup, [adw::ActionRow; 5]) {
+    let details = group("");
+    let remote = property_row("遠端");
+    let interface = property_row("介面");
+    let addresses = property_row("位址");
+    let dns = property_row("DNS");
+    let public_key = property_row("公開金鑰");
+    let copy = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("拷貝")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    public_key.add_suffix(&copy);
+    for row in [&remote, &interface, &addresses, &dns, &public_key] {
+        details.add(row);
+    }
+    let (copied, ids) = (model.clone(), id.to_string());
+    copy.connect_clicked(move |button| {
+        if let Some(profile) = copied.profile(&ids) {
+            button.clipboard().set_text(&profile.summary.public_key);
+        }
+    });
+    (details, [remote, interface, addresses, dns, public_key])
+}
+
+/// Shows on `rows`, of `profile_details`, what the profile has, and the group while it has any.
+fn show_details(details: &adw::PreferencesGroup, rows: &[adw::ActionRow; 5], profile: &Profile) {
+    let [remote, interface, addresses, dns, public_key] = rows;
+    // The endpoint in use, or the ones the profile names while it is not connected.
+    let named_remotes: Vec<String> = profile.summary.endpoints.iter().map(format_endpoint).collect();
+    let remote_text = if profile.status.remote.is_empty() {
+        named_remotes.join("\n")
+    } else {
+        profile.status.remote.clone()
+    };
+    let in_use = if profile.status.addresses.is_empty() {
+        &profile.summary.addresses
+    } else {
+        &profile.status.addresses
+    };
+    for (row, value) in [
+        (remote, remote_text),
+        (interface, profile.status.interface_name.clone()),
+        (addresses, in_use.join(", ")),
+        (dns, profile.summary.dns_servers.join(", ")),
+        (public_key, profile.summary.public_key.clone()),
+    ] {
+        row.set_visible(!value.is_empty());
+        row.set_subtitle(&glib::markup_escape_text(&value));
+    }
+    details.set_visible(
+        [remote, interface, addresses, dns, public_key].iter().any(|row| row.is_visible()),
+    );
+}
+
+/// The rows that open a profile's routes, its log and its text.
+fn profile_more(model: &Rc<Model>, id: &str) -> adw::PreferencesGroup {
+    let more = group("");
+    let routes_row = navigation_row("路由與 DNS");
+    let logs_row = navigation_row("記錄");
+    let configuration_row = navigation_row("組態");
+    for row in [&routes_row, &logs_row, &configuration_row] {
+        more.add(row);
+    }
+    let (opened, ids) = (model.clone(), id.to_string());
+    routes_row.connect_activated(move |row| profile_routes(row, &opened, &ids));
+    let (opened, ids) = (model.clone(), id.to_string());
+    logs_row
+        .connect_activated(move |row| logs_page(row, &format!("「{}」的記錄", opened.name_of(&ids)), &ids));
+    let (opened, ids) = (model.clone(), id.to_string());
+    configuration_row.connect_activated(move |row| configuration_page(row, &opened, &ids));
+    more
+}
+
+/// The rows that forget a profile's saved login, shown while there is one, and remove it.
+fn profile_actions(model: &Rc<Model>, id: &str, page: &adw::PreferencesPage) -> adw::PreferencesGroup {
+    let actions = group("");
+    let forget =
+        adw::ActionRow::builder().title("移除已儲存的登入資訊").activatable(true).visible(false).build();
+    let remove =
+        adw::ActionRow::builder().title("移除設定檔").activatable(true).css_classes(["error"]).build();
+    actions.add(&forget);
+    actions.add(&remove);
+    let (ids, shown_forget) = (id.to_string(), forget.downgrade());
+    forget.connect_activated(move |_| {
+        let (ids, shown_forget) = (ids.clone(), shown_forget.clone());
+        glib::spawn_future_local(async move {
+            keyring::forget(&ids, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
+            if let Some(row) = shown_forget.upgrade() {
+                row.set_visible(false);
+            }
+        });
+    });
+    let (removed, ids) = (model.clone(), id.to_string());
+    remove.connect_activated(move |row| {
+        let Some(profile) = removed.profile(&ids) else {
+            return;
+        };
+        let (parent, id) = (row.clone(), profile.id.clone());
+        alert::confirm(
+            row,
+            &format!("移除「{}」？", profile.name),
+            Some("設定檔及其已儲存的登入資訊將被移除。"),
+            "移除",
+            move || {
+                let target = id.clone();
+                plaitway(&["remove", &target], move |result| match result {
+                    Ok(_) => {
+                        glib::spawn_future_local(async move {
+                            keyring::forget(&id, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
+                        });
+                    }
+                    Err(err) => alert::notice(&parent, "無法移除設定檔", Some(&err)),
+                });
+            },
+        );
+    });
+    let (ids, shown_forget) = (id.to_string(), forget.downgrade());
+    page.connect_map(move |_| {
+        let (ids, shown_forget) = (ids.clone(), shown_forget.clone());
+        glib::spawn_future_local(async move {
+            let kept = keyring::has(&ids, &[USER_PASSWORD, KEY_PASSPHRASE]).await;
+            if let Some(row) = shown_forget.upgrade() {
+                row.set_visible(kept);
+            }
+        });
+    });
+    actions
+}
+
+/// Gives the profile's name, whether it connects by itself, its tunnel mode and whether it leaves
+/// private addresses out to `setting` as they are changed.
+fn connect_profile_settings(
+    model: &Rc<Model>,
+    id: &str,
+    setting: &Rc<dyn Fn(&gtk::Widget, String)>,
+    name: &adw::EntryRow,
+    auto_connect: &adw::SwitchRow,
+    tunnel_mode: &adw::ComboRow,
+    exclude_private: &adw::SwitchRow,
+) {
+    let (changed_setting, ids) = (setting.clone(), id.to_string());
+    let named = model.clone();
+    let commit_name = move |row: &adw::EntryRow| {
+        let typed = row.text().trim().to_string();
+        let Some(profile) = named.profile(&ids) else {
+            return;
+        };
+        if typed.is_empty() {
+            return row.set_text(&profile.name);
+        }
+        if typed != profile.name {
+            changed_setting(row.upcast_ref(), format!("-name={typed}"));
+        }
+    };
+    name.connect_apply(commit_name);
+    let setting_auto = setting.clone();
+    auto_connect.connect_active_notify(move |row| {
+        setting_auto(row.upcast_ref(), format!("-auto-connect={}", row.is_active()))
+    });
+    let setting_mode = setting.clone();
+    tunnel_mode.connect_selected_notify(move |row| {
+        if let Some((_, flag, _)) = TUNNEL_MODES.get(row.selected() as usize) {
+            setting_mode(row.upcast_ref(), format!("-tunnel-mode={flag}"));
+        }
+    });
+    let setting_private = setting.clone();
+    exclude_private.connect_active_notify(move |row| {
+        setting_private(row.upcast_ref(), format!("-exclude-private-ips={}", row.is_active()))
+    });
+}
+
+/// Gives the networks the profile connects on by itself to `setting` as either is switched.
+fn connect_on_demand(setting: &Rc<dyn Fn(&gtk::Widget, String)>, ethernet: &adw::SwitchRow, wifi: &adw::SwitchRow) {
+    for row in [ethernet, wifi] {
+        let (setting, ethernet, wifi) = (setting.clone(), ethernet.downgrade(), wifi.downgrade());
+        row.connect_active_notify(move |row| {
+            let (Some(ethernet), Some(wifi)) = (ethernet.upgrade(), wifi.upgrade()) else {
+                return;
+            };
+            let networks: Vec<&str> = [(ethernet.is_active(), "ethernet"), (wifi.is_active(), "wifi")]
+                .into_iter()
+                .filter_map(|(on, network)| on.then_some(network))
+                .collect();
+            let networks = if networks.is_empty() { "off".to_string() } else { networks.join(",") };
+            setting(row.upcast_ref(), format!("-on-demand={networks}"));
+        });
+    }
+}
+
+/// Moves the profile up or down the list, turns it on or off, unless the page is only
+/// `updating` the switch to what it is, and tries it again once it failed.
+fn connect_profile_controls(
+    model: &Rc<Model>,
+    id: &str,
+    updating: &Rc<Cell<bool>>,
+    [up, down]: [&gtk::Button; 2],
+    switch: &gtk::Switch,
+    retry: &gtk::Button,
+) {
+    for (button, place) in [(up, "up"), (down, "down")] {
+        let (ids, moved) = (id.to_string(), model.clone());
+        button.connect_clicked(move |button| move_profile(button, &moved, &ids, place));
+    }
+    let (toggled, ids, quiet) = (model.clone(), id.to_string(), updating.clone());
+    switch.connect_active_notify(move |switch| {
+        if let Some(profile) = toggled.profile(&ids).filter(|_| !quiet.get()) {
+            set_enabled(switch, &profile, switch.is_active());
+        }
+    });
+    let (retried, ids) = (model.clone(), id.to_string());
+    retry.connect_clicked(move |button| {
+        if let Some(profile) = retried.profile(&ids) {
+            set_enabled(button, &profile, true);
+        }
+    });
+}
+
+/// Counts up how long the profile has been connected, each second while `uptime` is there.
+fn tick_uptime(since: &Rc<Cell<Option<i64>>>, uptime: &gtk::Label) {
+    let ticking = since.clone();
+    let shown_uptime = uptime.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        let Some(uptime) = shown_uptime.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if let Some(since) = ticking.get() {
+            let now = glib::DateTime::now_utc().map(|now| now.to_unix()).unwrap_or(since);
+            uptime.set_label(&format_uptime(now - since));
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Puts in `attention` a row for the profile's routes that do not hold, and one for each of its
+/// warnings, in place of those there were; the group shows only while there are any.
+fn show_attention(
+    attention: &adw::PreferencesGroup,
+    attention_rows: &RefCell<Vec<adw::ActionRow>>,
+    model: &Rc<Model>,
+    profile: &Profile,
+) {
+    for row in attention_rows.take() {
+        attention.remove(&row);
+    }
+    let lost = profile
+        .status
+        .routes
+        .iter()
+        .filter(|route| matches!(route_state(&route.state), "BLOCKED" | "FAILED"))
+        .count();
+    let mut rows = Vec::new();
+    if lost > 0 {
+        let row = navigation_row("未生效的路由");
+        row.add_prefix(&warning_icon());
+        row.add_suffix(
+            &gtk::Label::builder().label(lost.to_string()).css_classes(["numeric", "dim-label"]).build(),
+        );
+        let (opened, ids) = (model.clone(), profile.id.clone());
+        row.connect_activated(move |row| profile_routes(row, &opened, &ids));
+        rows.push(row);
+    }
+    for warning in &profile.status.warnings {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(warning))
+            .title_lines(0)
+            .title_selectable(true)
+            .build();
+        row.add_prefix(&warning_icon());
+        rows.push(row);
+    }
+    for row in &rows {
+        attention.add(row);
+    }
+    attention.set_visible(!rows.is_empty());
+    attention_rows.replace(rows);
 }
 
 fn navigation_row(title: &str) -> adw::ActionRow {
@@ -2082,30 +2150,8 @@ fn diagnostics_page(model: &Rc<Model>) -> adw::PreferencesPage {
     actions.set_header_suffix(Some(&line(6, &[copy.upcast_ref(), resync.upcast_ref()])));
     let helper_log = navigation_row("輔助程式記錄");
     helper_log.connect_activated(|row| logs_page(row, "輔助程式記錄", ""));
-    let restart = adw::ActionRow::builder().title("重新啟動輔助程式").activatable(true).build();
-    restart.connect_activated(|row| {
-        let parent = row.clone();
-        alert::confirm(
-            row,
-            "重新啟動輔助程式？",
-            Some("已連線的設定檔將中斷連線。"),
-            "重新啟動",
-            move || {
-                as_root(
-                    "重新啟動 VPN 輔助程式",
-                    &["systemctl", "restart", SERVICE],
-                    None,
-                    move |worked| {
-                        if !worked {
-                            alert::notice(&parent, "無法重新啟動輔助程式", None);
-                        }
-                    },
-                );
-            },
-        );
-    });
     actions.add(&helper_log);
-    actions.add(&restart);
+    actions.add(&restart_helper_row());
     page.add(&actions);
 
     let shown: Rc<RefCell<(String, Vec<adw::PreferencesGroup>)>> = Rc::default();
@@ -2116,7 +2162,7 @@ fn diagnostics_page(model: &Rc<Model>) -> adw::PreferencesPage {
         let (model, weak, shown, report, copy, again) = (
             model.clone(),
             page.downgrade(),
-            shown.clone(),
+            shown,
             report.clone(),
             copy.downgrade(),
             Rc::downgrade(&refresh),
@@ -2142,7 +2188,7 @@ fn diagnostics_page(model: &Rc<Model>) -> adw::PreferencesPage {
                                 refresh();
                             }
                         });
-                        diagnostics_groups(&diagnostics, &model, refresh)
+                        diagnostics_groups(&diagnostics, &model, &refresh)
                     }
                     Err(_) => {
                         report.take();
@@ -2180,6 +2226,40 @@ fn diagnostics_page(model: &Rc<Model>) -> adw::PreferencesPage {
             again();
         });
     });
+    refresh_while_shown(&page, &refresh);
+    page
+}
+
+/// The row that restarts the helper, once it is asked whether to.
+fn restart_helper_row() -> adw::ActionRow {
+    let restart = adw::ActionRow::builder().title("重新啟動輔助程式").activatable(true).build();
+    restart.connect_activated(|row| {
+        let parent = row.clone();
+        alert::confirm(
+            row,
+            "重新啟動輔助程式？",
+            Some("已連線的設定檔將中斷連線。"),
+            "重新啟動",
+            move || {
+                as_root(
+                    "重新啟動 VPN 輔助程式",
+                    &["systemctl", "restart", SERVICE],
+                    None,
+                    move |worked| {
+                        if !worked {
+                            alert::notice(&parent, "無法重新啟動輔助程式", None);
+                        }
+                    },
+                );
+            },
+        );
+    });
+    restart
+}
+
+/// Reads the diagnostics with `refresh` as the page is shown, and every two seconds after
+/// until it is hidden.
+fn refresh_while_shown(page: &adw::PreferencesPage, refresh: &Rc<dyn Fn()>) {
     let ticker: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     let (started, again) = (ticker.clone(), refresh.clone());
     page.connect_map(move |_| {
@@ -2198,13 +2278,12 @@ fn diagnostics_page(model: &Rc<Model>) -> adw::PreferencesPage {
             source.remove();
         }
     });
-    page
 }
 
 fn diagnostics_groups(
     diagnostics: &Diagnostics,
     model: &Rc<Model>,
-    refresh: Rc<dyn Fn()>,
+    refresh: &Rc<dyn Fn()>,
 ) -> Vec<adw::PreferencesGroup> {
     let named = |owner: &str| model.name_of(owner);
     let mut groups = Vec::new();
@@ -2220,50 +2299,7 @@ fn diagnostics_groups(
     groups.push(helper);
 
     if !diagnostics.stale_routes.is_empty() {
-        let stale = group("過時路由");
-        for route in &diagnostics.stale_routes {
-            let via = [route.gateway.as_str(), route.interface.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let details: Vec<&str> =
-                [via.as_str(), route.reason.as_str(), if route.owned { "由輔助程式安裝" } else { "" }]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect();
-            let row = adw::ActionRow::builder()
-                .title(format!("<tt>{}</tt>", glib::markup_escape_text(&route.prefix)))
-                .subtitle(glib::markup_escape_text(&details.join("\n")))
-                .subtitle_lines(0)
-                .build();
-            row.add_prefix(&warning_icon());
-            let remove = gtk::Button::builder().label("移除").valign(gtk::Align::Center).build();
-            let (route, refresh) = (route.clone(), refresh.clone());
-            remove.connect_clicked(move |button| {
-                let (key, parent, refresh) = (route.key.clone(), button.clone(), refresh.clone());
-                alert::confirm(
-                    button,
-                    &format!("移除路由 {}？", route.prefix),
-                    None,
-                    "移除",
-                    move || {
-                        plaitway(&["remove-route", &key], move |result| {
-                            // Already gone, as a resync can make it, is what was asked.
-                            if let Err(err) = &result {
-                                if !err.starts_with("not found") {
-                                    alert::notice(&parent, "無法移除路由", Some(err));
-                                }
-                            }
-                            refresh();
-                        });
-                    },
-                );
-            });
-            row.add_suffix(&remove);
-            stale.add(&row);
-        }
-        groups.push(stale);
+        groups.push(stale_routes_group(diagnostics, refresh));
     }
 
     let network = &diagnostics.network;
@@ -2341,6 +2377,54 @@ fn diagnostics_groups(
     groups
 }
 
+/// The routes left behind, each with a button that removes it and reads the page again.
+fn stale_routes_group(diagnostics: &Diagnostics, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
+    let stale = group("過時路由");
+    for route in &diagnostics.stale_routes {
+        let via = [route.gateway.as_str(), route.interface.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let details: Vec<&str> =
+            [via.as_str(), route.reason.as_str(), if route.owned { "由輔助程式安裝" } else { "" }]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect();
+        let row = adw::ActionRow::builder()
+            .title(format!("<tt>{}</tt>", glib::markup_escape_text(&route.prefix)))
+            .subtitle(glib::markup_escape_text(&details.join("\n")))
+            .subtitle_lines(0)
+            .build();
+        row.add_prefix(&warning_icon());
+        let remove = gtk::Button::builder().label("移除").valign(gtk::Align::Center).build();
+        let (route, refresh) = (route.clone(), refresh.clone());
+        remove.connect_clicked(move |button| {
+            let (key, parent, refresh) = (route.key.clone(), button.clone(), refresh.clone());
+            alert::confirm(
+                button,
+                &format!("移除路由 {}？", route.prefix),
+                None,
+                "移除",
+                move || {
+                    plaitway(&["remove-route", &key], move |result| {
+                        // Already gone, as a resync can make it, is what was asked.
+                        if let Err(err) = &result {
+                            if !err.starts_with("not found") {
+                                alert::notice(&parent, "無法移除路由", Some(err));
+                            }
+                        }
+                        refresh();
+                    });
+                },
+            );
+        });
+        row.add_suffix(&remove);
+        stale.add(&row);
+    }
+    stale
+}
+
 /// Everything the diagnostics know, as plain text for a bug report, in the words the
 /// Plaitway app writes it; no log lines, which are the person's to look at first.
 fn report_text(diagnostics: &Diagnostics, model: &Model) -> String {
@@ -2352,7 +2436,7 @@ fn report_text(diagnostics: &Diagnostics, model: &Model) -> String {
         lines.push(format!("  {}: {value}", kind_label(&engine.kind)));
     }
     let network = &diagnostics.network;
-    lines.extend(["".into(), "Network".into()]);
+    lines.extend([String::new(), "Network".into()]);
     lines.push(format!("  gateway IPv4: {} {}", network.default_gateway_v4, network.default_interface_v4));
     lines.push(format!("  gateway IPv6: {} {}", network.default_gateway_v6, network.default_interface_v6));
     lines.push(format!("  interfaces: {}", network.interfaces.join(", ")));
@@ -2360,7 +2444,7 @@ fn report_text(diagnostics: &Diagnostics, model: &Model) -> String {
         let when = local_time(network.last_change.as_deref(), "%Y-%m-%d %H:%M:%S");
         lines.push(format!("  last change: {when} {}", network.last_change_reason));
     }
-    lines.extend(["".into(), "Owned routes".into()]);
+    lines.extend([String::new(), "Owned routes".into()]);
     for route in &diagnostics.owned_routes {
         lines.push(format!(
             "  {} {} {} via {} ({})",
@@ -2371,7 +2455,7 @@ fn report_text(diagnostics: &Diagnostics, model: &Model) -> String {
             named(&route.owner)
         ));
     }
-    lines.extend(["".into(), "Stale routes".into()]);
+    lines.extend([String::new(), "Stale routes".into()]);
     for route in &diagnostics.stale_routes {
         let owned = if route.owned { " (installed by the helper)" } else { "" };
         lines.push(format!(
@@ -2379,14 +2463,14 @@ fn report_text(diagnostics: &Diagnostics, model: &Model) -> String {
             route.prefix, route.gateway, route.interface, route.reason
         ));
     }
-    lines.extend(["".into(), "Resolver entries".into()]);
+    lines.extend([String::new(), "Resolver entries".into()]);
     lines.extend(diagnostics.resolver_entries.iter().map(|entry| format!("  {entry}")));
-    lines.extend(["".into(), "Recent changes".into()]);
+    lines.extend([String::new(), "Recent changes".into()]);
     let from = diagnostics.recent_journal.len().saturating_sub(20);
     for entry in &diagnostics.recent_journal[from..] {
         let when = Some(local_time(entry.time.as_deref(), "%Y-%m-%d %H:%M:%S"))
             .filter(|when| !when.is_empty())
-            .unwrap_or("-".into());
+            .unwrap_or_else(|| "-".into());
         let owner = if entry.owner.is_empty() { String::new() } else { named(&entry.owner) };
         lines.push(format!("  {when} {} {} {} {owner}", entry.kind, entry.key, entry.state));
     }
@@ -2436,24 +2520,7 @@ fn logs_page(from: &adw::ActionRow, title: &str, id: &str) {
     if push(from, title, Some(bar.upcast_ref()), &stack).is_none() {
         return;
     }
-    let colour_tags = {
-        let view = view.downgrade();
-        move || {
-            let Some(view) = view.upgrade() else { return };
-            let ink = view.color();
-            let table = view.buffer().tag_table();
-            for (name, colour) in [
-                ("WARN", gdk::RGBA::new(0.80, 0.55, 0.0, 1.0)),
-                ("ERROR", gdk::RGBA::new(0.88, 0.11, 0.14, 1.0)),
-                ("DEBUG", gdk::RGBA::new(ink.red(), ink.green(), ink.blue(), 0.55)),
-            ] {
-                if let Some(tag) = table.lookup(name) {
-                    tag.set_foreground_rgba(Some(&colour));
-                }
-            }
-        }
-    };
-    colour_tags();
+    colour_log(&view);
 
     let lines: Rc<RefCell<Vec<(u32, String)>>> = Rc::default();
     let shows = {
@@ -2484,7 +2551,7 @@ fn logs_page(from: &adw::ActionRow, title: &str, id: &str) {
     };
     let refill = {
         let (lines, buffer, shows, write, stack) =
-            (lines.clone(), buffer.clone(), shows.clone(), write.clone(), stack.downgrade());
+            (lines.clone(), buffer, shows.clone(), write.clone(), stack.downgrade());
         move || {
             buffer.set_text("");
             if let Some(stack) = stack.upgrade() {
@@ -2500,6 +2567,39 @@ fn logs_page(from: &adw::ActionRow, title: &str, id: &str) {
     let again = refill.clone();
     level.connect_selected_notify(move |_| again());
 
+    follow_log(id, &empty, &stack, &scroller, move |rank, shown| {
+        {
+            let mut kept = lines.borrow_mut();
+            kept.push((rank, shown.clone()));
+            if kept.len() > LOG_LINES {
+                let extra = kept.len() - LOG_LINES;
+                kept.drain(..extra);
+            }
+        }
+        if shows(rank, &shown) {
+            write(rank, &shown);
+        }
+    });
+}
+
+/// Sets the colours of the log's levels, the debug lines' in the view's own ink.
+fn colour_log(view: &gtk::TextView) {
+    let ink = view.color();
+    let table = view.buffer().tag_table();
+    for (name, colour) in [
+        ("WARN", gdk::RGBA::new(0.80, 0.55, 0.0, 1.0)),
+        ("ERROR", gdk::RGBA::new(0.88, 0.11, 0.14, 1.0)),
+        ("DEBUG", gdk::RGBA::new(ink.red(), ink.green(), ink.blue(), 0.55)),
+    ] {
+        if let Some(tag) = table.lookup(name) {
+            tag.set_foreground_rgba(Some(&colour));
+        }
+    }
+}
+
+/// Follows the log of `id`, or the helper's for an empty one, while `stack` is there: each line
+/// is given to `add` with its level's rank, and the view stays at its end if it was there.
+fn follow_log(id: &str, empty: &adw::StatusPage, stack: &gtk::Stack, scroller: &gtk::ScrolledWindow, add: impl Fn(u32, String) + 'static) {
     let mut args =
         vec![CLI.to_string(), "logs".into(), "-f".into(), "-json".into(), "-n".into(), "500".into()];
     if !id.is_empty() {
@@ -2541,17 +2641,7 @@ fn logs_page(from: &adw::ActionRow, title: &str, id: &str) {
                 _ => (3, format!("{}\n", said(&text))),
             };
             let at_end = adjustment.value() + adjustment.page_size() >= adjustment.upper() - 4.0;
-            {
-                let mut kept = lines.borrow_mut();
-                kept.push((rank, shown.clone()));
-                if kept.len() > LOG_LINES {
-                    let extra = kept.len() - LOG_LINES;
-                    kept.drain(..extra);
-                }
-            }
-            if shows(rank, &shown) {
-                write(rank, &shown);
-            }
+            add(rank, shown);
             if at_end {
                 let adjustment = adjustment.clone();
                 glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper()));
@@ -2698,25 +2788,61 @@ fn configuration_page(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     let loaded: Rc<RefCell<Configuration>> = Rc::default();
     // What the view showed as it was loaded, to tell whether it has been changed.
     let start: Rc<RefCell<String>> = Rc::default();
-    let colour = {
-        let view = view.downgrade();
-        move || {
-            let Some(view) = view.upgrade() else { return };
-            let ink = view.color();
-            let table = view.buffer().tag_table();
-            if let Some(tag) = table.lookup("directive") {
-                tag.set_weight(700);
+    colour_configuration(&view);
+    connect_highlight(&buffer, &numbers, &start, [&revert, &save, &save_reconnect], &reveal, &loaded);
+
+    // Shows the text as loaded, its secrets hidden unless they are asked for.
+    let show: Rc<dyn Fn()> = {
+        let (buffer, loaded, start, reveal, banner) =
+            (buffer.clone(), loaded.clone(), start, reveal.downgrade(), banner.downgrade());
+        Rc::new(move || {
+            let revealed = reveal.upgrade().is_some_and(|reveal| reveal.is_active());
+            let text = match (&loaded.borrow().masked, revealed) {
+                (Some((masked, _)), false) => masked.clone(),
+                _ => loaded.borrow().full.clone(),
+            };
+            start.replace(text.clone());
+            buffer.set_text(&text);
+            if let Some(banner) = banner.upgrade() {
+                banner.set_revealed(false);
             }
-            if let Some(tag) = table.lookup("comment") {
-                tag.set_foreground_rgba(Some(&gdk::RGBA::new(ink.red(), ink.green(), ink.blue(), 0.55)));
-                tag.set_style(gtk::pango::Style::Italic);
-            }
-            if let Some(tag) = table.lookup("rejected") {
-                tag.set_paragraph_background_rgba(Some(&gdk::RGBA::new(0.88, 0.11, 0.14, 0.18)));
-            }
-        }
+        })
     };
-    colour();
+    let load = configuration_loader(id, &loaded, &show, &stack, &failure, &reveal);
+    load();
+
+    connect_reveal(&reveal, &buffer, &loaded, &show, &banner);
+    let again = show;
+    revert.connect_clicked(move |_| again());
+    connect_save_buttons(id, &buffer, &loaded, &load, &reveal, &banner, [&save, &save_reconnect]);
+}
+
+/// Sets how the configuration's tags look, in the view's own ink.
+fn colour_configuration(view: &gtk::TextView) {
+    let ink = view.color();
+    let table = view.buffer().tag_table();
+    if let Some(tag) = table.lookup("directive") {
+        tag.set_weight(700);
+    }
+    if let Some(tag) = table.lookup("comment") {
+        tag.set_foreground_rgba(Some(&gdk::RGBA::new(ink.red(), ink.green(), ink.blue(), 0.55)));
+        tag.set_style(gtk::pango::Style::Italic);
+    }
+    if let Some(tag) = table.lookup("rejected") {
+        tag.set_paragraph_background_rgba(Some(&gdk::RGBA::new(0.88, 0.11, 0.14, 0.18)));
+    }
+}
+
+/// Marks the directives and comments as the text changes, numbers its lines, and lets the
+/// `buttons` that revert or save it be pressed once it differs from what was loaded.
+fn connect_highlight(
+    buffer: &gtk::TextBuffer,
+    numbers: &gtk::Label,
+    start: &Rc<RefCell<String>>,
+    [revert, save, save_reconnect]: [&gtk::Button; 3],
+    reveal: &gtk::ToggleButton,
+    loaded: &Rc<RefCell<Configuration>>,
+) {
     let highlight = {
         let (numbers, start, revert, save, save_reconnect, reveal, loaded) = (
             numbers.downgrade(),
@@ -2764,80 +2890,80 @@ fn configuration_page(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
             }
         }
     };
-    let again = highlight.clone();
-    buffer.connect_changed(move |buffer| again(buffer));
+    buffer.connect_changed(move |buffer| highlight(buffer));
+}
 
-    // Shows the text as loaded, its secrets hidden unless they are asked for.
-    let show = {
-        let (buffer, loaded, start, reveal, banner) =
-            (buffer.clone(), loaded.clone(), start.clone(), reveal.downgrade(), banner.downgrade());
-        move || {
-            let revealed = reveal.upgrade().is_some_and(|reveal| reveal.is_active());
-            let text = match (&loaded.borrow().masked, revealed) {
-                (Some((masked, _)), false) => masked.clone(),
-                _ => loaded.borrow().full.clone(),
-            };
-            start.replace(text.clone());
-            buffer.set_text(&text);
-            if let Some(banner) = banner.upgrade() {
-                banner.set_revealed(false);
-            }
-        }
-    };
-    let load: Rc<dyn Fn()> = {
-        let (id, loaded, show, stack, failure, reveal) = (
-            id.to_string(),
-            loaded.clone(),
-            show.clone(),
-            stack.downgrade(),
-            failure.downgrade(),
-            reveal.downgrade(),
-        );
-        Rc::new(move || {
-            let (id, loaded, show, stack, failure, reveal) =
-                (id.clone(), loaded.clone(), show.clone(), stack.clone(), failure.clone(), reveal.clone());
-            let target = id.clone();
-            plaitway(&["show", &target], move |hidden| {
-                let again = id.clone();
-                plaitway(&["show", "-secrets", &again], move |full| {
-                    let (Some(stack), Some(failure)) = (stack.upgrade(), failure.upgrade()) else {
-                        return;
-                    };
-                    match (hidden, full) {
-                        (Ok(hidden), Ok(full)) => {
-                            let masked = mask(&hidden, &full);
-                            if let Some(reveal) = reveal.upgrade() {
-                                // Without placeholders, the only way to edit is with the secrets.
-                                if masked.is_none() {
-                                    reveal.set_active(true);
-                                }
-                                reveal.set_label(if reveal.is_active() {
-                                    "隱藏機密"
-                                } else {
-                                    "顯示機密"
-                                });
+/// Reads the profile `id`'s text, without its secrets and with them, into `loaded`, and shows
+/// it; or says on `failure` why it could not be read.
+fn configuration_loader(
+    id: &str,
+    loaded: &Rc<RefCell<Configuration>>,
+    show: &Rc<dyn Fn()>,
+    stack: &gtk::Stack,
+    failure: &adw::StatusPage,
+    reveal: &gtk::ToggleButton,
+) -> Rc<dyn Fn()> {
+    let (id, loaded, show, stack, failure, reveal) = (
+        id.to_string(),
+        loaded.clone(),
+        show.clone(),
+        stack.downgrade(),
+        failure.downgrade(),
+        reveal.downgrade(),
+    );
+    Rc::new(move || {
+        let (id, loaded, show, stack, failure, reveal) =
+            (id.clone(), loaded.clone(), show.clone(), stack.clone(), failure.clone(), reveal.clone());
+        let target = id.clone();
+        plaitway(&["show", &target], move |hidden| {
+            let again = id.clone();
+            plaitway(&["show", "-secrets", &again], move |full| {
+                let (Some(stack), Some(failure)) = (stack.upgrade(), failure.upgrade()) else {
+                    return;
+                };
+                match (hidden, full) {
+                    (Ok(hidden), Ok(full)) => {
+                        let masked = mask(&hidden, &full);
+                        if let Some(reveal) = reveal.upgrade() {
+                            // Without placeholders, the only way to edit is with the secrets.
+                            if masked.is_none() {
+                                reveal.set_active(true);
                             }
-                            loaded.replace(Configuration { full, masked });
-                            show();
-                            stack.set_visible_child_name("text");
-                        }
-                        (Err(err), _) | (_, Err(err)) => {
-                            let title = if err.starts_with("permission denied") {
-                                "需要管理員權限"
+                            reveal.set_label(if reveal.is_active() {
+                                "隱藏機密"
                             } else {
-                                "無法讀取組態"
-                            };
-                            failure.set_title(title);
-                            failure.set_description(Some(&err));
-                            stack.set_visible_child_name("failure");
+                                "顯示機密"
+                            });
                         }
+                        loaded.replace(Configuration { full, masked });
+                        show();
+                        stack.set_visible_child_name("text");
                     }
-                });
+                    (Err(err), _) | (_, Err(err)) => {
+                        let title = if err.starts_with("permission denied") {
+                            "需要管理員權限"
+                        } else {
+                            "無法讀取組態"
+                        };
+                        failure.set_title(title);
+                        failure.set_description(Some(&err));
+                        stack.set_visible_child_name("failure");
+                    }
+                }
             });
-        })
-    };
-    load();
+        });
+    })
+}
 
+/// Shows the secrets in the text, keeping the edits so far, or hides them again by showing the
+/// text as loaded.
+fn connect_reveal(
+    reveal: &gtk::ToggleButton,
+    buffer: &gtk::TextBuffer,
+    loaded: &Rc<RefCell<Configuration>>,
+    show: &Rc<dyn Fn()>,
+    banner: &adw::Banner,
+) {
     let (shown_buffer, shown_loaded, again) = (buffer.clone(), loaded.clone(), show.clone());
     let shown_banner = banner.downgrade();
     reveal.connect_toggled(move |reveal| {
@@ -2859,10 +2985,20 @@ fn configuration_page(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
             _ => again(),
         }
     });
-    let again = show.clone();
-    revert.connect_clicked(move |_| again());
+}
 
-    for (button, reconnect) in [(&save, false), (&save_reconnect, true)] {
+/// Saves the text, its secrets put back, as the profile `id`'s, and reconnects it after with
+/// the second of `buttons`; what the helper refuses is said on `banner`.
+fn connect_save_buttons(
+    id: &str,
+    buffer: &gtk::TextBuffer,
+    loaded: &Rc<RefCell<Configuration>>,
+    load: &Rc<dyn Fn()>,
+    reveal: &gtk::ToggleButton,
+    banner: &adw::Banner,
+    [save, save_reconnect]: [&gtk::Button; 2],
+) {
+    for (button, reconnect) in [(save, false), (save_reconnect, true)] {
         let (id, buffer, loaded, load, reveal, banner) = (
             id.to_string(),
             buffer.clone(),
@@ -2896,7 +3032,7 @@ fn configuration_page(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
             let again = id.clone();
             plaitway(&["show", "-secrets", &again], move |current| {
                 let parent = button.clone();
-                let replace = move || save_text(&button, &id, whole, reconnect, tell, load);
+                let replace = move || save_text(&button, &id, &whole, reconnect, tell, load);
                 match current {
                     Ok(current) if current != loaded.borrow().full => {
                         alert::confirm(
@@ -2937,7 +3073,7 @@ fn mark_rejected_line(buffer: &gtk::TextBuffer, err: &str) {
 fn save_text(
     button: &gtk::Button,
     id: &str,
-    text: String,
+    text: &str,
     reconnect: bool,
     tell: impl Fn(&str) + 'static,
     load: Rc<dyn Fn()>,

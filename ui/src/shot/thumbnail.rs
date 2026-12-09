@@ -88,7 +88,6 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
     start();
     let hover = gtk::EventControllerMotion::new();
     {
-        let timer = timer.clone();
         hover.connect_enter(move |_, _, _| {
             if let Some(id) = timer.take() {
                 id.remove();
@@ -96,7 +95,7 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
         });
     }
     {
-        let start = start.clone();
+        let start = start;
         hover.connect_leave(move |_| start());
     }
     window.add_controller(hover);
@@ -105,7 +104,6 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
     click.set_button(gdk::BUTTON_PRIMARY);
     {
         let window = window.clone();
-        let entry = entry.clone();
         click.connect_released(move |_, _, _, _| {
             if let Err(err) = Command::new(exe()).arg("edit").arg(&entry).spawn() {
                 eprintln!("nekoland-shot edit: {err}");
@@ -135,7 +133,12 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
         });
     }
     window.add_controller(swipe);
+    picture.add_controller(drag_source(&picture, &window, img, saved));
+    window.present();
+}
 
+/// Dragging the thumbnail out gives the file it was saved to and the picture, and it goes.
+fn drag_source(picture: &gtk::Picture, window: &gtk::ApplicationWindow, img: Img, saved: Option<PathBuf>) -> gtk::DragSource {
     let drag = gtk::DragSource::new();
     drag.set_actions(gdk::DragAction::COPY);
     // Where the pointer took it, which it is held by as it goes.
@@ -160,7 +163,7 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
     {
         // The thumbnail as it shows, at its size in points; the texture alone would be
         // drawn at its pixels, twice that.
-        let shown = gtk::WidgetPaintable::new(Some(&picture));
+        let shown = gtk::WidgetPaintable::new(Some(picture));
         drag.connect_drag_begin(move |source, _| {
             let (x, y) = held.get();
             source.set_icon(Some(&shown), x as i32, y as i32);
@@ -170,7 +173,5 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
         let window = window.clone();
         drag.connect_drag_end(move |_, _, _| window.close());
     }
-    picture.add_controller(drag);
-
-    window.present();
+    drag
 }

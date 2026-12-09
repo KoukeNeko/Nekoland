@@ -178,7 +178,7 @@ impl<T: Clone + 'static, K: PartialEq + 'static> Table<T, K> {
                 #[strong]
                 cells,
                 move |_, cell| {
-                    let child = cell.downcast_ref::<gtk::ListItem>().and_then(|cell| cell.child());
+                    let child = cell.downcast_ref::<gtk::ListItem>().and_then(gtk::ListItem::child);
                     cells
                         .borrow_mut()
                         .retain(|(text, ..)| Some(text.upcast_ref::<gtk::Widget>()) != child.as_ref());
@@ -251,7 +251,7 @@ impl<T: Clone + 'static, K: PartialEq + 'static> Table<T, K> {
         let selected = self.selected(self.key);
         let mut rows: Vec<T> = self.rows.borrow().iter().filter(|row| (self.shows)(row)).cloned().collect();
         let sorter = self.view.sorter().and_downcast::<gtk::ColumnViewSorter>();
-        let by = sorter.as_ref().and_then(|sorter| sorter.primary_sort_column());
+        let by = sorter.as_ref().and_then(gtk::ColumnViewSorter::primary_sort_column);
         if let Some((_, order)) = self.orders.iter().find(|(column, _)| Some(column) == by.as_ref()) {
             if sorter.is_some_and(|sorter| sorter.primary_sort_order() == gtk::SortType::Descending) {
                 rows.sort_by(|a, b| order(b, a));

@@ -141,6 +141,59 @@ fn page_picture(document: &poppler::Document, index: usize, dpi: f64) -> Option<
     pixbuf
 }
 
+/// 格式, set to PDF for a PDF's page, else to the format the file is in, or PNG.
+fn export_format_row(item: &Item, from_pdf: bool) -> adw::ComboRow {
+    let format = adw::ComboRow::builder().title("格式").model(&gtk::StringList::new(&FORMATS.map(|(name, _)| name))).build();
+    let start = if from_pdf {
+        4
+    } else {
+        let extension = item.target().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        FORMATS.iter().position(|(_, e)| *e == extension || (extension == "jpeg" && *e == "jpg") || (extension == "tif" && *e == "tiff")).unwrap_or(5)
+    };
+    format.set_selected(start as u32);
+    format
+}
+
+/// What 輸出's rows ask for: the extension of the format chosen, and how it is written; a page
+/// of a PDF at the resolution asked, a picture at its own.
+fn export_settings(
+    item: &Item,
+    from_pdf: bool,
+    format: &adw::ComboRow,
+    quality: &gtk::Scale,
+    alpha: &adw::SwitchRow,
+    compression: &adw::ComboRow,
+    resolution: &adw::SpinRow,
+) -> Rc<dyn Fn() -> (&'static str, Export)> {
+    let (format, quality, alpha, compression, resolution) = (format.clone(), quality.clone(), alpha.clone(), compression.clone(), resolution.clone());
+    let (dpi, profile) = (item.dpi.get(), item.profile.borrow().clone());
+    Rc::new(move || {
+        let extension = FORMATS[format.selected() as usize].1;
+        let export = Export {
+            quality: quality.value() as i32,
+            alpha: alpha.is_active(),
+            compression: TIFF_COMPRESSIONS[compression.selected() as usize].1,
+            dpi: if from_pdf { Some(resolution.value()) } else { dpi },
+            profile: profile.clone(),
+        };
+        (extension, export)
+    })
+}
+
+/// How big the picture would be written in `extension`, for the formats whose size can be
+/// told; a page of `pdf` is drawn into `picture` first, at the resolution `export` asks.
+fn export_estimate(picture: &RefCell<Option<Pixbuf>>, pdf: Option<&Pdf>, page_index: usize, extension: &str, export: &Export) -> Option<usize> {
+    if pdf.is_some() && extension != "pdf" && picture.borrow().is_none() {
+        *picture.borrow_mut() = pdf.and_then(|pdf| page_picture(&pdf.document(), page_index, export.dpi.unwrap_or(150.0)));
+    }
+    let format = match extension {
+        "jpg" => Some("jpeg"),
+        "png" | "tiff" | "bmp" => Some(extension),
+        _ => None,
+    };
+    format.zip(picture.borrow().clone()).and_then(|(format, pixbuf)| written_size(&pixbuf, format, export))
+}
+
 /// A page as a picture of it with the parts `places` names blacked out, as a PDF of one page,
 /// so nothing under them is left in the file.
 fn redacted_page(document: &poppler::Document, index: usize, places: &[Place], to: &Path) -> Result<(), String> {
@@ -212,7 +265,7 @@ impl Win {
 
     /// Keeps the file at `path` as it is now among its versions, before it is written over; when
     /// it cannot be kept, it is not to be written over.
-    pub fn keep_version(&self, path: &Path) -> Result<(), String> {
+    pub fn keep_version(path: &Path) -> Result<(), String> {
         if !path.is_file() {
             return Ok(());
         }
@@ -275,7 +328,7 @@ impl Win {
         }
         let redacting_in_place = !redactions.is_empty() && to == pdf.path;
         if !redacting_in_place {
-            if let Err(err) = self.keep_version(to) {
+            if let Err(err) = Win::keep_version(to) {
                 let _ = std::fs::remove_file(&new);
                 return Err(err);
             }
@@ -314,7 +367,7 @@ impl Win {
     /// Writes the picture to `path`, kept first among the file's versions; written to its own
     /// file, it counts as saved.
     fn write(self: &Rc<Self>, item: &Rc<Item>, pixbuf: &Pixbuf, path: &Path) -> Result<(), String> {
-        self.keep_version(path)?;
+        Win::keep_version(path)?;
         let export = Export { quality: 90, alpha: true, compression: "5", dpi: item.dpi.get(), profile: item.profile.borrow().clone() };
         write_picture(pixbuf, path, &export)?;
         if path == item.target() && !item.untitled {
@@ -603,7 +656,7 @@ impl Win {
                 let win_weak = Rc::downgrade(&win);
                 alert::confirm(&win.window, "回復到這個版本？", Some("目前的版本會保留在所有版本中。"), "回復", move || {
                     let Some(win) = win_weak.upgrade() else { return };
-                    if let Err(err) = win.keep_version(&item.path) {
+                    if let Err(err) = Win::keep_version(&item.path) {
                         return alert::notice(&win.window, "無法回復", Some(&err));
                     }
                     match std::fs::copy(&path, &item.path) {
@@ -636,15 +689,7 @@ impl Win {
     pub fn export(self: &Rc<Self>) {
         let Some(item) = self.item() else { return };
         let pdf = self.pdf.borrow().clone().filter(|_| item.is_page());
-        let format = adw::ComboRow::builder().title("格式").model(&gtk::StringList::new(&FORMATS.map(|(name, _)| name))).build();
-        let start = match &pdf {
-            Some(_) => 4,
-            None => {
-                let extension = item.target().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                FORMATS.iter().position(|(_, e)| *e == extension || (extension == "jpeg" && *e == "jpg") || (extension == "tif" && *e == "tiff")).unwrap_or(5)
-            }
-        };
-        format.set_selected(start as u32);
+        let format = export_format_row(&item, pdf.is_some());
         let quality = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1.0, 100.0, 1.0);
         quality.set_value(85.0);
         quality.set_hexpand(true);
@@ -678,25 +723,10 @@ impl Win {
         }
         let picture: Rc<RefCell<Option<Pixbuf>>> = Rc::new(RefCell::new(if pdf.is_none() { self.pixbuf_of(&item) } else { None }));
         let page_index = item.page.map_or(0, |page| page as usize - 1);
-        let settings = {
-            let (format, quality, alpha, compression, resolution) = (format.clone(), quality.clone(), alpha.clone(), compression.clone(), resolution.clone());
-            let (dpi, profile) = (item.dpi.get(), item.profile.borrow().clone());
-            let from_pdf = pdf.is_some();
-            Rc::new(move || {
-                let extension = FORMATS[format.selected() as usize].1;
-                let export = Export {
-                    quality: quality.value() as i32,
-                    alpha: alpha.is_active(),
-                    compression: TIFF_COMPRESSIONS[compression.selected() as usize].1,
-                    dpi: if from_pdf { Some(resolution.value()) } else { dpi },
-                    profile: profile.clone(),
-                };
-                (extension, export)
-            })
-        };
+        let settings = export_settings(&item, pdf.is_some(), &format, &quality, &alpha, &compression, &resolution);
         let refresh = {
             let (settings, quality_row, alpha, compression, resolution, smaller, encrypt, password, verify, size, picture, pdf, filter) =
-                (settings.clone(), quality_row.clone(), alpha.clone(), compression.clone(), resolution.clone(), smaller.clone(), encrypt.clone(), password.clone(), verify.clone(), size.clone(), picture.clone(), pdf.clone(), filter.clone());
+                (settings.clone(), quality_row, alpha.clone(), compression.clone(), resolution.clone(), smaller.clone(), encrypt.clone(), password.clone(), verify.clone(), size, picture.clone(), pdf.clone(), filter.clone());
             Rc::new(move || {
                 let (extension, export) = settings();
                 let to_pdf = extension == "pdf";
@@ -709,15 +739,7 @@ impl Win {
                 encrypt.set_visible(to_pdf);
                 password.set_visible(to_pdf && encrypt.is_active());
                 verify.set_visible(to_pdf && encrypt.is_active());
-                if pdf.is_some() && !to_pdf && picture.borrow().is_none() {
-                    *picture.borrow_mut() = pdf.as_ref().and_then(|pdf| page_picture(&pdf.document(), page_index, export.dpi.unwrap_or(150.0)));
-                }
-                let format = match extension {
-                    "jpg" => Some("jpeg"),
-                    "png" | "tiff" | "bmp" => Some(extension),
-                    _ => None,
-                };
-                let estimate = format.zip(picture.borrow().clone()).and_then(|(format, pixbuf)| written_size(&pixbuf, format, &export));
+                let estimate = export_estimate(&picture, pdf.as_deref(), page_index, extension, &export);
                 size.set_visible(estimate.is_some());
                 if let Some(bytes) = estimate {
                     size.set_subtitle(&glib::format_size(bytes as u64));
@@ -760,31 +782,45 @@ impl Win {
             if encrypt.is_active() && extension == "pdf" && (password.text().is_empty() || password.text() != verify.text()) {
                 return alert::notice(&win.window, "密碼不相符", None);
             }
-            let stem = item.path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-            let dialog = gtk::FileDialog::builder().title("輸出").initial_name(format!("{stem}.{extension}")).build();
-            if let Some(dir) = item.path.parent().filter(|dir| dir.is_dir() && !item.untitled) {
-                dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+            let finish = (encrypt.is_active(), password.text().to_string(), smaller.is_active(), filter.selected() == 1);
+            win.save_export(&item, &picture, pdf.as_ref(), extension, export, finish);
+        });
+    }
+
+    /// Asks where to write what 輸出 makes of `item`, then writes it: the PDF, or the picture as
+    /// one, encrypted, made smaller or grey as `finish` says, or the picture in `extension`.
+    fn save_export(
+        self: &Rc<Self>,
+        item: &Rc<Item>,
+        picture: &Rc<RefCell<Option<Pixbuf>>>,
+        pdf: Option<&Rc<Pdf>>,
+        extension: &'static str,
+        export: Export,
+        (encrypting, secret, reduce, grey): (bool, String, bool, bool),
+    ) {
+        let stem = item.path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let dialog = gtk::FileDialog::builder().title("輸出").initial_name(format!("{stem}.{extension}")).build();
+        if let Some(dir) = item.path.parent().filter(|dir| dir.is_dir() && !item.untitled) {
+            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+        }
+        let (weak, picture, pdf, item) = (Rc::downgrade(self), picture.clone(), pdf.cloned(), item.clone());
+        if grey && pdf.as_ref().is_some_and(|pdf| pdf.password.is_some()) {
+            return alert::notice(&self.window, "無法套用灰色調", Some("有密碼的 PDF 不能套用濾鏡。"));
+        }
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |chosen| {
+            let (Some(win), Ok(file)) = (weak.upgrade(), chosen) else { return };
+            let Some(path) = file.path() else { return };
+            let result = match (&pdf, extension) {
+                (Some(pdf), "pdf") => win.save_pdf(pdf, &path).and_then(|()| finish_pdf(&path, grey, reduce, encrypting.then_some(secret.as_str()))),
+                (None, "pdf") => win.pixbuf_of(&item).ok_or_else(String::new).and_then(|pixbuf| export_pdf(&pixbuf, &path)).and_then(|()| finish_pdf(&path, grey, false, encrypting.then_some(secret.as_str()))),
+                _ => match picture.borrow().clone() {
+                    Some(pixbuf) => write_picture(&pixbuf, &path, &export),
+                    None => Err(String::from("記憶體不足")),
+                },
+            };
+            if let Err(err) = result {
+                alert::notice(&win.window, "無法輸出", Some(&format!("{}\n{err}", path.display())));
             }
-            let (weak, picture, pdf, item) = (Rc::downgrade(&win), picture.clone(), pdf.clone(), item.clone());
-            let (encrypting, secret, reduce, grey) = (encrypt.is_active(), password.text().to_string(), smaller.is_active(), filter.selected() == 1);
-            if grey && pdf.as_ref().is_some_and(|pdf| pdf.password.is_some()) {
-                return alert::notice(&win.window, "無法套用灰色調", Some("有密碼的 PDF 不能套用濾鏡。"));
-            }
-            dialog.save(Some(&win.window), gio::Cancellable::NONE, move |chosen| {
-                let (Some(win), Ok(file)) = (weak.upgrade(), chosen) else { return };
-                let Some(path) = file.path() else { return };
-                let result = match (&pdf, extension) {
-                    (Some(pdf), "pdf") => win.save_pdf(pdf, &path).and_then(|()| finish_pdf(&path, grey, reduce, encrypting.then_some(secret.as_str()))),
-                    (None, "pdf") => win.pixbuf_of(&item).ok_or_else(String::new).and_then(|pixbuf| export_pdf(&pixbuf, &path)).and_then(|()| finish_pdf(&path, grey, false, encrypting.then_some(secret.as_str()))),
-                    _ => match picture.borrow().clone() {
-                        Some(pixbuf) => write_picture(&pixbuf, &path, &export),
-                        None => Err(String::from("記憶體不足")),
-                    },
-                };
-                if let Err(err) = result {
-                    alert::notice(&win.window, "無法輸出", Some(&format!("{}\n{err}", path.display())));
-                }
-            });
         });
     }
 

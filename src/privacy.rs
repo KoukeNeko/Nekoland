@@ -34,7 +34,7 @@ pub struct InUse {
 }
 
 impl InUse {
-    pub fn any(&self) -> bool {
+    pub fn any(self) -> bool {
         self.microphone || self.camera || self.screen || self.input
     }
 

@@ -92,7 +92,7 @@ impl Window {
                 let name = profile.name;
                 Item::new(trf("新增分頁：{0}", &[&name]), "", self.on_this(move |this| {
                     let directory = this.focused_pane().and_then(|pane| pane.directory());
-                    this.open_tab(directory, Some(&name), None);
+                    this.open_tab(directory.as_deref(), Some(&name), None);
                 }))
             })
             .collect()

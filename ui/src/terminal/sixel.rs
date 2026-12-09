@@ -96,7 +96,9 @@ pub fn is_sixel(data: &[u8]) -> bool {
 pub fn decode(data: &[u8]) -> Option<Decoded> {
     let (_, body) = split_introducer(data)?;
     let mut decoder = Decoder::new(DRAW_ALLOWANCE);
-    body.iter().for_each(|byte| decoder.put(*byte));
+    for &byte in body {
+        decoder.put(byte);
+    }
     decoder.finish()
 }
 
@@ -416,7 +418,9 @@ mod tests {
     }
 
     fn feed(decoder: &mut Decoder, bytes: &[u8]) {
-        bytes.iter().for_each(|byte| decoder.put(*byte));
+        for &byte in bytes {
+            decoder.put(byte);
+        }
     }
 
     #[test]

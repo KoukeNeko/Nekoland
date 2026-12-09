@@ -315,12 +315,12 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
         tracing::warn!("application menus are shown elsewhere: {err}");
     }
 
-    listen(&connection, requests.clone(), events.clone())?;
+    listen(&connection, &requests, &events)?;
 
     let thread_connection = connection.clone();
     std::thread::Builder::new()
         .name("nekoland-dbus".into())
-        .spawn(move || serve(thread_connection, receiver, registered, menu_windows, events))
+        .spawn(move || serve(&thread_connection, &receiver, &registered, &menu_windows, &events))
         .map_err(|err| zbus::Error::Failure(err.to_string()))?;
     let keyring_caller = Arc::new(Mutex::new(None));
     if let Err(err) = watch_keyring_callers(&connection, keyring_caller.clone()) {
@@ -346,7 +346,7 @@ fn watch_keyring_callers(connection: &Connection, caller: Arc<Mutex<Option<(u32,
         .name("nekoland-keyring-callers".into())
         .spawn(move || {
             for message in MessageIterator::from(&monitor).flatten() {
-                let Some(sender) = message.header().sender().map(|sender| sender.to_owned()) else {
+                let Some(sender) = message.header().sender().map(zbus::names::UniqueName::to_owned) else {
                     continue;
                 };
                 // Asked at once: a command such as secret-tool may be gone by the time it is shown.
@@ -380,7 +380,7 @@ impl Watcher {
     ) {
         let sender = header
             .sender()
-            .map(|sender| sender.to_string())
+            .map(std::string::ToString::to_string)
             .unwrap_or_default();
         // Programs give either their bus name or, from their unique name, an object path.
         // A bus name is kept as its owner's unique name, which is what its NewIcon and other
@@ -405,7 +405,9 @@ impl Watcher {
         let _ = self.requests.send(Request::Refresh { bus, path });
     }
 
-    async fn register_status_notifier_host(&self, _service: &str) {}
+    // zbus calls it as a method of the object it serves, so it takes the object though it needs nothing of it.
+    #[allow(clippy::unused_self)]
+    fn register_status_notifier_host(&self, _service: &str) {}
 
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
@@ -413,11 +415,15 @@ impl Watcher {
     }
 
     #[zbus(property)]
+    // zbus calls it as a method of the object it serves, so it takes the object though it needs nothing of it.
+    #[allow(clippy::unused_self)]
     fn is_status_notifier_host_registered(&self) -> bool {
         true
     }
 
     #[zbus(property)]
+    // zbus calls it as a method of the object it serves, so it takes the object though it needs nothing of it.
+    #[allow(clippy::unused_self)]
     fn protocol_version(&self) -> i32 {
         0
     }
@@ -442,12 +448,15 @@ struct Notifications {
 
 #[interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
+    // zbus calls it as a method of the object it serves, so it takes the object though it needs nothing of it.
+    #[allow(clippy::unused_self)]
     fn get_capabilities(&self) -> Vec<&'static str> {
         // Persistence: what is not transient stays in the Notification Center after its banner.
         vec!["body", "actions", "icon-static", "persistence"]
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // The arguments are the D-Bus method's, owned as zbus reads them off the message.
+    #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
     fn notify(
         &self,
         app_name: String,
@@ -508,6 +517,8 @@ impl Notifications {
         let _ = self.events.send(Event::CloseNotification(id));
     }
 
+    // zbus calls it as a method of the object it serves, so it takes the object though it needs nothing of it.
+    #[allow(clippy::unused_self)]
     fn get_server_information(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         ("Nekoland", "Nekoland", env!("CARGO_PKG_VERSION"), "1.2")
     }
@@ -598,7 +609,7 @@ impl Registrar {
     ) {
         let bus = header
             .sender()
-            .map(|sender| sender.to_string())
+            .map(std::string::ToString::to_string)
             .unwrap_or_default();
         let path = menu_object_path.to_string();
         self.windows
@@ -668,8 +679,8 @@ async fn unique_owner(connection: &zbus::Connection, service: &str) -> String {
 /// Turns the signals the menu bar cares about into requests and events.
 fn listen(
     connection: &Connection,
-    requests: mpsc::Sender<Request>,
-    events: Sender<Event>,
+    requests: &mpsc::Sender<Request>,
+    events: &Sender<Event>,
 ) -> zbus::Result<()> {
     let rules = [
         // An item's icon, title, status or menu changed.
@@ -708,13 +719,13 @@ fn listen(
                     let header = message.header();
                     let member = header
                         .member()
-                        .map(|member| member.to_string())
+                        .map(std::string::ToString::to_string)
                         .unwrap_or_default();
                     let sender = header
                         .sender()
-                        .map(|sender| sender.to_string())
+                        .map(std::string::ToString::to_string)
                         .unwrap_or_default();
-                    let path = header.path().map(|path| path.to_string()).unwrap_or_default();
+                    let path = header.path().map(std::string::ToString::to_string).unwrap_or_default();
                     match member.as_str() {
                         "NameOwnerChanged" => {
                             if let Ok((name, _old, new)) =
@@ -776,13 +787,13 @@ fn listen(
 }
 
 fn serve(
-    connection: Connection,
-    requests: mpsc::Receiver<Request>,
-    registered: Arc<Mutex<Vec<String>>>,
-    menu_windows: Arc<Mutex<HashMap<u32, (String, String)>>>,
-    events: Sender<Event>,
+    connection: &Connection,
+    requests: &mpsc::Receiver<Request>,
+    registered: &Mutex<Vec<String>>,
+    menu_windows: &Mutex<HashMap<u32, (String, String)>>,
+    events: &Sender<Event>,
 ) {
-    if let Some(dark) = read_dark(&connection) {
+    if let Some(dark) = read_dark(connection) {
         let _ = events.send(Event::Dark(dark));
     }
     // Status items by key, with the bus name and path to reach them.
@@ -802,7 +813,7 @@ fn serve(
                     let ready: Vec<(String, String)> =
                         unread.iter().filter(|(_, (_, due))| *due <= now).map(|(item, _)| item.clone()).collect();
                     for (bus, path) in ready {
-                        read_or_retry(&connection, &mut items, &mut unread, &registered, &events, bus, path);
+                        read_or_retry(connection, &mut items, &mut unread, registered, events, bus, path);
                     }
                     continue;
                 }
@@ -814,40 +825,12 @@ fn serve(
             },
         };
         match request {
-            Request::Actions(app_id) => {
-                let path = application_path(&app_id);
-                let actions = connection
-                    .call_method(
-                        Some(app_id.as_str()),
-                        path.as_str(),
-                        Some(GTK_ACTIONS),
-                        "List",
-                        &(),
-                    )
-                    .and_then(|reply| reply.body().deserialize::<(Vec<String>,)>())
-                    .map(|(actions,)| actions)
-                    .unwrap_or_default();
-                let _ = events.send(Event::Actions { app_id, actions });
-            }
+            Request::Actions(app_id) => list_actions(connection, app_id, events),
             Request::Activate { app_id, action } => {
                 let path = application_path(&app_id);
-                activate_gtk(&connection, &app_id, &path, &action, &Target::None);
+                activate_gtk(connection, &app_id, &path, &action, &Target::None);
             }
-            Request::AppMenus(address) => {
-                let menus = match &address {
-                    AppMenuAddress::Dbusmenu { bus, path } => read_dbusmenu(&connection, bus, path),
-                    AppMenuAddress::Gtk {
-                        bus,
-                        menubar,
-                        app,
-                        window,
-                    } => read_gtk_menus(&connection, bus, menubar, app, window),
-                };
-                // A menu that could not be read keeps what was shown before.
-                if let Some(menus) = menus {
-                    let _ = events.send(Event::AppMenus { address, menus });
-                }
-            }
+            Request::AppMenus(address) => read_app_menus(connection, address, events),
             Request::Invoke(MenuAction::Dbusmenu { bus, path, id }) => {
                 let data = Value::from(0i32);
                 if let Err(err) = connection.call_method(
@@ -865,7 +848,7 @@ fn serve(
                 path,
                 name,
                 target,
-            }) => activate_gtk(&connection, &bus, &path, &name, &target),
+            }) => activate_gtk(connection, &bus, &path, &name, &target),
             Request::ItemActivate { item, x, y } => {
                 if let Some((bus, path)) = items.get(&item) {
                     let _ = connection.call_method(
@@ -878,25 +861,7 @@ fn serve(
                 }
             }
             Request::Refresh { bus, path } => {
-                // A signal from a menu, or from a path that is not a known item: read all of
-                // the program's items again, and the new one if it just registered.
-                let key = format!("{bus}{path}");
-                let mut keys: Vec<(String, String)> = if path.is_empty() || !items.contains_key(&key) {
-                    items
-                        .values()
-                        .filter(|(item_bus, _)| *item_bus == bus)
-                        .cloned()
-                        .collect()
-                } else {
-                    vec![(bus.clone(), path.clone())]
-                };
-                if !path.is_empty() && !items.contains_key(&key) && registered.lock().unwrap().contains(&key)
-                {
-                    keys.push((bus.clone(), path.clone()));
-                }
-                for (bus, path) in keys {
-                    read_or_retry(&connection, &mut items, &mut unread, &registered, &events, bus, path);
-                }
+                refresh_items(connection, &mut items, &mut unread, registered, events, &bus, &path);
             }
             Request::NotificationClosed { id, reason } => {
                 let _ = connection.emit_signal(
@@ -917,29 +882,107 @@ fn serve(
                 );
             }
             Request::Gone(name) => {
-                unread.retain(|(bus, _), _| *bus != name);
-                registered.lock().unwrap().retain(|known| !known.starts_with(&format!("{name}/")));
-                let gone: Vec<String> = items
-                    .iter()
-                    .filter(|(_, (bus, _))| *bus == name)
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in gone {
-                    items.remove(&key);
-                    registered.lock().unwrap().retain(|known| *known != key);
-                    let _ = events.send(Event::ItemGone(key));
-                }
-                // The menus of an X11 program that quit without unregistering its windows.
-                menu_windows.lock().unwrap().retain(|&window, (bus, _)| {
-                    let kept = *bus != name;
-                    if !kept {
-                        let _ = events.send(Event::X11Menu { window, address: None });
-                    }
-                    kept
-                });
+                forget_program(&name, &mut items, &mut unread, registered, menu_windows, events);
             }
         }
     }
+}
+
+/// Asks an application for the actions it exports and tells the menu bar of them, none if it
+/// does not answer.
+fn list_actions(connection: &Connection, app_id: String, events: &Sender<Event>) {
+    let path = application_path(&app_id);
+    let actions = connection
+        .call_method(
+            Some(app_id.as_str()),
+            path.as_str(),
+            Some(GTK_ACTIONS),
+            "List",
+            &(),
+        )
+        .and_then(|reply| reply.body().deserialize::<(Vec<String>,)>())
+        .map(|(actions,)| actions)
+        .unwrap_or_default();
+    let _ = events.send(Event::Actions { app_id, actions });
+}
+
+/// Reads the menus of an application at `address` and tells the menu bar of them.
+fn read_app_menus(connection: &Connection, address: AppMenuAddress, events: &Sender<Event>) {
+    let menus = match &address {
+        AppMenuAddress::Dbusmenu { bus, path } => read_dbusmenu(connection, bus, path),
+        AppMenuAddress::Gtk {
+            bus,
+            menubar,
+            app,
+            window,
+        } => read_gtk_menus(connection, bus, menubar, app, window),
+    };
+    // A menu that could not be read keeps what was shown before.
+    if let Some(menus) = menus {
+        let _ = events.send(Event::AppMenus { address, menus });
+    }
+}
+
+/// Reads again the status items a signal from `bus` at `path` may have changed.
+fn refresh_items(
+    connection: &Connection,
+    items: &mut HashMap<String, (String, String)>,
+    unread: &mut HashMap<(String, String), (u32, Instant)>,
+    registered: &Mutex<Vec<String>>,
+    events: &Sender<Event>,
+    bus: &str,
+    path: &str,
+) {
+    // A signal from a menu, or from a path that is not a known item: read all of
+    // the program's items again, and the new one if it just registered.
+    let key = format!("{bus}{path}");
+    let mut keys: Vec<(String, String)> = if path.is_empty() || !items.contains_key(&key) {
+        items
+            .values()
+            .filter(|(item_bus, _)| *item_bus == bus)
+            .cloned()
+            .collect()
+    } else {
+        vec![(bus.to_string(), path.to_string())]
+    };
+    if !path.is_empty() && !items.contains_key(&key) && registered.lock().unwrap().contains(&key) {
+        keys.push((bus.to_string(), path.to_string()));
+    }
+    for (bus, path) in keys {
+        read_or_retry(connection, items, unread, registered, events, bus, path);
+    }
+}
+
+/// Forgets the status items and menus of the program that had the bus name `name`, which has
+/// left the bus.
+fn forget_program(
+    name: &str,
+    items: &mut HashMap<String, (String, String)>,
+    unread: &mut HashMap<(String, String), (u32, Instant)>,
+    registered: &Mutex<Vec<String>>,
+    menu_windows: &Mutex<HashMap<u32, (String, String)>>,
+    events: &Sender<Event>,
+) {
+    unread.retain(|(bus, _), _| *bus != name);
+    registered.lock().unwrap().retain(|known| !known.starts_with(&format!("{name}/")));
+    let gone: Vec<String> = items
+        .iter()
+        .filter(|(_, (bus, _))| *bus == name)
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in gone {
+        items.remove(&key);
+        registered.lock().unwrap().retain(|known| *known != key);
+        let _ = events.send(Event::ItemGone(key));
+    }
+    // The menus of an X11 program that quit without unregistering its windows.
+    menu_windows.lock().unwrap().retain(|&window, (bus, _)| {
+        let kept = *bus != name;
+        if !kept {
+            let _ = events.send(Event::X11Menu { window, address: None });
+        }
+        kept
+    });
 }
 
 /// How many times a status item that registered is asked for what it shows before it is

@@ -99,6 +99,7 @@ struct Named {
 }
 
 /// How large a placement is drawn and where in its first cell, in device pixels, and where the cursor goes after it.
+#[derive(Clone, Copy)]
 struct Layout {
     size: (u32, u32),
     offset: (u32, u32),

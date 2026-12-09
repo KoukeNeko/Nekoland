@@ -138,6 +138,9 @@ struct Window {
 }
 
 impl Window {
+    // One window's widgets, built in the order they show and handed to one struct; split up,
+    // each part would return most of them.
+    #[allow(clippy::too_many_lines)]
     fn start(app: &adw::Application, verb: Verb, folder: PathBuf, sources: Vec<PathBuf>) {
         let (updates_tx, updates) = mpsc::channel();
         let (answers, answers_rx) = mpsc::channel();
@@ -173,28 +176,13 @@ impl Window {
         let amount = gtk::Label::builder()
             .css_classes(["dim-label", "caption", "numeric"])
             .build();
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
-        line.append(&file);
-        line.append(&amount);
-        let text = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(GAP / 2)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .build();
-        text.append(&title);
-        text.append(&progress);
-        text.append(&line);
         let stop = gtk::Button::builder()
             .icon_name("window-close-symbolic")
             .tooltip_text("停止")
             .valign(gtk::Align::Center)
             .css_classes(["circular"])
             .build();
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, EDGE);
-        row.append(&file_image(&folder, 40));
-        row.append(&text);
-        row.append(&stop);
+        let row = work_row(&folder, (&title, &progress), (&file, &amount), &stop);
         let skip_failed = gtk::Button::with_label("略過");
         let retry = gtk::Button::builder()
             .label("重試")
@@ -219,9 +207,6 @@ impl Window {
             .build();
         let existing = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let incoming = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let sides = gtk::Box::builder().spacing(GAP).homogeneous(true).build();
-        sides.append(&existing);
-        sides.append(&incoming);
         let merge_hint = gtk::Label::builder()
             .label("合併後，同名的檔案會再逐一詢問")
             .css_classes(["dim-label", "caption"])
@@ -230,17 +215,7 @@ impl Window {
         let skip = gtk::Button::with_label("略過");
         let keep_both = gtk::Button::with_label("保留兩者");
         let replace = gtk::Button::builder().css_classes(["suggested-action"]).build();
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, BUTTON_GAP);
-        actions.append(&apply_all);
-        actions.append(&gtk::Box::builder().hexpand(true).build());
-        actions.append(&skip);
-        actions.append(&keep_both);
-        actions.append(&replace);
-        let conflict = padded(gtk::Orientation::Vertical);
-        conflict.append(&conflict_title);
-        conflict.append(&sides);
-        conflict.append(&merge_hint);
-        conflict.append(&actions);
+        let conflict = conflict_page(&conflict_title, (&existing, &incoming), (&merge_hint, &apply_all), [&skip, &keep_both, &replace]);
 
         let pages = gtk::Stack::builder().vhomogeneous(false).build();
         pages.add_named(&working, Some("working"));
@@ -276,29 +251,20 @@ impl Window {
             conflict_is_dir: Cell::new(false),
             shown: Cell::new(false),
         });
-
-        let answer = |this: &Rc<Window>, button: &gtk::Button, answer: Answer| {
-            let this = this.clone();
-            button.connect_clicked(move |_| this.answer(answer));
-        };
-        answer(&this, &skip, Answer::Skip);
-        answer(&this, &keep_both, Answer::KeepBoth);
-        answer(&this, &replace, Answer::Replace);
-        answer(&this, &skip_failed, Answer::Skip);
-        answer(&this, &retry, Answer::Retry);
-        let stopping = this.clone();
-        stop.connect_clicked(move |_| stopping.window.close());
-        let closing = this.clone();
-        this.window.connect_close_request(move |_| {
-            if !closing.finished.get() {
-                closing.cancellable.cancel();
-                // The work may be waiting for an answer.
-                let _ = closing.answers.send((Answer::Stop, false));
-            }
-            glib::Propagation::Proceed
-        });
+        this.connect(
+            &stop,
+            [
+                (&skip, Answer::Skip),
+                (&keep_both, Answer::KeepBoth),
+                (&replace, Answer::Replace),
+                (&skip_failed, Answer::Skip),
+                (&retry, Answer::Retry),
+            ],
+        );
 
         // The application lives as long as the work, its window not shown at first.
+        // The guard is never read: dropping it is what lets the application go.
+        #[allow(clippy::collection_is_never_read)]
         let mut hold = Some(app.hold());
         std::thread::spawn(move || {
             let work = Work {
@@ -313,13 +279,33 @@ impl Window {
             };
             work.run(&folder, &sources)
         });
-        let polling = this.clone();
+        let polling = this;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let keep = polling.poll(&updates);
             if keep == glib::ControlFlow::Break {
                 hold.take();
             }
             keep
+        });
+    }
+
+    /// Wires each button to the answer it gives, and stopping, by the stop button or by
+    /// closing the window, to cancelling the work.
+    fn connect(self: &Rc<Self>, stop: &gtk::Button, answers: [(&gtk::Button, Answer); 5]) {
+        for (button, answer) in answers {
+            let this = self.clone();
+            button.connect_clicked(move |_| this.answer(answer));
+        }
+        let stopping = self.clone();
+        stop.connect_clicked(move |_| stopping.window.close());
+        let closing = self.clone();
+        self.window.connect_close_request(move |_| {
+            if !closing.finished.get() {
+                closing.cancellable.cancel();
+                // The work may be waiting for an answer.
+                let _ = closing.answers.send((Answer::Stop, false));
+            }
+            glib::Propagation::Proceed
         });
     }
 
@@ -438,6 +424,58 @@ impl Window {
         self.amount.set_visible(true);
         self.rate_from.set((Instant::now(), self.done.get()));
     }
+}
+
+/// The line that says how the work goes: the folder it goes to, what it is with its progress
+/// and how far it is, and the button that stops it.
+fn work_row(
+    folder: &Path,
+    (title, progress): (&gtk::Label, &gtk::ProgressBar),
+    (file, amount): (&gtk::Label, &gtk::Label),
+    stop: &gtk::Button,
+) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+    line.append(file);
+    line.append(amount);
+    let text = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(GAP / 2)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    text.append(title);
+    text.append(progress);
+    text.append(&line);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, EDGE);
+    row.append(&file_image(folder, 40));
+    row.append(&text);
+    row.append(stop);
+    row
+}
+
+/// The page that asks what to do with a name already taken: the two items side by side and
+/// the answers under them.
+fn conflict_page(
+    conflict_title: &gtk::Label,
+    (existing, incoming): (&gtk::Box, &gtk::Box),
+    (merge_hint, apply_all): (&gtk::Label, &gtk::CheckButton),
+    [skip, keep_both, replace]: [&gtk::Button; 3],
+) -> gtk::Box {
+    let sides = gtk::Box::builder().spacing(GAP).homogeneous(true).build();
+    sides.append(existing);
+    sides.append(incoming);
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, BUTTON_GAP);
+    actions.append(apply_all);
+    actions.append(&gtk::Box::builder().hexpand(true).build());
+    actions.append(skip);
+    actions.append(keep_both);
+    actions.append(replace);
+    let conflict = padded(gtk::Orientation::Vertical);
+    conflict.append(conflict_title);
+    conflict.append(&sides);
+    conflict.append(merge_hint);
+    conflict.append(&actions);
+    conflict
 }
 
 /// A box with the window's padding on every side.
@@ -616,7 +654,7 @@ impl Work {
         let _ = self.updates.send(update);
     }
 
-    fn ask(&mut self, update: Update) -> (Answer, bool) {
+    fn ask(&self, update: Update) -> (Answer, bool) {
         self.send(update);
         self.answers.recv().unwrap_or((Answer::Stop, false))
     }
@@ -626,7 +664,7 @@ impl Work {
             return Err(Stopped);
         }
         let from_meta = std::fs::symlink_metadata(from);
-        let is_dir = from_meta.as_ref().is_ok_and(|meta| meta.is_dir());
+        let is_dir = from_meta.as_ref().is_ok_and(std::fs::Metadata::is_dir);
         if is_dir && inside_itself(from, to) {
             let message = format!("無法把「{}」放進它自己裡面", display_name(from));
             return match self.ask(Update::Failed { message }).0 {
@@ -826,13 +864,13 @@ impl Work {
 
 fn side(path: &Path) -> Side {
     let meta = std::fs::symlink_metadata(path).ok();
-    let is_dir = meta.as_ref().is_some_and(|meta| meta.is_dir());
+    let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
     let amount = if is_dir {
         std::fs::read_dir(path)
             .map(|entries| entries.count() as u64)
             .unwrap_or(0)
     } else {
-        meta.as_ref().map_or(0, |meta| meta.len())
+        meta.as_ref().map_or(0, std::fs::Metadata::len)
     };
     Side {
         path: path.to_path_buf(),

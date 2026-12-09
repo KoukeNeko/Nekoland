@@ -231,25 +231,7 @@ struct Page {
 }
 
 pub(crate) fn lighting_page() -> adw::PreferencesPage {
-    let css = gtk::CssProvider::new();
-    // An effect's tile holds its picture at its padding; a light's button its colour's 16px
-    // in its 22px.
-    const EFFECT_PADDING: i32 = 8;
-    css.load_from_string(&format!(
-        ".nk-lights {{ padding: 14px; }}
-         .nk-effect {{ padding: {EFFECT_PADDING}px; border-radius: {effect}px; }}
-         .nk-effect:checked {{ box-shadow: inset 0 0 0 2px @window_fg_color; }}
-         .nk-profile.current {{ background: @accent_bg_color; color: @accent_fg_color; }}
-         .nk-swatch {{ min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }}
-         .nk-led {{ min-width: 22px; min-height: 22px; padding: 0; border-radius: {led}px; }}
-         .nk-caption {{ margin-top: 4px; }}",
-        effect = crate::radius::around(crate::radius::INNER, EFFECT_PADDING),
-        led = crate::radius::around(crate::radius::INNER, (22 - 16) / 2),
-    ));
-    if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    }
-
+    load_css();
     let page = adw::PreferencesPage::new();
     let (lights, kept) = Lights::load();
     let title = gtk::Label::builder().xalign(0.0).css_classes(["title-3"]).build();
@@ -288,79 +270,8 @@ pub(crate) fn lighting_page() -> adw::PreferencesPage {
         chips: RefCell::default(),
         monitor: RefCell::default(),
     });
-
-    let words = column(2, &[shown.title.upcast_ref(), shown.about.upcast_ref()]);
-    words.set_hexpand(true);
-    let arrange = gtk::Button::builder().label("編輯配置").valign(gtk::Align::Center).build();
-    arrange.connect_clicked(glib::clone!(
-        #[weak]
-        shown,
-        move |button| open_page(button, "編輯配置", &layout_page(&shown))
-    ));
-    let top = line(12, &[words.upcast_ref(), arrange.upcast_ref(), shown.switch.upcast_ref()]);
-    let card = column(14, &[top.upcast_ref(), shown.stage.upcast_ref(), shown.note.upcast_ref()]);
-    card.set_css_classes(&["card", "nk-lights"]);
-    shown.summary.add(&card);
-
-    let weak = Rc::downgrade(&shown);
-    shown.stage.set_draw_func(move |_, cr, width, height| {
-        if let Some(shown) = weak.upgrade() {
-            draw_stage(cr, (f64::from(width), f64::from(height)), &shown, None);
-        }
-    });
-    shown.switch.connect_state_set(glib::clone!(
-        #[weak]
-        shown,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, on| {
-            if shown.lights.borrow().look.on != on {
-                change(&shown, |lights| lights.look.on = on);
-                fill(&shown);
-            }
-            glib::Propagation::Proceed
-        }
-    ));
-    // The preview moves as the effect does, while it is shown.
-    let last = Cell::new(Instant::now());
-    shown.stage.add_tick_callback(move |stage, _| {
-        if last.get().elapsed() >= PREVIEW_EVERY {
-            last.set(Instant::now());
-            stage.queue_draw();
-        }
-        glib::ControlFlow::Continue
-    });
-
-    let new_profile = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text("以目前的燈光新增設定檔")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    new_profile.connect_clicked(glib::clone!(
-        #[weak]
-        shown,
-        move |button| ask_new_profile(&shown, button)
-    ));
-    shown.profiles_group.set_header_suffix(Some(&new_profile));
-    let rescan = gtk::Button::builder()
-        .label("重新掃描")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    rescan.connect_clicked(glib::clone!(
-        #[weak]
-        shown,
-        move |_| restart(&shown, true)
-    ));
-    shown.devices.set_header_suffix(Some(&rescan));
-    shown.cues.set_description(Some("疊加在目前的效果上，結束後恢復原本的燈光"));
-    for row in cue_rows(&shown) {
-        shown.cues.add(&row);
-    }
-    for row in power_rows(&shown) {
-        shown.power.add(&row);
-    }
+    summary_card(&shown);
+    fixed_rows(&shown);
 
     for group in [
         &shown.problems,
@@ -398,6 +309,108 @@ pub(crate) fn lighting_page() -> adw::PreferencesPage {
     }
     fill(&shown);
     page
+}
+
+/// Adds the page's styles to the display.
+fn load_css() {
+    let css = gtk::CssProvider::new();
+    // An effect's tile holds its picture at its padding; a light's button its colour's 16px
+    // in its 22px.
+    const EFFECT_PADDING: i32 = 8;
+    css.load_from_string(&format!(
+        ".nk-lights {{ padding: 14px; }}
+         .nk-effect {{ padding: {EFFECT_PADDING}px; border-radius: {effect}px; }}
+         .nk-effect:checked {{ box-shadow: inset 0 0 0 2px @window_fg_color; }}
+         .nk-profile.current {{ background: @accent_bg_color; color: @accent_fg_color; }}
+         .nk-swatch {{ min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }}
+         .nk-led {{ min-width: 22px; min-height: 22px; padding: 0; border-radius: {led}px; }}
+         .nk-caption {{ margin-top: 4px; }}",
+        effect = crate::radius::around(crate::radius::INNER, EFFECT_PADDING),
+        led = crate::radius::around(crate::radius::INNER, (22 - 16) / 2),
+    ));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+}
+
+/// The card at the top: the title, the switch and the moving preview of the lights.
+fn summary_card(shown: &Rc<Page>) {
+    let words = column(2, &[shown.title.upcast_ref(), shown.about.upcast_ref()]);
+    words.set_hexpand(true);
+    let arrange = gtk::Button::builder().label("編輯配置").valign(gtk::Align::Center).build();
+    arrange.connect_clicked(glib::clone!(
+        #[weak]
+        shown,
+        move |button| open_page(button, "編輯配置", &layout_page(&shown))
+    ));
+    let top = line(12, &[words.upcast_ref(), arrange.upcast_ref(), shown.switch.upcast_ref()]);
+    let card = column(14, &[top.upcast_ref(), shown.stage.upcast_ref(), shown.note.upcast_ref()]);
+    card.set_css_classes(&["card", "nk-lights"]);
+    shown.summary.add(&card);
+
+    let weak = Rc::downgrade(shown);
+    shown.stage.set_draw_func(move |_, cr, width, height| {
+        if let Some(shown) = weak.upgrade() {
+            draw_stage(cr, (f64::from(width), f64::from(height)), &shown, None);
+        }
+    });
+    shown.switch.connect_state_set(glib::clone!(
+        #[weak]
+        shown,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, on| {
+            if shown.lights.borrow().look.on != on {
+                change(&shown, |lights| lights.look.on = on);
+                fill(&shown);
+            }
+            glib::Propagation::Proceed
+        }
+    ));
+    // The preview moves as the effect does, while it is shown.
+    let last = Cell::new(Instant::now());
+    shown.stage.add_tick_callback(move |stage, _| {
+        if last.get().elapsed() >= PREVIEW_EVERY {
+            last.set(Instant::now());
+            stage.queue_draw();
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// What the groups always hold, whatever `fill` puts in them: the buttons in their headers, the
+/// cues and the power rows.
+fn fixed_rows(shown: &Rc<Page>) {
+    let new_profile = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("以目前的燈光新增設定檔")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    new_profile.connect_clicked(glib::clone!(
+        #[weak]
+        shown,
+        move |button| ask_new_profile(&shown, button)
+    ));
+    shown.profiles_group.set_header_suffix(Some(&new_profile));
+    let rescan = gtk::Button::builder()
+        .label("重新掃描")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    rescan.connect_clicked(glib::clone!(
+        #[weak]
+        shown,
+        move |_| restart(&shown, true)
+    ));
+    shown.devices.set_header_suffix(Some(&rescan));
+    shown.cues.set_description(Some("疊加在目前的效果上，結束後恢復原本的燈光"));
+    for row in cue_rows(shown) {
+        shown.cues.add(&row);
+    }
+    for row in power_rows(shown) {
+        shown.power.add(&row);
+    }
 }
 
 /// Opens `page` one level down under `title`, from `from`, as a subpage row does.
@@ -752,29 +765,7 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     let controllers = shown.controllers.borrow().clone();
     let selected: Rc<Cell<usize>> = Rc::new(Cell::new(0));
-    let area = gtk::DrawingArea::builder().content_height(300).hexpand(true).build();
-    let weak = Rc::downgrade(shown);
-    let chosen = selected.clone();
-    area.set_draw_func(move |_, cr, width, height| {
-        if let Some(shown) = weak.upgrade() {
-            draw_stage(cr, (f64::from(width), f64::from(height)), &shown, Some(chosen.get()));
-        }
-    });
-    let last = Cell::new(Instant::now());
-    area.add_tick_callback(move |area, _| {
-        if last.get().elapsed() >= PREVIEW_EVERY {
-            last.set(Instant::now());
-            area.queue_draw();
-        }
-        glib::ControlFlow::Continue
-    });
-    let card = gtk::Box::builder().css_classes(["card"]).build();
-    card.append(&area);
-    let picture = group("");
-    picture.set_description(Some("拖曳裝置到它在機殼裡的位置；波浪、螢幕邊緣與按鍵漣漪會依位置流過整台電腦"));
-    let auto = gtk::Button::builder().label("自動排列").valign(gtk::Align::Center).css_classes(["flat"]).build();
-    picture.set_header_suffix(Some(&auto));
-    picture.add(&card);
+    let (picture, area, auto) = layout_picture(shown, &selected);
     page.add(&picture);
 
     let names: Vec<&str> = controllers.iter().map(|controller| controller.name.as_str()).collect();
@@ -799,7 +790,7 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
 
     // The rows show the device picked, and say where it is as it is moved.
     let syncing = Rc::new(Cell::new(false));
-    let show_selected = {
+    let show_selected: Rc<dyn Fn(usize)> = {
         let (shown, lie, across, down, syncing, controllers) = (shown.clone(), lie.clone(), across.clone(), down.clone(), syncing.clone(), controllers.clone());
         Rc::new(move |index: usize| {
             if controllers.is_empty() {
@@ -814,11 +805,7 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
         })
     };
     show_selected(0);
-    let place_of = {
-        let controllers = controllers.clone();
-        move |shown: &Page, index: usize| shown.lights.borrow().place(&controllers, index)
-    };
-    let set_place = {
+    let set_place: Rc<dyn Fn(&Rc<Page>, usize, Place)> = {
         let controllers = controllers.clone();
         let area = area.clone();
         Rc::new(move |shown: &Rc<Page>, index: usize, place: Place| {
@@ -851,6 +838,71 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
             area.queue_draw();
         }
     ));
+    connect_place_rows(shown, &controllers, &selected, &syncing, &set_place, &lie, [&across, &down]);
+    drag_to_place(shown, &area, &which, &controllers, &set_place, &show_selected);
+
+    auto.connect_clicked(glib::clone!(
+        #[weak]
+        shown,
+        #[strong]
+        selected,
+        #[strong]
+        show_selected,
+        #[weak]
+        area,
+        move |_| {
+            keep(&shown, |lights| lights.layout.clear());
+            show_selected(selected.get());
+            area.queue_draw();
+        }
+    ));
+    page
+}
+
+/// The picture of the case the devices are dragged about on, in its group with the button that
+/// lays them out by themselves.
+fn layout_picture(shown: &Rc<Page>, selected: &Rc<Cell<usize>>) -> (adw::PreferencesGroup, gtk::DrawingArea, gtk::Button) {
+    let area = gtk::DrawingArea::builder().content_height(300).hexpand(true).build();
+    let weak = Rc::downgrade(shown);
+    let chosen = selected.clone();
+    area.set_draw_func(move |_, cr, width, height| {
+        if let Some(shown) = weak.upgrade() {
+            draw_stage(cr, (f64::from(width), f64::from(height)), &shown, Some(chosen.get()));
+        }
+    });
+    let last = Cell::new(Instant::now());
+    area.add_tick_callback(move |area, _| {
+        if last.get().elapsed() >= PREVIEW_EVERY {
+            last.set(Instant::now());
+            area.queue_draw();
+        }
+        glib::ControlFlow::Continue
+    });
+    let card = gtk::Box::builder().css_classes(["card"]).build();
+    card.append(&area);
+    let picture = group("");
+    picture.set_description(Some("拖曳裝置到它在機殼裡的位置；波浪、螢幕邊緣與按鍵漣漪會依位置流過整台電腦"));
+    let auto = gtk::Button::builder().label("自動排列").valign(gtk::Align::Center).css_classes(["flat"]).build();
+    picture.set_header_suffix(Some(&auto));
+    picture.add(&card);
+    (picture, area, auto)
+}
+
+/// Moves or turns the device picked as its rows are changed: how it lies, and where it is across
+/// and down.
+fn connect_place_rows(
+    shown: &Rc<Page>,
+    controllers: &[Controller],
+    selected: &Rc<Cell<usize>>,
+    syncing: &Rc<Cell<bool>>,
+    set_place: &Rc<dyn Fn(&Rc<Page>, usize, Place)>,
+    lie: &adw::ComboRow,
+    [across, down]: [&gtk::Scale; 2],
+) {
+    let place_of = {
+        let controllers = controllers.to_vec();
+        move |shown: &Page, index: usize| shown.lights.borrow().place(&controllers, index)
+    };
     lie.connect_selected_notify(glib::clone!(
         #[weak]
         shown,
@@ -872,7 +924,7 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
             tell_compositor();
         }
     ));
-    for (scale, horizontal) in [(&across, true), (&down, false)] {
+    for (scale, horizontal) in [(across, true), (down, false)] {
         scale.connect_value_changed(glib::clone!(
             #[weak]
             shown,
@@ -902,8 +954,18 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
         released.connect_released(|_, _, _, _| tell_compositor());
         scale.add_controller(released);
     }
+}
 
-    // Dragged on the picture: the device nearest where the drag began.
+/// Dragged on the picture: the device nearest where the drag began.
+fn drag_to_place(
+    shown: &Rc<Page>,
+    area: &gtk::DrawingArea,
+    which: &adw::ComboRow,
+    controllers: &[Controller],
+    set_place: &Rc<dyn Fn(&Rc<Page>, usize, Place)>,
+    show_selected: &Rc<dyn Fn(usize)>,
+) {
+    let controllers = controllers.to_vec();
     let drag = gtk::GestureDrag::new();
     let began: Rc<Cell<Option<(usize, Place)>>> = Rc::default();
     drag.connect_drag_begin(glib::clone!(
@@ -964,23 +1026,6 @@ fn layout_page(shown: &Rc<Page>) -> adw::PreferencesPage {
     ));
     drag.connect_drag_end(|_, _, _| tell_compositor());
     area.add_controller(drag);
-
-    auto.connect_clicked(glib::clone!(
-        #[weak]
-        shown,
-        #[strong]
-        selected,
-        #[strong]
-        show_selected,
-        #[weak]
-        area,
-        move |_| {
-            keep(&shown, |lights| lights.layout.clear());
-            show_selected(selected.get());
-            area.queue_draw();
-        }
-    ));
-    page
 }
 
 fn profile_chips(shown: &Rc<Page>) -> gtk::Widget {
@@ -1232,7 +1277,7 @@ fn rules_page(shown: &Rc<Page>) -> adw::PreferencesPage {
     let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
     let refill: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
     let fill_rules = {
-        let (shown, list, rows, refill_handle) = (Rc::downgrade(shown), list.clone(), rows.clone(), Rc::downgrade(&refill));
+        let (shown, list, rows, refill_handle) = (Rc::downgrade(shown), list, rows, Rc::downgrade(&refill));
         move || {
             let Some(shown) = shown.upgrade() else {
                 return;
@@ -1249,48 +1294,7 @@ fn rules_page(shown: &Rc<Page>) -> adw::PreferencesPage {
                 rows.borrow_mut().push(none);
             }
             for (at, rule) in rules.iter().enumerate() {
-                let target = if rule.profile.is_empty() { "設定檔已刪除".to_string() } else { format!("切換至「{}」", rule.profile) };
-                let row = adw::ActionRow::builder().title(rule.describe()).subtitle(target).build();
-                let actions = gio::SimpleActionGroup::new();
-                let count = rules.len();
-                for (name, enabled, how) in [
-                    ("up", at > 0, -1i32),
-                    ("down", at + 1 < count, 1),
-                    ("delete", true, 0),
-                ] {
-                    let action = gio::SimpleAction::new(name, None);
-                    action.set_enabled(enabled);
-                    let (shown, refill) = (shown.clone(), refill_handle.clone());
-                    action.connect_activate(move |_, _| {
-                        keep(&shown, |lights| {
-                            let list = &mut lights.rules.list;
-                            if how == 0 {
-                                list.remove(at);
-                            } else {
-                                list.swap(at, (at as i32 + how) as usize);
-                            }
-                        });
-                        if let Some(refill) = refill.upgrade() {
-                            if let Some(refill) = refill.borrow().as_ref() {
-                                refill();
-                            }
-                        }
-                    });
-                    actions.add_action(&action);
-                }
-                row.insert_action_group("rule", Some(&actions));
-                let menu = gio::Menu::new();
-                menu.append(Some("上移"), Some("rule.up"));
-                menu.append(Some("下移"), Some("rule.down"));
-                menu.append(Some("刪除"), Some("rule.delete"));
-                let more = gtk::MenuButton::builder()
-                    .icon_name("view-more-symbolic")
-                    .menu_model(&menu)
-                    .valign(gtk::Align::Center)
-                    .tooltip_text("更多選項")
-                    .css_classes(["flat"])
-                    .build();
-                row.add_suffix(&more);
+                let row = rule_row(&shown, rule, at, rules.len(), &refill_handle);
                 list.add(&row);
                 rows.borrow_mut().push(row);
             }
@@ -1342,6 +1346,53 @@ fn rules_page(shown: &Rc<Page>) -> adw::PreferencesPage {
     rest.add(&games);
     page.add(&rest);
     page
+}
+
+/// The row of the rule `at` of `count`, with its menu to move it up or down or delete it, after
+/// which the list is filled again by `refill`.
+fn rule_row(shown: &Rc<Page>, rule: &Rule, at: usize, count: usize, refill: &std::rc::Weak<RefCell<Option<Box<dyn Fn()>>>>) -> adw::ActionRow {
+    let target = if rule.profile.is_empty() { "設定檔已刪除".to_string() } else { format!("切換至「{}」", rule.profile) };
+    let row = adw::ActionRow::builder().title(rule.describe()).subtitle(target).build();
+    let actions = gio::SimpleActionGroup::new();
+    for (name, enabled, how) in [
+        ("up", at > 0, -1i32),
+        ("down", at + 1 < count, 1),
+        ("delete", true, 0),
+    ] {
+        let action = gio::SimpleAction::new(name, None);
+        action.set_enabled(enabled);
+        let (shown, refill) = (shown.clone(), refill.clone());
+        action.connect_activate(move |_, _| {
+            keep(&shown, |lights| {
+                let list = &mut lights.rules.list;
+                if how == 0 {
+                    list.remove(at);
+                } else {
+                    list.swap(at, (at as i32 + how) as usize);
+                }
+            });
+            if let Some(refill) = refill.upgrade() {
+                if let Some(refill) = refill.borrow().as_ref() {
+                    refill();
+                }
+            }
+        });
+        actions.add_action(&action);
+    }
+    row.insert_action_group("rule", Some(&actions));
+    let menu = gio::Menu::new();
+    menu.append(Some("上移"), Some("rule.up"));
+    menu.append(Some("下移"), Some("rule.down"));
+    menu.append(Some("刪除"), Some("rule.delete"));
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .menu_model(&menu)
+        .valign(gtk::Align::Center)
+        .tooltip_text("更多選項")
+        .css_classes(["flat"])
+        .build();
+    row.add_suffix(&more);
+    row
 }
 
 /// The kinds of rule, as the dialog names them, with what each is kept as.
@@ -1895,48 +1946,7 @@ fn device_page(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesPag
     let page = adw::PreferencesPage::new();
     let key = controller.key();
     let direct = engine::find_mode(controller, &engine::DIRECT).is_some();
-
-    let icon = gtk::Image::builder()
-        .icon_name(kind_icon(controller.kind))
-        .pixel_size(48)
-        .margin_start(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .build();
-    let name = gtk::Label::builder()
-        .label(&controller.name)
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["title-3"])
-        .build();
-    let maker = if controller.vendor.is_empty() { String::new() } else { format!("{} · ", controller.vendor) };
-    let about = gtk::Label::builder()
-        .label(format!("{maker}{}", kind_name(controller.kind)))
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["dim-label"])
-        .build();
-    let words = column(2, &[name.upcast_ref(), about.upcast_ref()]);
-    words.set_valign(gtk::Align::Center);
-    words.set_hexpand(true);
-    let card = line(12, &[icon.upcast_ref(), words.upcast_ref()]);
-    if direct {
-        let find = gtk::Button::builder().label("閃爍以識別").valign(gtk::Align::Center).margin_end(12).build();
-        find.connect_clicked(glib::clone!(
-            #[weak]
-            shown,
-            #[strong]
-            key,
-            move |_| identify(&shown, key.clone())
-        ));
-        card.append(&find);
-    } else {
-        words.set_margin_end(12);
-    }
-    card.add_css_class("card");
-    let head = group("");
-    head.add(&card);
-    page.add(&head);
+    page.add(&device_head(shown, controller, direct));
 
     let memory = controller.kind == sdk::DRAM;
     let follow = adw::SwitchRow::builder()
@@ -2009,6 +2019,53 @@ fn device_page(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesPag
     page
 }
 
+/// The card at the top of a device's page: its icon, name and maker, and the button that flashes
+/// it when its lights can be set one by one.
+fn device_head(shown: &Rc<Page>, controller: &Controller, direct: bool) -> adw::PreferencesGroup {
+    let key = controller.key();
+    let icon = gtk::Image::builder()
+        .icon_name(kind_icon(controller.kind))
+        .pixel_size(48)
+        .margin_start(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .build();
+    let name = gtk::Label::builder()
+        .label(&controller.name)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["title-3"])
+        .build();
+    let maker = if controller.vendor.is_empty() { String::new() } else { format!("{} · ", controller.vendor) };
+    let about = gtk::Label::builder()
+        .label(format!("{maker}{}", kind_name(controller.kind)))
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["dim-label"])
+        .build();
+    let words = column(2, &[name.upcast_ref(), about.upcast_ref()]);
+    words.set_valign(gtk::Align::Center);
+    words.set_hexpand(true);
+    let card = line(12, &[icon.upcast_ref(), words.upcast_ref()]);
+    if direct {
+        let find = gtk::Button::builder().label("閃爍以識別").valign(gtk::Align::Center).margin_end(12).build();
+        find.connect_clicked(glib::clone!(
+            #[weak]
+            shown,
+            #[strong]
+            key,
+            move |_| identify(&shown, key.clone())
+        ));
+        card.append(&find);
+    } else {
+        words.set_margin_end(12);
+    }
+    card.add_css_class("card");
+    let head = group("");
+    head.add(&card);
+    head
+}
+
 /// Flashes the device white three times, so it is seen which it is, and sets it back.
 fn identify(shown: &Rc<Page>, key: String) {
     let lights = shown.lights.borrow().clone();
@@ -2051,7 +2108,7 @@ fn zones_group(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesGro
                     if let Some(waiting) = pending.take() {
                         waiting.remove();
                     }
-                    let (shown, key, cleared) = (shown.clone(), key.clone(), pending.clone());
+                    let (shown, key, cleared) = (shown, key.clone(), pending.clone());
                     // Set once the typing or clicking stops, as each size is a change to the device.
                     pending.set(Some(glib::timeout_add_local_once(Duration::from_millis(600), move || {
                         cleared.take();
@@ -2250,7 +2307,7 @@ fn custom_group(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesGr
         [rgba.red(), rgba.green(), rgba.blue()].map(|part| (part * 255.0).round() as u8)
     };
     let keep_colors = {
-        let (shown, key, colors) = (Rc::downgrade(shown), key.clone(), colors.clone());
+        let (shown, key, colors) = (Rc::downgrade(shown), key, colors.clone());
         move || {
             if let Some(shown) = shown.upgrade() {
                 let kept = colors.borrow().clone();
@@ -2300,7 +2357,7 @@ fn custom_group(shown: &Rc<Page>, controller: &Controller) -> adw::PreferencesGr
         move |_| {
             let color = brush_color(&brush);
             colors.borrow_mut().iter_mut().for_each(|kept| *kept = color);
-            leds.borrow().iter().for_each(|dot| dot.queue_draw());
+            leds.borrow().iter().for_each(gtk::prelude::WidgetExt::queue_draw);
             keep_colors();
         }
     ));
@@ -2417,7 +2474,7 @@ fn rival_row(shown: &Rc<Page>, at: usize) -> adw::ActionRow {
             go.set_sensitive(false);
             match unit {
                 Some(unit) => {
-                    let shown = shown.clone();
+                    let shown = shown;
                     as_root(&format!("停止 {name}"), &["systemctl", "disable", "--now", unit], None, move |worked| {
                         if !worked {
                             alert::notice(&shown.summary, &format!("無法停止 {name}"), None);
@@ -2463,7 +2520,7 @@ fn smbus_row(shown: &Rc<Page>, diagnosis: &Diagnosis) -> adw::ActionRow {
             } else {
                 format!("rm -f {LAX_FILE} && update-grub")
             };
-            let shown = shown.clone();
+            let shown = shown;
             let run_it = move || {
                 as_root(
                     if adding { "加入開機參數" } else { "移除開機參數" },

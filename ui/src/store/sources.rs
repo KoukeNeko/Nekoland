@@ -264,7 +264,7 @@ fn appstream_app(block: &HashMap<String, String>) -> Option<App> {
         let flatpak_id = bundle.split('/').next()?.to_string();
         let offer = Offer {
             kind: Some(Kind::Flatpak),
-            id: flatpak_id.clone(),
+            id: flatpak_id,
             origin: "Flathub".into(),
             via: "flatpak".into(),
             publisher: field("Developer"),
@@ -285,7 +285,11 @@ fn appstream_app(block: &HashMap<String, String>) -> Option<App> {
         license: field("License"),
         screenshot: field("Default Screenshot URL"),
         icon_name: Some(field("Icon"))
-            .filter(|name| !name.contains('.') || name.starts_with("org.") && !name.ends_with(".png"))
+            .filter(|name| {
+                !name.contains('.')
+                    || name.starts_with("org.")
+                        && !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            })
             .unwrap_or_default(),
         icon,
         cli,
@@ -952,13 +956,13 @@ fn snap_app(snap: &serde_json::Value, installed: bool) -> Option<App> {
         .map(key_of)
         // Without one, a snap of the same name may be someone else's program.
         .unwrap_or_else(|| format!("snap:{name}"));
-    if installed && snap["apps"].as_array().is_none_or(|apps| apps.is_empty()) {
+    if installed && snap["apps"].as_array().is_none_or(Vec::is_empty) {
         return None;
     }
     let publisher = &snap["publisher"];
     let size = snap["download-size"]
         .as_u64()
-        .or(snap["installed-size"].as_u64())
+        .or_else(|| snap["installed-size"].as_u64())
         .map(human_size)
         .unwrap_or_default();
     let icon = installed
@@ -1077,7 +1081,7 @@ fn brew_app(formula: &serde_json::Value, cask: bool) -> Option<App> {
         offers: vec![Offer {
             kind: Some(Kind::Brew),
             id: if tap == "homebrew/core" || tap == "homebrew/cask" || tap.is_empty() {
-                name.clone()
+                name
             } else {
                 format!("{tap}/{name}")
             },
@@ -1240,9 +1244,9 @@ pub fn apt_installed() -> Vec<App> {
                     .iter()
                     .find(|r| from.starts_with(r.uri.trim_end_matches('/')))
             }) {
-                app.offers[0].origin = repo.name.clone();
+                app.offers[0].origin.clone_from(&repo.name);
                 app.offers[0].via = "apt · 自家套件庫".into();
-                app.offers[0].publisher = repo.name.clone();
+                app.offers[0].publisher.clone_from(&repo.name);
             }
         }
     }
@@ -1282,7 +1286,7 @@ pub struct Plan {
 }
 
 fn words(list: &[&str]) -> Vec<String> {
-    list.iter().map(|w| w.to_string()).collect()
+    list.iter().map(ToString::to_string).collect()
 }
 
 pub use crate::apt::APT_GET;
@@ -1310,7 +1314,7 @@ pub fn install_plan(offer: &Offer) -> Plan {
                 [&APT_GET[..], &["install", package]]
                     .concat()
                     .iter()
-                    .map(|w| w.to_string())
+                    .map(ToString::to_string)
                     .collect(),
             );
         }
@@ -1363,7 +1367,7 @@ pub fn remove_plan(offer: &Offer, everything: bool) -> Plan {
             [&APT_GET[..], &[if everything { "purge" } else { "remove" }, &offer.id]]
                 .concat()
                 .iter()
-                .map(|w| w.to_string())
+                .map(ToString::to_string)
                 .collect(),
         ),
         Some(Kind::Flatpak) => {

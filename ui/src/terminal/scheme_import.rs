@@ -162,7 +162,7 @@ fn strip_trailing_commas(text: &str) -> String {
         let ch = chars[index];
         if in_string {
             if ch == '\\' {
-                out.extend(chars.get(index..index + 2).unwrap_or(&chars[index..]));
+                out.extend(chars.get(index..index + 2).unwrap_or_else(|| &chars[index..]));
                 index += 2;
                 continue;
             }
@@ -325,14 +325,14 @@ mod tests {
     }
 
     fn preset(entries: &[(&str, [f64; 3])]) -> String {
-        let body: String = entries
-            .iter()
-            .map(|(key, [red, green, blue])| {
-                format!(
-                    "<key>{key}</key>\n<dict>\n<key>Blue Component</key>\n<real>{blue}</real>\n<key>Green Component</key>\n<real>{green}</real>\n<key>Red Component</key>\n<real>{red}</real>\n</dict>\n"
-                )
-            })
-            .collect();
+        use std::fmt::Write as _;
+        let body = entries.iter().fold(String::new(), |mut body, (key, [red, green, blue])| {
+            let _ = write!(
+                body,
+                "<key>{key}</key>\n<dict>\n<key>Blue Component</key>\n<real>{blue}</real>\n<key>Green Component</key>\n<real>{green}</real>\n<key>Red Component</key>\n<real>{red}</real>\n</dict>\n"
+            );
+            body
+        });
         format!("<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n{body}</dict>\n</plist>")
     }
 

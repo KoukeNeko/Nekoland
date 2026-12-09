@@ -249,7 +249,7 @@ impl PaneState {
                 self.attention.get_or_insert_with(String::new);
             }
             Signal::Notification { title, body } => {
-                self.attention = Some(title.clone().map_or(body.clone(), |title| {
+                self.attention = Some(title.clone().map_or_else(|| body.clone(), |title| {
                     format!("{title}：{body}")
                 }));
             }

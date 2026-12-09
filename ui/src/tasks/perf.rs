@@ -528,31 +528,7 @@ impl Performance {
             .collect();
         // Hidden until a reading says there is one.
         devices[GPU].row.set_visible(false);
-
-        let cores: Rc<RefCell<Vec<f64>>> = Rc::default();
-        let core_bars = gtk::DrawingArea::new();
-        core_bars.set_draw_func(glib::clone!(
-            #[strong]
-            cores,
-            move |bars, cr, width, _| {
-                let cores = cores.borrow();
-                let per_row = cores_per_row(cores.len());
-                let wide = (width as f64 - CORE_GAP * (per_row - 1) as f64) / per_row as f64;
-                let ink = bars.color();
-                let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
-                for (index, share) in cores.iter().enumerate() {
-                    let x = (index % per_row) as f64 * (wide + CORE_GAP);
-                    let y = (index / per_row) as f64 * (CORE_HEIGHT + CORE_GAP);
-                    let used = CORE_HEIGHT * share.clamp(0.0, 1.0);
-                    for (top, height, opacity) in [(y, CORE_HEIGHT, 0.1), (y + CORE_HEIGHT - used, used, 0.55)] {
-                        cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * opacity);
-                        cr.rectangle(x, top, wide, height);
-                        // A failed fill leaves the bar out, with nothing better to show.
-                        let _ = cr.fill();
-                    }
-                }
-            }
-        ));
+        let (cores, core_bars) = Self::core_bars();
 
         let stack = gtk::Stack::builder().hexpand(true).build();
         let side = gtk::ScrolledWindow::builder()
@@ -596,6 +572,35 @@ impl Performance {
             }
         ));
         performance
+    }
+
+    /// The bars under the CPU's curve, one for each processor, and the shares they draw.
+    fn core_bars() -> (Rc<RefCell<Vec<f64>>>, gtk::DrawingArea) {
+        let cores: Rc<RefCell<Vec<f64>>> = Rc::default();
+        let core_bars = gtk::DrawingArea::new();
+        core_bars.set_draw_func(glib::clone!(
+            #[strong]
+            cores,
+            move |bars, cr, width, _| {
+                let cores = cores.borrow();
+                let per_row = cores_per_row(cores.len());
+                let wide = (width as f64 - CORE_GAP * (per_row - 1) as f64) / per_row as f64;
+                let ink = bars.color();
+                let (red, green, blue) = (ink.red().into(), ink.green().into(), ink.blue().into());
+                for (index, share) in cores.iter().enumerate() {
+                    let x = (index % per_row) as f64 * (wide + CORE_GAP);
+                    let y = (index / per_row) as f64 * (CORE_HEIGHT + CORE_GAP);
+                    let used = CORE_HEIGHT * share.clamp(0.0, 1.0);
+                    for (top, height, opacity) in [(y, CORE_HEIGHT, 0.1), (y + CORE_HEIGHT - used, used, 0.55)] {
+                        cr.set_source_rgba(red, green, blue, ink.alpha() as f64 * opacity);
+                        cr.rectangle(x, top, wide, height);
+                        // A failed fill leaves the bar out, with nothing better to show.
+                        let _ = cr.fill();
+                    }
+                }
+            }
+        ));
+        (cores, core_bars)
     }
 
     /// Chooses the device `NEKOLAND_TASKS_PAGE` names after the page; the CPU otherwise.
@@ -706,12 +711,8 @@ impl Performance {
     /// Each device's line in the list, and the page of the one chosen.
     fn show(&self) {
         let now = self.now.borrow();
-        let last = |index: usize| self.devices[index].history.borrow().back().copied().unwrap_or(0.0);
-        let peak = |index: usize| self.devices[index].history.borrow().iter().copied().fold(1.0, f64::max);
-        let size = |bytes: u64| Some(glib::format_size(bytes).to_string());
         let chosen = self.list.selected_row().map(|row| row.index() as usize);
         let page = |index: usize| self.devices[index].detail.get().filter(|_| chosen == Some(index));
-        let machine = &now.machine;
         // The curves are the meters', which do not know of these drawings of them.
         for device in &self.devices {
             device.graph.queue_draw();
@@ -719,11 +720,31 @@ impl Performance {
                 detail.graph.queue_draw();
             }
         }
+        self.show_cpu(&now, page(CPU));
+        self.show_memory(&now, page(MEMORY));
+        self.show_disk(&now, page(DISK));
+        self.show_network(&now, page(NETWORK));
+        self.show_gpu(&now, page(GPU));
+    }
 
+    /// The latest reading of the device at `index`.
+    fn last(&self, index: usize) -> f64 {
+        self.devices[index].history.borrow().back().copied().unwrap_or(0.0)
+    }
+
+    /// The highest reading the device at `index` has in its curve, and 1 at least.
+    fn peak(&self, index: usize) -> f64 {
+        self.devices[index].history.borrow().iter().copied().fold(1.0, f64::max)
+    }
+
+    /// The CPU's line in the list, and its page when it is the one chosen.
+    fn show_cpu(&self, now: &Now, page: Option<&Detail>) {
+        let machine = &now.machine;
         let speed = now.cpu.mhz.map(|mhz| format!("{:.2} GHz", mhz / 1000.0));
-        let line: Vec<String> = [Some(format!("{:.0}%", last(CPU))), speed.clone()].into_iter().flatten().collect();
+        let line: Vec<String> =
+            [Some(format!("{:.0}%", self.last(CPU))), speed.clone()].into_iter().flatten().collect();
         self.devices[CPU].reading.set_label(&line.join(" · "));
-        if let Some(detail) = page(CPU) {
+        if let Some(detail) = page {
             detail.title.set_label("CPU");
             detail.name.set_label(now.cpu.model.as_deref().unwrap_or_default());
             detail.caption.set_label("60 秒內的使用率");
@@ -740,7 +761,7 @@ impl Performance {
                     .count()
             });
             detail.facts.show(vec![
-                ("使用率", Some(format!("{:.0}%", last(CPU)))),
+                ("使用率", Some(format!("{:.0}%", self.last(CPU)))),
                 ("速度", speed),
                 ("處理程序", processes.ok().map(|count| count.to_string())),
                 ("執行緒", load.as_ref().map(|(_, threads)| threads.to_string())),
@@ -753,12 +774,17 @@ impl Performance {
                 ("虛擬化", now.cpu.virtualization.map(String::from)),
             ]);
         }
+    }
 
+    /// The memory's line in the list, and its page when it is the one chosen.
+    fn show_memory(&self, now: &Now, page: Option<&Detail>) {
+        let size = |bytes: u64| Some(glib::format_size(bytes).to_string());
+        let machine = &now.machine;
         let used = machine.memory_total.saturating_sub(machine.memory_available);
         self.devices[MEMORY]
             .reading
-            .set_label(&format!("{}（{:.0}%）", glib::format_size(used), last(MEMORY)));
-        if let Some(detail) = page(MEMORY) {
+            .set_label(&format!("{}（{:.0}%）", glib::format_size(used), self.last(MEMORY)));
+        if let Some(detail) = page {
             let text = read("/proc/meminfo");
             let amount = |key: &str| meminfo(&text, key);
             let pair = |used: u64, total: u64| format!("{} / {}", glib::format_size(used), glib::format_size(total));
@@ -793,16 +819,20 @@ impl Performance {
                 ),
             ]);
         }
+    }
 
+    /// The disk's line in the list, and its page when it is the one chosen.
+    fn show_disk(&self, now: &Now, page: Option<&Detail>) {
         let disk_title = match &self.disk {
             Some(disk) => format!("磁碟（{}）", disk.name),
             None => "磁碟".to_string(),
         };
         let kind = self.disk.as_ref().and_then(|disk| disk.kind);
-        let line: Vec<String> = [kind.map(String::from), Some(rate_text(last(DISK)))].into_iter().flatten().collect();
+        let line: Vec<String> =
+            [kind.map(String::from), Some(rate_text(self.last(DISK)))].into_iter().flatten().collect();
         self.devices[DISK].title.set_label(&disk_title);
         self.devices[DISK].reading.set_label(&line.join(" · "));
-        if let Some(detail) = page(DISK) {
+        if let Some(detail) = page {
             detail.title.set_label(&disk_title);
             detail
                 .name
@@ -813,7 +843,7 @@ impl Performance {
             } else {
                 "60 秒內的讀寫".to_string()
             });
-            detail.top.set_label(&rate_text(peak(DISK)));
+            detail.top.set_label(&rate_text(self.peak(DISK)));
             let temperature = self
                 .disk
                 .as_ref()
@@ -831,7 +861,11 @@ impl Performance {
                 ("檔案系統", self.file_system.clone()),
             ]);
         }
+    }
 
+    /// The network's line in the list, and its page when it is the one chosen.
+    fn show_network(&self, now: &Now, page: Option<&Detail>) {
+        let size = |bytes: u64| Some(glib::format_size(bytes).to_string());
         let folder = now.interface.as_ref().map(|name| Path::new("/sys/class/net").join(name));
         let network_title = match (&now.interface, &folder) {
             (Some(name), Some(folder)) if folder.join("wireless").exists() => format!("Wi-Fi（{name}）"),
@@ -845,11 +879,11 @@ impl Performance {
         self.devices[NETWORK]
             .reading
             .set_label(&format!("↓ {} ↑ {}", rate_text(now.network.0), rate_text(now.network.1)));
-        if let Some(detail) = page(NETWORK) {
+        if let Some(detail) = page {
             let word = |file: &str| folder.as_ref().and_then(|folder| read_word(folder.join(file)));
             detail.title.set_label(&network_title);
             detail.caption.set_label("60 秒內的傳輸");
-            detail.top.set_label(&rate_text(peak(NETWORK)));
+            detail.top.set_label(&rate_text(self.peak(NETWORK)));
             detail.facts.show(vec![
                 ("接收", Some(rate_text(now.network.0))),
                 ("傳送", Some(rate_text(now.network.1))),
@@ -864,14 +898,18 @@ impl Performance {
                 ),
             ]);
         }
+    }
 
+    /// The GPU's line in the list, shown once a reading finds one, and its page when it is
+    /// the one chosen.
+    fn show_gpu(&self, now: &Now, page: Option<&Detail>) {
         self.devices[GPU].row.set_visible(now.gpu.is_some());
         let Some(gpu) = &now.gpu else { return };
         let percent = |share: f64| format!("{:.0}%", share * 100.0);
         let temperature = gpu.temperature.map(|degrees| format!("{degrees:.0} °C"));
         let line: Vec<String> = [Some(percent(gpu.usage)), temperature.clone()].into_iter().flatten().collect();
         self.devices[GPU].reading.set_label(&line.join(" · "));
-        if let Some(detail) = page(GPU) {
+        if let Some(detail) = page {
             detail.title.set_label("GPU");
             detail.name.set_label(&gpu.name);
             detail.caption.set_label("60 秒內的使用率");

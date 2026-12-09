@@ -1,6 +1,7 @@
 //! The design language page, drawn with its own tokens.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// The colours of the design language, by token, with their names and what they are for.
 pub(crate) const TOKENS: [(&str, &str, &str); 8] = [
@@ -178,7 +179,7 @@ pub(crate) const DESIGN_CSS: &str = r#"
 "#;
 
 pub(crate) fn classes(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| name.to_string()).collect()
+    names.iter().map(ToString::to_string).collect()
 }
 
 /// A widget that is only its style classes, of the size they give it.
@@ -273,15 +274,14 @@ pub(crate) fn section(title: &str, lead: &str, children: &[&gtk::Widget]) -> gtk
 // shortcut: made from its name, as the libadwaita crate in use stops at 1.5 and the group
 // came with 1.7; its own type once the crate is moved up.
 pub(crate) fn segmented(labels: &[&str], active: u32) -> gtk::Widget {
-    let toggles: String = labels
-        .iter()
-        .map(|label| {
-            format!(
-                "<child><object class=\"AdwToggle\"><property name=\"label\">{}</property></object></child>",
-                glib::markup_escape_text(label)
-            )
-        })
-        .collect();
+    let toggles = labels.iter().fold(String::new(), |mut toggles, label| {
+        let _ = write!(
+            toggles,
+            "<child><object class=\"AdwToggle\"><property name=\"label\">{}</property></object></child>",
+            glib::markup_escape_text(label)
+        );
+        toggles
+    });
     let group: gtk::Widget = gtk::Builder::from_string(&format!(
         "<interface><object class=\"AdwToggleGroup\" id=\"group\">{toggles}</object></interface>"
     ))
@@ -376,8 +376,6 @@ pub(crate) fn icons_section() -> gtk::Box {
 pub(crate) fn design_page() -> gtk::ScrolledWindow {
     let provider = gtk::CssProvider::new();
     let styles = adw::StyleManager::default();
-    // Light or dark as chosen on the page; as the system is until then.
-    let chosen: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
     provider.load_from_string(&design_css(styles.is_dark()));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -387,12 +385,89 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         );
     }
 
+    let (swatches, show_values) = colour_swatches();
+    let theme = theme_toggle(&provider, &show_values);
+
+    let page = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(56)
+        .margin_top(40)
+        .margin_bottom(80)
+        .margin_start(32)
+        .margin_end(32)
+        .build();
+
+    let intro = text(
+        "介面只用墨色、紙色和灰階，選中就是實心墨色。顏色留給桌布、照片和視窗內容；需要警示時才出現紅色。",
+        &["nk-lead"],
+    );
+    intro.set_wrap(true);
+    intro.set_max_width_chars(40);
+    let title = column(
+        8,
+        &[
+            text("Nekoland 設計語言", &["nk-h1"]).upcast_ref(),
+            intro.upcast_ref(),
+        ],
+    );
+    title.set_hexpand(true);
+    page.append(&line(24, &[title.upcast_ref(), &theme]));
+
+    page.append(&principles_section());
+
+    page.append(&section(
+        "顏色",
+        "每個名稱在淺色與深色各有一個值，切換右上角可以對照。",
+        &[cards(240, 4, &swatches.iter().collect::<Vec<_>>()).upcast_ref()],
+    ));
+
+    page.append(&icons_section());
+
+    page.append(&type_section());
+    page.append(&spacing_section());
+    page.append(&menu_section());
+    page.append(&buttons_section());
+    page.append(&inputs_section());
+    page.append(&choices_section());
+    page.append(&lists_section());
+    page.append(&feedback_section());
+
+    page.append(&section(
+        "浮在桌面上的",
+        "選單列、選單、通知和 Dock 用同一層玻璃。模糊由合成器畫，這裡只有半透明。",
+        &[desktop_glass().upcast_ref()],
+    ));
+
+    page.append(&section(
+        "框選與並排預覽",
+        "在桌面框選項目、把視窗拖到螢幕邊緣並排時，都畫同一種框：白色填色 15%，1 px 白邊 60%，直角。",
+        &[desktop_bands().upcast_ref()],
+    ));
+
+    page.append(&windows_section());
+    page.append(&alerts_section());
+    let clamp = adw::Clamp::builder()
+        .maximum_size(1120)
+        .tightening_threshold(1120)
+        .child(&page)
+        .build();
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["nk-design"])
+        .child(&clamp)
+        .build()
+}
+
+/// The colours' swatches, each with the value its token has now, and what shows the values
+/// light or dark.
+fn colour_swatches() -> (Vec<gtk::Widget>, Rc<dyn Fn(bool)>) {
+    let styles = adw::StyleManager::default();
     // Colours: a swatch each, with the value it has now.
     let values: Vec<(gtk::Label, &str, &str)> = TOKENS
         .iter()
         .map(|(token, _, used)| (text("", &["nk-small"]), *token, *used))
         .collect();
-    let show_values = {
+    let show_values: Rc<dyn Fn(bool)> = Rc::new({
         let values = values.clone();
         move |dark: bool| {
             for (label, token, used) in &values {
@@ -402,7 +477,7 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
                 ));
             }
         }
-    };
+    });
     show_values(styles.is_dark());
     let swatches: Vec<gtk::Widget> = TOKENS
         .iter()
@@ -437,7 +512,14 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             .upcast()
         })
         .collect();
+    (swatches, show_values)
+}
 
+/// The switch between the page light and dark, which follows the system until it is used.
+fn theme_toggle(provider: &gtk::CssProvider, show_values: &Rc<dyn Fn(bool)>) -> gtk::Widget {
+    let styles = adw::StyleManager::default();
+    // Light or dark as chosen on the page; as the system is until then.
+    let chosen: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
     let theme = segmented(&["淺色", "深色"], u32::from(styles.is_dark()));
     theme.set_valign(gtk::Align::End);
     theme.connect_notify_local(
@@ -469,32 +551,11 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             }
         }
     ));
+    theme
+}
 
-    let page = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(56)
-        .margin_top(40)
-        .margin_bottom(80)
-        .margin_start(32)
-        .margin_end(32)
-        .build();
-
-    let intro = text(
-        "介面只用墨色、紙色和灰階，選中就是實心墨色。顏色留給桌布、照片和視窗內容；需要警示時才出現紅色。",
-        &["nk-lead"],
-    );
-    intro.set_wrap(true);
-    intro.set_max_width_chars(40);
-    let title = column(
-        8,
-        &[
-            text("Nekoland 設計語言", &["nk-h1"]).upcast_ref(),
-            intro.upcast_ref(),
-        ],
-    );
-    title.set_hexpand(true);
-    page.append(&line(24, &[title.upcast_ref(), &theme]));
-
+/// 原則: the page's rules, three to a line.
+fn principles_section() -> gtk::Box {
     let rules: Vec<gtk::Widget> = [
         (
             "選中是墨色",
@@ -516,20 +577,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
     .iter()
     .map(|(name, body)| rule_card(name, body))
     .collect();
-    page.append(&section(
+    section(
         "原則",
         "",
         &[cards(320, 3, &rules.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
+    )
+}
 
-    page.append(&section(
-        "顏色",
-        "每個名稱在淺色與深色各有一個值，切換右上角可以對照。",
-        &[cards(240, 4, &swatches.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
-
-    page.append(&icons_section());
-
+/// 字體: each kind of text, as large and as heavy as it is set.
+fn type_section() -> gtk::Box {
     let types = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
@@ -575,12 +631,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         });
         types.append(&row);
     }
-    page.append(&section(
+    section(
         "字體",
         "Ubuntu Sans 加 Noto Sans CJK TC；數值、路徑和快速鍵用 Ubuntu Sans Mono。",
         &[card("", &types).upcast_ref()],
-    ));
+    )
+}
 
+/// 間距與圓角: the steps of the spacing, and each radius with what has it.
+fn spacing_section() -> gtk::Box {
     let steps = gtk::Box::builder().spacing(10).build();
     for step in [4, 8, 12, 16, 24, 32, 48] {
         let square = shape(&["nk-step"]);
@@ -622,15 +681,18 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             &[corner.upcast_ref(), text(&used, &["nk-note"]).upcast_ref()],
         ));
     }
-    page.append(&section(
+    section(
         "間距與圓角",
         "間距以 4 為單位；裡面的小東西都是同一個圓角，裝著它們的，圓角是裡面的加上間距。邊線畫在形狀裡面，圓角不因邊線變大；線本身的圓角是形狀的減去半條線寬。",
         &[
             cards(240, 4, &[card("間距", &steps).upcast_ref()]).upcast_ref(),
             card("圓角", &corners).upcast_ref(),
         ],
-    ));
+    )
+}
 
+/// 選單: a menu's measures, the ones the compositor draws menus with.
+fn menu_section() -> gtk::Box {
     let menu_specs = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .build();
@@ -658,19 +720,16 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             menu_specs.append(&row);
         }
     }
-    page.append(&section(
+    section(
         "選單",
         "選單列、右鍵選單和 GTK 程式的選單都是同一個尺寸，數值與合成器畫選單時用的相同。",
         &[card("", &menu_specs).upcast_ref()],
-    ));
+    )
+}
 
-    let button = |label: &str, names: &[&str]| {
-        gtk::Button::builder()
-            .label(label)
-            .css_classes(classes(names))
-            .build()
-    };
-    let disabled = button("儲存", &["suggested-action"]);
+/// 按鈕: each kind of button, and the icon buttons.
+fn buttons_section() -> gtk::Box {
+    let disabled = demo_button("儲存", &["suggested-action"]);
     disabled.set_sensitive(false);
     let add = gtk::Button::builder()
         .child(
@@ -683,12 +742,12 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
     let kinds = line(
         12,
         &[
-            button("儲存", &["suggested-action"]).upcast_ref(),
-            button("取消", &[]).upcast_ref(),
-            button("重設", &["flat"]).upcast_ref(),
-            button("刪除", &["destructive-action"]).upcast_ref(),
+            demo_button("儲存", &["suggested-action"]).upcast_ref(),
+            demo_button("取消", &[]).upcast_ref(),
+            demo_button("重設", &["flat"]).upcast_ref(),
+            demo_button("刪除", &["destructive-action"]).upcast_ref(),
             disabled.upcast_ref(),
-            button("開始使用", &["suggested-action", "nk-large"]).upcast_ref(),
+            demo_button("開始使用", &["suggested-action", "nk-large"]).upcast_ref(),
             add.upcast_ref(),
         ],
     );
@@ -722,15 +781,18 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
             ],
         ),
     );
-    page.append(&section(
+    section(
         "按鈕",
         "一個畫面只有一個主要按鈕。按鈕寫出動作本身，不寫「確定」。",
         &[
             card("種類", &kinds).upcast_ref(),
             cards(240, 4, &[icon_card.upcast_ref()]).upcast_ref(),
         ],
-    ));
+    )
+}
 
+/// 輸入: fields, one of them wrong.
+fn inputs_section() -> gtk::Box {
     let field = |label: &str, widget: &gtk::Widget, error: &str| {
         let field = column(6, &[text(label, &["nk-label"]).upcast_ref(), widget]);
         if !error.is_empty() {
@@ -759,12 +821,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         field("搜尋", search.upcast_ref(), ""),
         field("時區", zone.upcast_ref(), ""),
     ];
-    page.append(&section(
+    section(
         "輸入",
         "",
         &[cards(240, 4, &fields.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
+    )
+}
 
+/// 選擇: switches, check and radio buttons, a segmented choice and a slider.
+fn choices_section() -> gtk::Box {
     let switches = line(
         12,
         &[
@@ -812,12 +877,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         card("分段選擇", &segmented(&["左側", "底部", "右側"], 1)).upcast(),
         card("滑桿", &column(8, &[slider.upcast_ref(), level.upcast_ref()])).upcast(),
     ];
-    page.append(&section(
+    section(
         "選擇",
         "",
         &[cards(240, 4, &choices.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
+    )
+}
 
+/// 清單與導覽: rows in a boxed list, and a sidebar.
+fn lists_section() -> gtk::Box {
     let rows = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["boxed-list"])
@@ -852,15 +920,18 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         nav.append(&line(8, &[name.upcast_ref(), detail.upcast_ref()]));
     }
     nav.select_row(nav.row_at_index(0).as_ref());
-    page.append(&section(
+    section(
         "清單與導覽",
         "",
         &[
             rows.upcast_ref(),
             cards(240, 4, &[card("側邊欄", &nav).upcast_ref()]).upcast_ref(),
         ],
-    ));
+    )
+}
 
+/// 回饋: badges, progress, a tooltip and a toast.
+fn feedback_section() -> gtk::Box {
     let badge = |label: &str, names: &[&str]| {
         let badge = text(label, names);
         badge.set_valign(gtk::Align::Center);
@@ -910,24 +981,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         card("提示", &tip).upcast(),
         card("浮動訊息", &toast).upcast(),
     ];
-    page.append(&section(
+    section(
         "回饋",
         "",
         &[cards(240, 4, &feedback.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
+    )
+}
 
-    page.append(&section(
-        "浮在桌面上的",
-        "選單列、選單、通知和 Dock 用同一層玻璃。模糊由合成器畫，這裡只有半透明。",
-        &[desktop_glass().upcast_ref()],
-    ));
-
-    page.append(&section(
-        "框選與並排預覽",
-        "在桌面框選項目、把視窗拖到螢幕邊緣並排時，都畫同一種框：白色填色 15%，1 px 白邊 60%，直角。",
-        &[desktop_bands().upcast_ref()],
-    ));
-
+/// 視窗: a window in front and one behind it.
+fn windows_section() -> gtk::Box {
     let window = |title: &str, active: bool| {
         let control = |icon: &str, label: &str| {
             gtk::Button::builder()
@@ -958,12 +1020,15 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         window.upcast::<gtk::Widget>()
     };
     let windows = [window("設定", true), window("檔案", false)];
-    page.append(&section(
+    section(
         "視窗",
         "標題列和內容同一張紙，沒有分隔的色帶。非作用中的視窗只把標題退成灰色。",
         &[cards(240, 4, &windows.iter().collect::<Vec<_>>()).upcast_ref()],
-    ));
+    )
+}
 
+/// 對話框: alerts as the look has libadwaita draw them.
+fn alerts_section() -> gtk::Box {
     // An alert as nekoland.css has libadwaita draw it: 20px from each row's letters or edges
     // to the next. A line of the question stands 5px above its letters and 3px below, one of
     // the consequence 4px and 3px, and the icon's symbol 2px inside its image, so the margins
@@ -975,16 +1040,17 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
                  responses: &[(&str, &[&str])]| {
         let dialog = column(0, &[]);
         dialog.add_css_class("nk-dialog");
-        let mut gap = 0;
-        if let Some(icon) = icon {
+        let mut gap = if let Some(icon) = icon {
             let image = gtk::Image::builder()
                 .icon_name(icon)
                 .pixel_size(32)
                 .margin_top(3)
                 .build();
             dialog.append(&image);
-            gap = 13;
-        }
+            13
+        } else {
+            0
+        };
         let centred = |label: &str, names: &[&str]| {
             let label = text(label, names);
             label.set_xalign(0.5);
@@ -1010,7 +1076,7 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
         actions.set_homogeneous(true);
         actions.set_margin_top(gap);
         for (label, names) in responses {
-            actions.append(&button(label, names));
+            actions.append(&demo_button(label, names));
         }
         dialog.append(&actions);
         // An alert's width, as alert::FIELD_WIDTH and the 20px each side make it.
@@ -1059,20 +1125,18 @@ pub(crate) fn design_page() -> gtk::ScrolledWindow {
     // Each scrim only as large as its alert, so it is 32px on every side.
     let grid = cards(424, 2, &alerts.iter().collect::<Vec<_>>());
     grid.set_homogeneous(false);
-    page.append(&section(
+    section(
         "對話框",
         "問題置中，後果用灰字。四邊和每一列之間都隔 20px，從字算起；按鈕平分一列，相隔 12px。",
         &[grid.upcast_ref()],
-    ));
-    let clamp = adw::Clamp::builder()
-        .maximum_size(1120)
-        .tightening_threshold(1120)
-        .child(&page)
-        .build();
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .css_classes(["nk-design"])
-        .child(&clamp)
+    )
+}
+
+/// A button with its label and style classes, as the page shows them.
+fn demo_button(label: &str, names: &[&str]) -> gtk::Button {
+    gtk::Button::builder()
+        .label(label)
+        .css_classes(classes(names))
         .build()
 }
 
@@ -1110,31 +1174,7 @@ pub(crate) fn desktop_glass() -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["nk-stage"])
         .build();
-
-    let bar = gtk::Box::builder()
-        .spacing(20)
-        .css_classes(["nk-glass", "nk-bar"])
-        .build();
-    bar.append(&logo());
-    bar.append(&text("檔案", &["title"]));
-    for menu in ["檔案", "編輯", "顯示方式", "視窗", "輔助說明"] {
-        bar.append(&text(menu, &[]));
-    }
-    let status = gtk::Box::builder()
-        .spacing(14)
-        .hexpand(true)
-        .halign(gtk::Align::End)
-        .build();
-    for icon in [
-        "input-keyboard-symbolic",
-        "audio-volume-high-symbolic",
-        "network-wired-symbolic",
-    ] {
-        status.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build());
-    }
-    status.append(&text("11月16日 週一 09:41", &[]));
-    bar.append(&status);
-    stage.append(&bar);
+    stage.append(&glass_menu_bar());
 
     // Under the bar: a menu where it opens from its title, a notification at the right.
     // An entry: room for a check mark kept in every menu, its words, then a shortcut or a
@@ -1210,8 +1250,13 @@ pub(crate) fn desktop_glass() -> gtk::Box {
     under.set_margin_top(4);
     stage.append(&under);
 
-    // The Dock: all applications, the kept ones, a line, the Trash; a dot under those that
-    // run, a longer one under the active one.
+    stage.append(&glass_dock());
+    stage
+}
+
+/// The Dock: all applications, the kept ones, a line, the Trash; a dot under those that
+/// run, a longer one under the active one.
+fn glass_dock() -> gtk::Box {
     let dock = gtk::Box::builder()
         .spacing(12)
         .css_classes(["nk-glass", "nk-dock"])
@@ -1251,6 +1296,33 @@ pub(crate) fn desktop_glass() -> gtk::Box {
             ],
         ));
     }
-    stage.append(&dock);
-    stage
+    dock
+}
+
+/// The menu bar across the top, with the open program's menus and the status at the right.
+fn glass_menu_bar() -> gtk::Box {
+    let bar = gtk::Box::builder()
+        .spacing(20)
+        .css_classes(["nk-glass", "nk-bar"])
+        .build();
+    bar.append(&logo());
+    bar.append(&text("檔案", &["title"]));
+    for menu in ["檔案", "編輯", "顯示方式", "視窗", "輔助說明"] {
+        bar.append(&text(menu, &[]));
+    }
+    let status = gtk::Box::builder()
+        .spacing(14)
+        .hexpand(true)
+        .halign(gtk::Align::End)
+        .build();
+    for icon in [
+        "input-keyboard-symbolic",
+        "audio-volume-high-symbolic",
+        "network-wired-symbolic",
+    ] {
+        status.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build());
+    }
+    status.append(&text("11月16日 週一 09:41", &[]));
+    bar.append(&status);
+    bar
 }

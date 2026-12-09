@@ -323,6 +323,44 @@ impl ControlCenter {
         self.hovered = None;
     }
 
+    /// Does what the Wi-Fi tile, or a row of its list, does when it is clicked.
+    fn activate_wifi(&mut self, part: Part) {
+        match part {
+            Part::Network => {
+                // The list read when the panel opens is what was last heard; it is heard again.
+                if self.open != Some(List::Wifi) && self.wifi.as_ref().is_some_and(|wifi| wifi.on) {
+                    system::run("nmcli", &["device", "wifi", "rescan"]);
+                }
+                self.toggle(List::Wifi);
+            }
+            Part::Wifi(index) => {
+                let Some(network) = self.wifi.as_ref().and_then(|wifi| wifi.networks.get(index)) else {
+                    return;
+                };
+                if !network.active {
+                    system::join_wifi(&network.ssid);
+                }
+                self.toggle(List::Wifi);
+            }
+            Part::WifiSettings => {
+                config::spawn("NEKOLAND_SETTINGS_PAGE=Wi-Fi nekoland-settings");
+                self.toggle(List::Wifi);
+            }
+            Part::WifiPower => {
+                let Some(wifi) = self.wifi.as_mut() else {
+                    return;
+                };
+                wifi.on = !wifi.on;
+                if !wifi.on {
+                    wifi.networks.clear();
+                }
+                system::run("nmcli", &["radio", "wifi", if wifi.on { "on" } else { "off" }]);
+                self.hovered = None;
+            }
+            _ => {}
+        }
+    }
+
     fn layout(&self) -> Layout<Part> {
         let inner = WIDTH - PADDING * 2;
         let mut groups = Vec::new();
@@ -330,33 +368,7 @@ impl ControlCenter {
         let mut y = PADDING;
         let row = |y| rect(PADDING + INSET, y, inner - INSET * 2, LIST_ROW);
 
-        let recording = recording(self.in_use).len() as i32;
-        if recording > 0 {
-            let height = 26 + IN_USE_ROW * recording + 6;
-            groups.push((rect(PADDING, y, inner, height), Some("使用中")));
-            parts.push((Part::InUse, rect(PADDING, y + 26, inner, IN_USE_ROW * recording)));
-            y += height + GAP;
-        }
-
-        let tile = (inner - GAP) / 2;
-        let tiles: Vec<Part> = [Part::Network, Part::Bluetooth, Part::Quiet, Part::Dark]
-            .into_iter()
-            .chain(self.night_available.then_some(Part::Night))
-            .chain([Part::Screenshot])
-            .collect();
-        for (index, part) in tiles.iter().enumerate() {
-            let (column, line) = (index as i32 % 2, index as i32 / 2);
-            parts.push((
-                *part,
-                rect(
-                    PADDING + column * (tile + GAP),
-                    y + line * (TILE_HEIGHT + GAP),
-                    tile,
-                    TILE_HEIGHT,
-                ),
-            ));
-        }
-        y += (tiles.len() as i32 + 1) / 2 * (TILE_HEIGHT + GAP);
+        self.layout_tiles(&mut groups, &mut parts, &mut y);
 
         // A list that opens: the well grows to it, and what is in it is there once it has.
         let mut list = |y: &mut i32, open: f64, full: i32, fill: &mut dyn FnMut(i32)| {
@@ -432,6 +444,64 @@ impl ControlCenter {
             y += height + GAP;
         }
 
+        self.layout_devices(&mut groups, &mut parts, &mut y);
+        if self.player.is_some() {
+            layout_player(&mut groups, &mut parts, &mut y);
+        }
+
+        Layout {
+            height: y - GAP + PADDING,
+            groups,
+            parts,
+        }
+    }
+
+    /// The apps using the microphone or camera, then the tiles two to a line, from `y` on.
+    fn layout_tiles(
+        &self,
+        groups: &mut Vec<(Rectangle<i32, Logical>, Option<&'static str>)>,
+        parts: &mut Vec<(Part, Rectangle<i32, Logical>)>,
+        y: &mut i32,
+    ) {
+        let inner = WIDTH - PADDING * 2;
+        let recording = recording(self.in_use).len() as i32;
+        if recording > 0 {
+            let height = 26 + IN_USE_ROW * recording + 6;
+            groups.push((rect(PADDING, *y, inner, height), Some("使用中")));
+            parts.push((Part::InUse, rect(PADDING, *y + 26, inner, IN_USE_ROW * recording)));
+            *y += height + GAP;
+        }
+
+        let tile = (inner - GAP) / 2;
+        let tiles: Vec<Part> = [Part::Network, Part::Bluetooth, Part::Quiet, Part::Dark]
+            .into_iter()
+            .chain(self.night_available.then_some(Part::Night))
+            .chain([Part::Screenshot])
+            .collect();
+        for (index, part) in tiles.iter().enumerate() {
+            let (column, line) = (index as i32 % 2, index as i32 / 2);
+            parts.push((
+                *part,
+                rect(
+                    PADDING + column * (tile + GAP),
+                    *y + line * (TILE_HEIGHT + GAP),
+                    tile,
+                    TILE_HEIGHT,
+                ),
+            ));
+        }
+        *y += (tiles.len() as i32 + 1) / 2 * (TILE_HEIGHT + GAP);
+    }
+
+    /// The output and input devices, each a row that opens to its list, from `y` on.
+    fn layout_devices(
+        &self,
+        groups: &mut Vec<(Rectangle<i32, Logical>, Option<&'static str>)>,
+        parts: &mut Vec<(Part, Rectangle<i32, Logical>)>,
+        y: &mut i32,
+    ) {
+        let inner = WIDTH - PADDING * 2;
+        let row = |y| rect(PADDING + INSET, y, inner - INSET * 2, LIST_ROW);
         let devices = [
             (
                 List::Output,
@@ -448,51 +518,18 @@ impl ControlCenter {
             let open = self.expansion(list);
             let full = LIST_RULE + LIST_ROW * devices.len() as i32;
             let height = OUTPUT_ROW + INSET * 2 + (f64::from(full) * open).round() as i32;
-            groups.push((rect(PADDING, y, inner, height), None));
+            groups.push((rect(PADDING, *y, inner, height), None));
             parts.push((
                 current,
-                rect(PADDING + INSET, y + INSET, inner - INSET * 2, OUTPUT_ROW),
+                rect(PADDING + INSET, *y + INSET, inner - INSET * 2, OUTPUT_ROW),
             ));
             if open >= 1.0 {
-                let top = y + INSET + OUTPUT_ROW + LIST_RULE;
+                let top = *y + INSET + OUTPUT_ROW + LIST_RULE;
                 for index in 0..devices.len() {
                     parts.push((device(index), row(top + LIST_ROW * index as i32)));
                 }
             }
-            y += height + GAP;
-        }
-
-        if self.player.is_some() {
-            groups.push((rect(PADDING, y, inner, PLAYER_HEIGHT), None));
-            let buttons = [Part::Previous, Part::PlayPause, Part::Next];
-            let first = PADDING + inner - 8 - BUTTON * buttons.len() as i32;
-            parts.push((
-                Part::Player,
-                rect(
-                    PADDING + 12,
-                    y + (PLAYER_HEIGHT - ART) / 2,
-                    first - PADDING - 20,
-                    ART,
-                ),
-            ));
-            for (index, part) in buttons.into_iter().enumerate() {
-                parts.push((
-                    part,
-                    rect(
-                        first + BUTTON * index as i32,
-                        y + (PLAYER_HEIGHT - BUTTON) / 2,
-                        BUTTON,
-                        BUTTON,
-                    ),
-                ));
-            }
-            y += PLAYER_HEIGHT + GAP;
-        }
-
-        Layout {
-            height: y - GAP + PADDING,
-            groups,
-            parts,
+            *y += height + GAP;
         }
     }
 
@@ -539,24 +576,9 @@ impl ControlCenter {
             return;
         };
         let well = |cr: &Context, area: Rectangle<i32, Logical>, radius: f64| draw_well(cr, &colors, area, radius);
-        let (inner, well_radius) = (f64::from(radius::INNER), f64::from(radius::WELL));
+        let inner = f64::from(radius::INNER);
         let small = font("", 9.0);
-        for (group, title) in &layout.groups {
-            if group.size.h < 2 {
-                continue;
-            }
-            well(&cr, *group, well_radius);
-            if let Some(title) = title {
-                show_text(
-                    &cr,
-                    title,
-                    &small,
-                    f64::from(group.loc.x + 12),
-                    f64::from(group.loc.y + 18),
-                    colors.ink_3,
-                );
-            }
-        }
+        draw_groups(&cr, &colors, &layout.groups, &small);
 
         let label = font("", 10.0);
         let list_row = |cr: &Context, part: Part, area: Rectangle<i32, Logical>| {
@@ -576,61 +598,10 @@ impl ControlCenter {
                     }
                 }
                 tile if tile.is_tile() => {
-                    let (on, icon, title, detail) = tile_face(tile, shown, self.bluetooth);
-                    cr.save().ok();
-                    if shown.pressed == Some(tile) {
-                        cr.translate(x + w / 2.0, center);
-                        cr.scale(PRESSED_SCALE, PRESSED_SCALE);
-                        cr.translate(-(x + w / 2.0), -center);
-                    }
-                    if on {
-                        text::rounded_rectangle(&cr, x, y, w, h, well_radius);
-                        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
-                        let _ = cr.fill();
-                    } else {
-                        well(&cr, *area, well_radius);
-                    }
-                    let color = if on { colors.on_ink } else { colors.ink };
-                    draw_icon(&cr, icon, x + 12.0, center, color);
-                    match detail {
-                        Some(detail) => {
-                            show_text(&cr, title, &label, x + 38.0, center - 8.0, color);
-                            cr.push_group();
-                            let width = w - 38.0 - if tile == Part::Network { 22.0 } else { 8.0 };
-                            show_line(&cr, &detail, &small, (x + 38.0, center + 9.0, width), color);
-                            let _ = cr.pop_group_to_source();
-                            let _ = cr.paint_with_alpha(0.7);
-                        }
-                        None => show_text(&cr, title, &label, x + 38.0, center, color),
-                    }
-                    if tile == Part::Network && shown.wifi.is_some() {
-                        let turn = f64::from(shown.wifi_open) / 1000.0;
-                        draw_chevron(&cr, x + w - 14.0, center, turn, color);
-                    }
-                    cr.restore().ok();
+                    let face = tile_face(tile, shown, self.bluetooth);
+                    draw_tile(&cr, &colors, shown, (tile, *area), face, &label, &small);
                 }
-                Part::Wifi(index) => {
-                    let Some(network) = shown.wifi.as_ref().and_then(|wifi| wifi.networks.get(index)) else {
-                        continue;
-                    };
-                    let color = list_row(&cr, *part, *area);
-                    if network.active {
-                        show_text(&cr, "✓", &label, x + 10.0, center, color);
-                    }
-                    let icon = match network.signal {
-                        0..=24 => "network-wireless-signal-weak-symbolic",
-                        25..=49 => "network-wireless-signal-ok-symbolic",
-                        50..=74 => "network-wireless-signal-good-symbolic",
-                        _ => "network-wireless-signal-excellent-symbolic",
-                    };
-                    let signal_x = x + w - 10.0 - f64::from(ICON);
-                    let lock = if network.secure { f64::from(ICON) + 4.0 } else { 0.0 };
-                    show_line(&cr, &network.ssid, &label, (x + 34.0, center, w - 70.0 - lock), color);
-                    if network.secure {
-                        draw_icon(&cr, "changes-prevent-symbolic", signal_x - lock, center, color);
-                    }
-                    draw_icon(&cr, icon, signal_x, center, color);
-                }
+                Part::Wifi(index) => draw_network_row(&cr, &colors, shown, index, *area, &label),
                 Part::WifiPower => {
                     if shown.wifi.as_ref().is_some_and(|wifi| !wifi.networks.is_empty()) {
                         rule(&cr, &colors, x, y - f64::from(LIST_RULE) / 2.0, w);
@@ -670,151 +641,14 @@ impl ControlCenter {
                     let on = shown.lights.as_ref().is_some_and(|lights| lights.on);
                     draw_switch(&cr, &colors, (x, y, w, h), on);
                 }
-                Part::LightsProfile(index) => {
-                    let Some(lights) = &shown.lights else {
-                        continue;
-                    };
-                    let Some(name) = lights.profiles.get(index) else {
-                        continue;
-                    };
-                    let current = lights.current.as_ref() == Some(name);
-                    let color = if current {
-                        text::rounded_rectangle(&cr, x, y, w, h, h / 2.0);
-                        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
-                        let _ = cr.fill();
-                        colors.on_ink
-                    } else {
-                        well(&cr, *area, h / 2.0);
-                        if shown.hovered == Some(*part) {
-                            well(&cr, *area, h / 2.0);
-                        }
-                        colors.ink
-                    };
-                    show_line(&cr, name, &small, (x + 10.0, center, w - 20.0), color);
-                }
-                slider if slider.is_slider() => {
-                    let left = f64::from(PADDING + 12);
-                    if slider == Part::Brightness {
-                        draw_icon(&cr, "display-brightness-symbolic", left, center, colors.ink);
-                    }
-                    if slider == Part::LightsBrightness {
-                        draw_icon(&cr, "keyboard-brightness-symbolic", left, center, colors.ink);
-                    }
-                    let (level, muted) = match slider {
-                        Part::Brightness => (shown.brightness.unwrap_or(0), false),
-                        Part::LightsBrightness => shown
-                            .lights
-                            .as_ref()
-                            .map_or((0, false), |lights| (lights.brightness / 10, !lights.on)),
-                        Part::Volume => shown
-                            .volume
-                            .map_or((0, false), |volume| (volume.percent, volume.muted)),
-                        _ => shown
-                            .microphone
-                            .map_or((0, false), |volume| (volume.percent, volume.muted)),
-                    };
-                    let level = if muted {
-                        0.0
-                    } else {
-                        f64::from(level.min(100)) / 100.0
-                    };
-                    draw_valued_slider(&cr, &colors, shown.dark, *area, level);
-                }
+                Part::LightsProfile(index) => draw_profile_chip(&cr, &colors, shown, index, *area, &small),
+                slider if slider.is_slider() => draw_slider_part(&cr, &colors, shown, slider, *area),
                 Part::Sound => draw_chevron(&cr, x + w - 16.0, y + 18.0, 0.0, colors.ink_3),
-                Part::Output | Part::Input => {
-                    let (devices, open) = match part {
-                        Part::Output => (&shown.sinks, shown.output_open),
-                        _ => (&shown.sources, shown.input_open),
-                    };
-                    let current = devices.iter().find(|device| device.default).or(devices.first());
-                    if *part == Part::Output {
-                        draw_speaker(&cr, x + 8.0, center, colors.ink);
-                    } else {
-                        draw_icon(
-                            &cr,
-                            "audio-input-microphone-symbolic",
-                            x + 8.0,
-                            center,
-                            colors.ink,
-                        );
-                    }
-                    if let Some(device) = current {
-                        show_line(
-                            &cr,
-                            &device.description,
-                            &label,
-                            (x + 34.0, center, w - 64.0),
-                            colors.ink,
-                        );
-                    }
-                    let turn = f64::from(open) / 1000.0;
-                    draw_chevron(&cr, x + w - 16.0, center, turn, colors.ink_3);
-                    if open > 0 {
-                        rule(&cr, &colors, x, y + h + f64::from(LIST_RULE / 2), w);
-                    }
-                }
+                Part::Output | Part::Input => draw_current_device(&cr, &colors, shown, *part, *area, &label),
                 Part::Sink(index) | Part::Source(index) => {
-                    let devices = if matches!(part, Part::Sink(_)) {
-                        &shown.sinks
-                    } else {
-                        &shown.sources
-                    };
-                    let Some(device) = devices.get(index) else {
-                        continue;
-                    };
-                    let color = list_row(&cr, *part, *area);
-                    if device.default {
-                        show_text(&cr, "✓", &label, x + 10.0, center, color);
-                    }
-                    show_line(
-                        &cr,
-                        &device.description,
-                        &label,
-                        (x + 34.0, center, w - 44.0),
-                        color,
-                    );
+                    draw_device_row(&cr, &colors, shown, (*part, *area), index, &label);
                 }
-                Part::Player => {
-                    let Some(player) = shown.player.as_ref() else {
-                        continue;
-                    };
-                    let art = f64::from(ART);
-                    match self.art() {
-                        Some(cover) => {
-                            let (cover_w, cover_h) = text::points(cover);
-                            cr.save().ok();
-                            text::rounded_rectangle(&cr, x, y, art, art, inner);
-                            cr.clip();
-                            let _ = cr.set_source_surface(
-                                cover,
-                                x + (art - cover_w) / 2.0,
-                                y + (art - cover_h) / 2.0,
-                            );
-                            let _ = cr.paint();
-                            cr.restore().ok();
-                        }
-                        None => {
-                            well(&cr, rect(x as i32, y as i32, ART, ART), inner);
-                            let middle = x + (art - f64::from(ICON)) / 2.0;
-                            draw_icon(&cr, "audio-x-generic-symbolic", middle, center, colors.ink_3);
-                        }
-                    }
-                    let left = x + art + 10.0;
-                    let width = w - art - 10.0;
-                    show_line(
-                        &cr,
-                        &player.title,
-                        &label,
-                        (left, center - 8.0, width),
-                        colors.ink,
-                    );
-                    let by = if player.artist.is_empty() {
-                        &player.app
-                    } else {
-                        &player.artist
-                    };
-                    show_line(&cr, by, &small, (left, center + 9.0, width), colors.ink_3);
-                }
+                Part::Player => self.draw_player(&cr, &colors, shown, *area, &label, &small),
                 button @ (Part::Previous | Part::PlayPause | Part::Next) => {
                     if shown.hovered == Some(button) {
                         well(&cr, *area, inner);
@@ -834,6 +668,309 @@ impl ControlCenter {
         drop(cr);
         self.picture = text::picture(surface);
     }
+
+    /// What plays: its cover, or a note in a well while there is none, its title and who by.
+    fn draw_player(
+        &mut self,
+        cr: &Context,
+        colors: &Colors,
+        shown: &Shown,
+        area: Rectangle<i32, Logical>,
+        label: &pango::FontDescription,
+        small: &pango::FontDescription,
+    ) {
+        let Some(player) = shown.player.as_ref() else {
+            return;
+        };
+        let (x, y, w, h) = to_f64(area);
+        let center = y + h / 2.0;
+        let inner = f64::from(radius::INNER);
+        let art = f64::from(ART);
+        match self.art() {
+            Some(cover) => {
+                let (cover_w, cover_h) = text::points(cover);
+                cr.save().ok();
+                text::rounded_rectangle(cr, x, y, art, art, inner);
+                cr.clip();
+                let _ = cr.set_source_surface(
+                    cover,
+                    x + (art - cover_w) / 2.0,
+                    y + (art - cover_h) / 2.0,
+                );
+                let _ = cr.paint();
+                cr.restore().ok();
+            }
+            None => {
+                draw_well(cr, colors, rect(x as i32, y as i32, ART, ART), inner);
+                let middle = x + (art - f64::from(ICON)) / 2.0;
+                draw_icon(cr, "audio-x-generic-symbolic", middle, center, colors.ink_3);
+            }
+        }
+        let left = x + art + 10.0;
+        let width = w - art - 10.0;
+        show_line(
+            cr,
+            &player.title,
+            label,
+            (left, center - 8.0, width),
+            colors.ink,
+        );
+        let by = if player.artist.is_empty() {
+            &player.app
+        } else {
+            &player.artist
+        };
+        show_line(cr, by, small, (left, center + 9.0, width), colors.ink_3);
+    }
+}
+
+/// The wells the panel's parts are grouped in, each with its title if it has one; a well still
+/// too short to see while it opens is left out.
+fn draw_groups(
+    cr: &Context,
+    colors: &Colors,
+    groups: &[(Rectangle<i32, Logical>, Option<&'static str>)],
+    small: &pango::FontDescription,
+) {
+    let well_radius = f64::from(radius::WELL);
+    for (group, title) in groups {
+        if group.size.h < 2 {
+            continue;
+        }
+        draw_well(cr, colors, *group, well_radius);
+        if let Some(title) = title {
+            show_text(
+                cr,
+                title,
+                small,
+                f64::from(group.loc.x + 12),
+                f64::from(group.loc.y + 18),
+                colors.ink_3,
+            );
+        }
+    }
+}
+
+/// A tile: filled in ink when it is on and a well when it is off, its icon, its title and what
+/// it says under the title, drawn a little smaller while it is pressed.
+fn draw_tile(
+    cr: &Context,
+    colors: &Colors,
+    shown: &Shown,
+    (tile, area): (Part, Rectangle<i32, Logical>),
+    (on, icon, title, detail): (bool, &'static str, &'static str, Option<String>),
+    label: &pango::FontDescription,
+    small: &pango::FontDescription,
+) {
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let well_radius = f64::from(radius::WELL);
+    cr.save().ok();
+    if shown.pressed == Some(tile) {
+        cr.translate(x + w / 2.0, center);
+        cr.scale(PRESSED_SCALE, PRESSED_SCALE);
+        cr.translate(-(x + w / 2.0), -center);
+    }
+    if on {
+        text::rounded_rectangle(cr, x, y, w, h, well_radius);
+        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+        let _ = cr.fill();
+    } else {
+        draw_well(cr, colors, area, well_radius);
+    }
+    let color = if on { colors.on_ink } else { colors.ink };
+    draw_icon(cr, icon, x + 12.0, center, color);
+    match detail {
+        Some(detail) => {
+            show_text(cr, title, label, x + 38.0, center - 8.0, color);
+            cr.push_group();
+            let width = w - 38.0 - if tile == Part::Network { 22.0 } else { 8.0 };
+            show_line(cr, &detail, small, (x + 38.0, center + 9.0, width), color);
+            let _ = cr.pop_group_to_source();
+            let _ = cr.paint_with_alpha(0.7);
+        }
+        None => show_text(cr, title, label, x + 38.0, center, color),
+    }
+    if tile == Part::Network && shown.wifi.is_some() {
+        let turn = f64::from(shown.wifi_open) / 1000.0;
+        draw_chevron(cr, x + w - 14.0, center, turn, color);
+    }
+    cr.restore().ok();
+}
+
+/// A network of the Wi-Fi list: a tick when joined, its name, a lock when it asks for a
+/// password, and its signal.
+fn draw_network_row(
+    cr: &Context,
+    colors: &Colors,
+    shown: &Shown,
+    index: usize,
+    area: Rectangle<i32, Logical>,
+    label: &pango::FontDescription,
+) {
+    let Some(network) = shown.wifi.as_ref().and_then(|wifi| wifi.networks.get(index)) else {
+        return;
+    };
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let color = draw_list_row(cr, colors, area, shown.hovered == Some(Part::Wifi(index)));
+    if network.active {
+        show_text(cr, "✓", label, x + 10.0, center, color);
+    }
+    let icon = match network.signal {
+        0..=24 => "network-wireless-signal-weak-symbolic",
+        25..=49 => "network-wireless-signal-ok-symbolic",
+        50..=74 => "network-wireless-signal-good-symbolic",
+        _ => "network-wireless-signal-excellent-symbolic",
+    };
+    let signal_x = x + w - 10.0 - f64::from(ICON);
+    let lock = if network.secure { f64::from(ICON) + 4.0 } else { 0.0 };
+    show_line(cr, &network.ssid, label, (x + 34.0, center, w - 70.0 - lock), color);
+    if network.secure {
+        draw_icon(cr, "changes-prevent-symbolic", signal_x - lock, center, color);
+    }
+    draw_icon(cr, icon, signal_x, center, color);
+}
+
+/// A profile of the lights, filled in ink when it is the one in use.
+fn draw_profile_chip(
+    cr: &Context,
+    colors: &Colors,
+    shown: &Shown,
+    index: usize,
+    area: Rectangle<i32, Logical>,
+    small: &pango::FontDescription,
+) {
+    let Some(lights) = &shown.lights else {
+        return;
+    };
+    let Some(name) = lights.profiles.get(index) else {
+        return;
+    };
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let current = lights.current.as_ref() == Some(name);
+    let color = if current {
+        text::rounded_rectangle(cr, x, y, w, h, h / 2.0);
+        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+        let _ = cr.fill();
+        colors.on_ink
+    } else {
+        draw_well(cr, colors, area, h / 2.0);
+        if shown.hovered == Some(Part::LightsProfile(index)) {
+            draw_well(cr, colors, area, h / 2.0);
+        }
+        colors.ink
+    };
+    show_line(cr, name, small, (x + 10.0, center, w - 20.0), color);
+}
+
+/// A slider, with the icon of the brightness it sets if it sets one, filled to its level, or
+/// empty when what it sets is muted or off.
+fn draw_slider_part(cr: &Context, colors: &Colors, shown: &Shown, slider: Part, area: Rectangle<i32, Logical>) {
+    let (_, y, _, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let left = f64::from(PADDING + 12);
+    if slider == Part::Brightness {
+        draw_icon(cr, "display-brightness-symbolic", left, center, colors.ink);
+    }
+    if slider == Part::LightsBrightness {
+        draw_icon(cr, "keyboard-brightness-symbolic", left, center, colors.ink);
+    }
+    let (level, muted) = match slider {
+        Part::Brightness => (shown.brightness.unwrap_or(0), false),
+        Part::LightsBrightness => shown
+            .lights
+            .as_ref()
+            .map_or((0, false), |lights| (lights.brightness / 10, !lights.on)),
+        Part::Volume => shown
+            .volume
+            .map_or((0, false), |volume| (volume.percent, volume.muted)),
+        _ => shown
+            .microphone
+            .map_or((0, false), |volume| (volume.percent, volume.muted)),
+    };
+    let level = if muted {
+        0.0
+    } else {
+        f64::from(level.min(100)) / 100.0
+    };
+    draw_valued_slider(cr, colors, shown.dark, area, level);
+}
+
+/// The output or input device in use, with a chevron that turns as its list opens.
+fn draw_current_device(
+    cr: &Context,
+    colors: &Colors,
+    shown: &Shown,
+    part: Part,
+    area: Rectangle<i32, Logical>,
+    label: &pango::FontDescription,
+) {
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let (devices, open) = match part {
+        Part::Output => (&shown.sinks, shown.output_open),
+        _ => (&shown.sources, shown.input_open),
+    };
+    let current = devices.iter().find(|device| device.default).or_else(|| devices.first());
+    if part == Part::Output {
+        draw_speaker(cr, x + 8.0, center, colors.ink);
+    } else {
+        draw_icon(
+            cr,
+            "audio-input-microphone-symbolic",
+            x + 8.0,
+            center,
+            colors.ink,
+        );
+    }
+    if let Some(device) = current {
+        show_line(
+            cr,
+            &device.description,
+            label,
+            (x + 34.0, center, w - 64.0),
+            colors.ink,
+        );
+    }
+    let turn = f64::from(open) / 1000.0;
+    draw_chevron(cr, x + w - 16.0, center, turn, colors.ink_3);
+    if open > 0 {
+        rule(cr, colors, x, y + h + f64::from(LIST_RULE / 2), w);
+    }
+}
+
+/// A device of the output or input list, ticked when it is the one in use.
+fn draw_device_row(
+    cr: &Context,
+    colors: &Colors,
+    shown: &Shown,
+    (part, area): (Part, Rectangle<i32, Logical>),
+    index: usize,
+    label: &pango::FontDescription,
+) {
+    let devices = if matches!(part, Part::Sink(_)) {
+        &shown.sinks
+    } else {
+        &shown.sources
+    };
+    let Some(device) = devices.get(index) else {
+        return;
+    };
+    let (x, y, w, h) = to_f64(area);
+    let center = y + h / 2.0;
+    let color = draw_list_row(cr, colors, area, shown.hovered == Some(part));
+    if device.default {
+        show_text(cr, "✓", label, x + 10.0, center, color);
+    }
+    show_line(
+        cr,
+        &device.description,
+        label,
+        (x + 34.0, center, w - 44.0),
+        color,
+    );
 }
 
 /// A panel's glass, its corners and its edge, on a surface of its own size to draw into. The
@@ -1018,6 +1155,39 @@ fn value_width() -> i32 {
 /// the icon at the left, the value, then the track. The track is where the knob can go, which
 /// stays within the line: a group's padding, then the design language's 8 either side of the
 /// widest value, and the line stops a group's padding from the well's edge.
+/// What plays: its cover and title, then the buttons, from `y` on.
+fn layout_player(
+    groups: &mut Vec<(Rectangle<i32, Logical>, Option<&'static str>)>,
+    parts: &mut Vec<(Part, Rectangle<i32, Logical>)>,
+    y: &mut i32,
+) {
+    let inner = WIDTH - PADDING * 2;
+    groups.push((rect(PADDING, *y, inner, PLAYER_HEIGHT), None));
+    let buttons = [Part::Previous, Part::PlayPause, Part::Next];
+    let first = PADDING + inner - 8 - BUTTON * buttons.len() as i32;
+    parts.push((
+        Part::Player,
+        rect(
+            PADDING + 12,
+            *y + (PLAYER_HEIGHT - ART) / 2,
+            first - PADDING - 20,
+            ART,
+        ),
+    ));
+    for (index, part) in buttons.into_iter().enumerate() {
+        parts.push((
+            part,
+            rect(
+                first + BUTTON * index as i32,
+                *y + (PLAYER_HEIGHT - BUTTON) / 2,
+                BUTTON,
+                BUTTON,
+            ),
+        ));
+    }
+    *y += PLAYER_HEIGHT + GAP;
+}
+
 pub(crate) fn slider_row(y: i32) -> (Rectangle<i32, Logical>, Rectangle<i32, Logical>) {
     let start = 12 + ICON + 8 + value_width() + 8 + KNOB;
     let inner = WIDTH - PADDING * 2;
@@ -1303,37 +1473,7 @@ impl Nekoland {
             return;
         };
         match part {
-            Part::Network => {
-                // The list read when the panel opens is what was last heard; it is heard again.
-                if control.open != Some(List::Wifi) && control.wifi.as_ref().is_some_and(|wifi| wifi.on) {
-                    system::run("nmcli", &["device", "wifi", "rescan"]);
-                }
-                control.toggle(List::Wifi);
-            }
-            Part::Wifi(index) => {
-                let Some(network) = control.wifi.as_ref().and_then(|wifi| wifi.networks.get(index)) else {
-                    return;
-                };
-                if !network.active {
-                    system::join_wifi(&network.ssid);
-                }
-                control.toggle(List::Wifi);
-            }
-            Part::WifiSettings => {
-                config::spawn("NEKOLAND_SETTINGS_PAGE=Wi-Fi nekoland-settings");
-                control.toggle(List::Wifi);
-            }
-            Part::WifiPower => {
-                let Some(wifi) = control.wifi.as_mut() else {
-                    return;
-                };
-                wifi.on = !wifi.on;
-                if !wifi.on {
-                    wifi.networks.clear();
-                }
-                system::run("nmcli", &["radio", "wifi", if wifi.on { "on" } else { "off" }]);
-                control.hovered = None;
-            }
+            Part::Network | Part::Wifi(_) | Part::WifiSettings | Part::WifiPower => control.activate_wifi(part),
             Part::Quiet => self.notices.quiet = !self.notices.quiet,
             Part::Dark => {
                 let dark = !self.menu_bar.dark;

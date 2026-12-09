@@ -157,7 +157,7 @@ impl Current {
     }
 
     fn show(&self, page: Option<&Page>, title: &str) {
-        let status = page.map_or(Status::Idle, |page| page.status());
+        let status = page.map_or(Status::Idle, Page::status);
         self.dot.set_visible(status != Status::Idle);
         colour_dot(&self.dot, status);
         self.title.set_text(title);
@@ -306,8 +306,8 @@ impl TitleBar {
         self.current.show(page, title);
         badges::fill_bar(&self.badges, &page.map(Page::badges).unwrap_or_default());
         let config = config::current();
-        let status = page.map_or(Status::Idle, |page| page.status());
-        let agent = page.is_some_and(|page| page.runs_agent());
+        let status = page.map_or(Status::Idle, Page::status);
+        let agent = page.is_some_and(Page::runs_agent);
         // Without an agent the bar keeps the folder and branch, or goes, as the settings say.
         let shown = config.status_bar && (agent || config.status_no_agent == NoAgent::Place);
         let word = status.word().filter(|_| shown && agent && config.status_state);
@@ -315,16 +315,16 @@ impl TitleBar {
         self.state_label.set_text(word.unwrap_or_default());
         colour_dot(&self.state_dot, status);
         self.state_label.set_css_classes(&[status.css_class()]);
-        let usage = page.and_then(|page| page.usage()).filter(|_| shown);
+        let usage = page.and_then(Page::usage).filter(|_| shown);
         self.show_usage(usage.as_ref(), &config);
-        self.subagents.show(page.and_then(|page| page.subagents()).filter(|_| shown));
+        self.subagents.show(page.and_then(Page::subagents).filter(|_| shown));
         let branch = page
-            .and_then(|page| page.repository())
+            .and_then(Page::repository)
             .and_then(|repository| repository.branch)
             .filter(|_| shown && config.status_branch);
         self.branch.show(branch.as_deref());
         let folder = page
-            .and_then(|page| page.folder_label())
+            .and_then(Page::folder_label)
             .filter(|_| shown && config.status_folder);
         self.folder.show(folder.as_deref());
     }

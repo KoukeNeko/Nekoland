@@ -76,6 +76,8 @@ impl Status {
 }
 
 /// Whether git takes `name` as a new branch's: the rules of `git check-ref-format --branch`, checked as it is typed.
+// A part ending in `.lock` is refused by git as written, in that case only; it is no file's extension.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 pub fn valid_branch(name: &str) -> bool {
     let bad_char = |ch: char| ch.is_ascii_control() || " ~^:?*[\\".contains(ch);
     !name.is_empty()
@@ -90,6 +92,8 @@ pub fn valid_branch(name: &str) -> bool {
 }
 
 /// The folder of the worktree for `branch` beside the repository at `root`: `<root>-<branch>`, `-2`, `-3`… while taken.
+// The parent folder holds only so many names, so the search for a free one ends.
+#[allow(clippy::maybe_infinite_iter)]
 pub fn worktree_path(root: &Path, branch: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
     let repository = root.file_name().map_or_else(|| "repo".to_string(), |name| name.to_string_lossy().into_owned());
     let folder: String = branch.chars().map(|ch| if FOLDER_UNSAFE.contains(ch) { '-' } else { ch }).collect();
@@ -101,6 +105,8 @@ pub fn worktree_path(root: &Path, branch: &str, exists: impl Fn(&Path) -> bool) 
         .expect("an unused name is found")
 }
 
+// Taken by value because it is handed to map_err by name.
+#[allow(clippy::needless_pass_by_value)]
 fn git_not_run(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
         "git was not found on the PATH".to_string()
@@ -281,6 +287,8 @@ fn default_branch_of(path: &Path) -> Option<String> {
 }
 
 /// Inspects the worktree `folder` is in.
+// The lines are gathered to be matched as exactly three; clippy's `nth` would not check the count.
+#[allow(clippy::needless_collect)]
 pub fn inspect(folder: &Path) -> Result<Status, Error> {
     let folders = git(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])
         .map_err(|_| Error::NotRepo)?;

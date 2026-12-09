@@ -314,7 +314,7 @@ fn post(config: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("curl 無法啟動：{error}"))?;
-    let mut input = child.stdin.take().ok_or(tr("curl 沒有輸入"))?;
+    let mut input = child.stdin.take().ok_or_else(|| tr("curl 沒有輸入"))?;
     input.write_all(config.as_bytes()).map_err(|error| format!("curl：{error}"))?;
     drop(input);
     let status = child.wait().map_err(|error| format!("curl：{error}"))?;

@@ -170,7 +170,7 @@ const IPV6_METHODS: [(&str, &str); 4] = [
 /// router, as nmcli takes them.
 fn manual_v6(address: &str, router: &str) -> Result<(String, String), &'static str> {
     let wrong = "IPv6 位址的格式不正確。";
-    let (address, prefix) = address.trim().split_once('/').unwrap_or((address.trim(), "64"));
+    let (address, prefix) = address.trim().split_once('/').unwrap_or_else(|| (address.trim(), "64"));
     let address: Ipv6Addr = address.parse().map_err(|_| wrong)?;
     let prefix: u8 = prefix.parse().ok().filter(|prefix| *prefix <= 128).ok_or(wrong)?;
     let router = router.trim();
@@ -446,7 +446,7 @@ impl HardwareRows {
         let mut changes = Vec::new();
         let mtu = MTUS
             .get(self.mtu.selected() as usize)
-            .map_or(self.custom.value() as u32, |(_, mtu)| *mtu);
+            .map_or_else(|| self.custom.value() as u32, |(_, mtu)| *mtu);
         if mtu != current_mtu(uuid, &self.kind) {
             changes.push((format!("{}.mtu", self.kind), mtu.to_string()));
         }
@@ -953,7 +953,7 @@ fn hosts_group() -> adw::PreferencesGroup {
                 Ok(line) => line,
                 Err(why) => return alert::notice(field, "無法新增主機", Some(why)),
             };
-            let (field, hosts, rows) = (field.clone(), hosts.clone(), rows.clone());
+            let (field, hosts, rows) = (field.clone(), hosts, rows.clone());
             change_hosts(
                 &field.clone(),
                 ("新增主機", "無法新增主機"),
@@ -1001,7 +1001,7 @@ fn list_hosts(group: &adw::PreferencesGroup, added: &adw::EntryRow, rows: &Rc<Re
             rows,
             move |remove| {
                 let (button, line) = (remove.clone(), line.clone());
-                let (group, added, rows) = (group.clone(), added.clone(), rows.clone());
+                let (group, added, rows) = (group, added, rows.clone());
                 alert::confirm(remove, "移除這個主機？", None, "移除", move || {
                     change_hosts(
                         &button,
@@ -1012,7 +1012,7 @@ fn list_hosts(group: &adw::PreferencesGroup, added: &adw::EntryRow, rows: &Rc<Re
                                 text.lines()
                                     .enumerate()
                                     .filter(|(at, _)| *at != index)
-                                    .map(|(_, kept)| format!("{kept}\n"))
+                                    .flat_map(|(_, kept)| [kept, "\n"])
                                     .collect()
                             })
                         },

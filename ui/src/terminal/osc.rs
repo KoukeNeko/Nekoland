@@ -112,6 +112,8 @@ impl Scanner {
         }
     }
 
+    // A table of each mode in turn reads more plainly than arms of different modes merged.
+    #[allow(clippy::match_same_arms)]
     fn step(&mut self, byte: u8, signals: &mut Vec<Signal>) -> Mode {
         match (self.mode, byte) {
             (Mode::Ground | Mode::Csi, ESC) => Mode::Escape,
@@ -163,7 +165,7 @@ impl Scanner {
     }
 
     /// A keyboard request, or a switch of screens; the screen takes every CSI as well.
-    fn finish_csi(&mut self, final_byte: u8, signals: &mut Vec<Signal>) {
+    fn finish_csi(&self, final_byte: u8, signals: &mut Vec<Signal>) {
         let parameters = String::from_utf8_lossy(&self.csi);
         match final_byte {
             KEYBOARD_FINAL => signals.extend(kitty_keyboard::parse_request(&parameters).map(Signal::Keyboard)),

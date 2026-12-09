@@ -311,7 +311,7 @@ impl State {
         match holiday {
             Some(name) => grid::Day { date: day, items, note: name, holiday: true },
             None => {
-                let note = lunar::from_solar(day).map(|found| found.label()).unwrap_or_default();
+                let note = lunar::from_solar(day).map(calendar_data::lunar::Lunar::label).unwrap_or_default();
                 grid::Day { date: day, items, note, holiday: false }
             }
         }

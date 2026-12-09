@@ -20,7 +20,6 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::wayland::output::OutputHandler;
-use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     set_data_device_focus, DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler,
 };
@@ -44,7 +43,7 @@ impl SeatHandler for Nekoland {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyFocus>) {
         let dh = &self.display_handle;
         let client = focused
-            .and_then(|focus| focus.wl_surface())
+            .and_then(smithay::wayland::seat::WaylandFocus::wl_surface)
             .and_then(|surface| dh.get_client(surface.id()).ok());
         set_data_device_focus(dh, seat, client);
     }

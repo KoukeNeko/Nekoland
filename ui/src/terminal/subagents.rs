@@ -413,7 +413,7 @@ pub fn detail(transcript: &Path) -> Detail {
                     }
                 }
                 let said = content.map(|content| first_line(&texts(content))).filter(|said| !said.is_empty());
-                detail.reply = said.or(detail.reply.take());
+                detail.reply = said.or_else(|| detail.reply.take());
             }
             _ => {}
         }

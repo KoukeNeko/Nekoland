@@ -185,7 +185,7 @@ fn register(connection: &gio::DBusConnection, app: &adw::Application) -> Result<
                 return;
             };
             let request = Request::parse(mode, title, &params.child_value(4));
-            answer(&connection, &app, &node, handle, request, invocation);
+            answer(&connection, &app, &node, &handle, request, invocation);
         })
         .property(|_, _, _, _, _| 4u32.to_variant())
         .build()?;
@@ -198,7 +198,7 @@ fn answer(
     connection: &gio::DBusConnection,
     app: &adw::Application,
     node: &gio::DBusNodeInfo,
-    handle: String,
+    handle: &str,
     request: Request,
     invocation: gio::DBusMethodInvocation,
 ) {
@@ -222,11 +222,11 @@ fn answer(
         .lookup_interface("org.freedesktop.impl.portal.Request")
         .expect("the XML above has it");
     match connection
-        .register_object(&handle, &request_interface)
+        .register_object(handle, &request_interface)
         .method_call(move |_, _, _, _, _, _, invocation| {
             invocation.return_value(None);
             if let Some(dialog) = closing.upgrade() {
-                dialog.finish(RESPONSE_ENDED, Vec::new());
+                dialog.finish(RESPONSE_ENDED, &[]);
             }
         })
         .build()
@@ -569,6 +569,296 @@ struct Dialog {
     choices: Vec<(String, ChoiceWidget)>,
 }
 
+/// The files' list and grid, sorted with the folders first, and what is chosen in them.
+fn file_views(
+    filtered: &gtk::FilterListModel,
+    request: &Request,
+) -> (gtk::ColumnView, gtk::MultiSorter, gtk::SelectionModel, gtk::GridView) {
+    let column_view = gtk::ColumnView::builder().show_column_separators(false).build();
+    column_view.add_css_class("fc-list");
+    let folders_first = gtk::CustomSorter::new(|a, b| {
+        let dir = |o: &glib::Object| o.downcast_ref::<gio::FileInfo>().is_some_and(is_dir);
+        dir(b).cmp(&dir(a)).into()
+    });
+    let sorter = gtk::MultiSorter::new();
+    sorter.append(folders_first);
+    let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(sorter.clone()));
+    let selection: gtk::SelectionModel = if request.mode == Mode::Open && request.multiple {
+        gtk::MultiSelection::new(Some(sorted)).upcast()
+    } else {
+        let single = gtk::SingleSelection::new(Some(sorted));
+        single.set_autoselect(false);
+        single.set_can_unselect(true);
+        single.upcast()
+    };
+    let grid_view = gtk::GridView::builder()
+        .min_columns(3)
+        .max_columns(12)
+        .css_classes(["fc-grid"])
+        .build();
+    (column_view, sorter, selection, grid_view)
+}
+
+/// The window, as wide and high as the way it was left: a folded save window is only as high as its form.
+fn chooser_window(app: &adw::Application, request: &Request, save: bool, expanded: bool) -> adw::Window {
+    adw::Window::builder()
+        .application(app)
+        .title(&request.title)
+        .default_width(if save && !expanded {
+            COLLAPSED_WIDTH
+        } else {
+            780
+        })
+        .default_height(match (save, expanded) {
+            (false, _) => 500,
+            (true, true) => 560,
+            (true, false) => -1,
+        })
+        // libadwaita's windows are at least 200 high, more than the folded save window.
+        .height_request(0)
+        .width_request(360)
+        .build()
+}
+
+/// The middle of the path bar: the crumbs, or the path typed in their place.
+fn crumbs_or_entry(crumbs: &gtk::Box, path_entry: &gtk::Entry) -> gtk::Stack {
+    let path_stack = gtk::Stack::builder().hexpand(true).hhomogeneous(false).build();
+    path_stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .child(crumbs)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .build(),
+        Some("crumbs"),
+    );
+    path_stack.add_named(path_entry, Some("entry"));
+    path_stack
+}
+
+/// The list and grid toggles, linked side by side, the one the files are shown as pressed.
+fn view_toggles(grid: bool) -> (gtk::ToggleButton, gtk::ToggleButton, gtk::Box) {
+    let list_toggle = gtk::ToggleButton::builder()
+        .icon_name("view-list-symbolic")
+        .tooltip_text("列表")
+        .build();
+    let grid_toggle = gtk::ToggleButton::builder()
+        .icon_name("view-grid-symbolic")
+        .tooltip_text("圖示")
+        .group(&list_toggle)
+        .build();
+    list_toggle.set_active(!grid);
+    grid_toggle.set_active(grid);
+    let toggles = gtk::Box::builder().css_classes(["linked"]).build();
+    toggles.append(&list_toggle);
+    toggles.append(&grid_toggle);
+    (list_toggle, grid_toggle, toggles)
+}
+
+/// The bar over the files: back and forward, the path, how the files are shown, and the search.
+fn path_bar(
+    back_button: &gtk::Button,
+    forward_button: &gtk::Button,
+    path_stack: &gtk::Stack,
+    toggles: &gtk::Box,
+    search: &gtk::SearchEntry,
+) -> gtk::Box {
+    let bar = gtk::Box::builder()
+        .spacing(GAP)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    let arrows = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    arrows.append(back_button);
+    arrows.append(forward_button);
+    bar.append(&arrows);
+    bar.append(path_stack);
+    bar.append(toggles);
+    bar.append(search);
+    bar
+}
+
+/// The files, as a list or a grid, or why there are none, under the path bar: the label that says why, the views,
+/// and all of it together.
+fn files_area(bar: &gtk::Box, column_view: &gtk::ColumnView, grid_view: &gtk::GridView) -> (gtk::Label, gtk::Stack, gtk::Box) {
+    let status = gtk::Label::builder()
+        .css_classes(["dim-label", "fc-status"])
+        .build();
+    let views = gtk::Stack::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .css_classes(["view"])
+        .build();
+    views.add_named(&scrolled(column_view), Some("list"));
+    views.add_named(&scrolled(grid_view), Some("grid"));
+    views.add_named(&status, Some("status"));
+
+    let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    main.append(&gtk::WindowHandle::builder().child(bar).build());
+    main.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    main.append(&views);
+    (status, views, main)
+}
+
+/// The places at the side of the files, the edge between them dragged, folded away in a save window until it is
+/// unfolded: the list of places, and the browser that holds both.
+fn browser_revealer(main: &gtk::Box, save: bool, reveal: bool) -> (gtk::ListBox, gtk::Revealer) {
+    let places = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    let sidebar = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["fc-sidebar"])
+        .child(&places)
+        .build();
+    let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    split.append(&sidebar);
+    split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    split.append(main);
+    split::resizable(
+        &split,
+        {
+            let sidebar = sidebar.clone();
+            move || Some(sidebar.clone().upcast())
+        },
+        "file-chooser",
+        {
+            let sidebar = sidebar;
+            move |width| sidebar.set_width_request(width as i32)
+        },
+    );
+    let browser_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    if save {
+        browser_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+    browser_box.append(&split);
+    browser_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let browser = gtk::Revealer::builder()
+        .child(&browser_box)
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(220)
+        .reveal_child(reveal)
+        .vexpand(true)
+        .build();
+    (places, browser)
+}
+
+/// Saving: the name, and where when the browser is folded away; the button that unfolds it, the form, and the label
+/// of where.
+fn save_form(request: &Request) -> (gtk::Entry, gtk::DropDown, gtk::Button, gtk::Grid, gtk::Label) {
+    let name = gtk::Entry::builder()
+        .hexpand(true)
+        .activates_default(true)
+        .text(&request.current_name)
+        .build();
+    let location = gtk::DropDown::builder().hexpand(true).build();
+    let expand = icon_button("pan-down-symbolic", "展開");
+    let form = gtk::Grid::builder()
+        .column_spacing(GAP)
+        .row_spacing(GAP)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    let label = |text: &str| {
+        gtk::Label::builder()
+            .label(text)
+            .xalign(1.0)
+            .css_classes(["dim-label"])
+            .build()
+    };
+    let where_label = label("位置");
+    form.attach(&label("名稱"), 0, 0, 1, 1);
+    form.attach(&name, 1, 0, 1, 1);
+    form.attach(&expand, 2, 0, 1, 1);
+    form.attach(&where_label, 0, 1, 1, 1);
+    form.attach(&location, 1, 1, 1, 1);
+    (name, location, expand, form, where_label)
+}
+
+/// The start of the bottom: a new folder and the types, in the bar they and the rest go in.
+fn footer_start(request: &Request) -> (gtk::Button, gtk::DropDown, gtk::Box) {
+    let new_folder = gtk::Button::builder()
+        .label("新增檔案夾")
+        .css_classes(["flat"])
+        .build();
+    let filter_pick = gtk::DropDown::from_strings(
+        &request
+            .filters
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+    );
+    filter_pick.set_visible(!request.filters.is_empty() && request.mode != Mode::SaveFiles);
+    let footer = gtk::Box::builder()
+        .spacing(GAP)
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    footer.append(&new_folder);
+    footer.append(&filter_pick);
+    (new_folder, filter_pick, footer)
+}
+
+/// The program's own choices at the bottom, a check or a pick each, by id.
+fn add_choices(footer: &gtk::Box, wanted: &[Choice]) -> Vec<(String, ChoiceWidget)> {
+    let mut choices = Vec::new();
+    for choice in wanted {
+        let widget = if choice.options.is_empty() {
+            let check = gtk::CheckButton::builder()
+                .label(&choice.label)
+                .active(choice.default == "true")
+                .build();
+            footer.append(&check);
+            ChoiceWidget::Check(check)
+        } else {
+            let labels: Vec<&str> = choice.options.iter().map(|(_, l)| l.as_str()).collect();
+            let pick = gtk::DropDown::from_strings(&labels);
+            let ids: Vec<String> = choice.options.iter().map(|(id, _)| id.clone()).collect();
+            if let Some(index) = ids.iter().position(|id| *id == choice.default) {
+                pick.set_selected(index as u32);
+            }
+            footer.append(
+                &gtk::Label::builder()
+                    .label(&choice.label)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            footer.append(&pick);
+            ChoiceWidget::Pick(pick, ids)
+        };
+        choices.push((choice.id.clone(), widget));
+    }
+    choices
+}
+
+/// The answer at the end of the bottom: cancelling, and the button named for what is done.
+fn add_answer_buttons(footer: &gtk::Box, request: &Request) -> (gtk::Button, gtk::Button) {
+    footer.append(&gtk::Box::builder().hexpand(true).build());
+    let cancel = gtk::Button::with_label("取消");
+    let default_label = match request.mode {
+        Mode::Open if request.directory => "選擇",
+        Mode::Open => "打開",
+        Mode::Save | Mode::SaveFiles => "儲存",
+    };
+    let accept = gtk::Button::builder()
+        .label(request.accept_label.as_deref().unwrap_or(default_label))
+        .use_underline(true)
+        .css_classes(["suggested-action"])
+        .build();
+    footer.append(&cancel);
+    footer.append(&accept);
+    (cancel, accept)
+}
+
 impl Dialog {
     fn open(app: &adw::Application, request: Request, reply: Reply) -> Rc<Dialog> {
         let prefs = Prefs::load();
@@ -579,248 +869,27 @@ impl Dialog {
         let shown = gtk::CustomFilter::new(|_| true);
         let filtered = gtk::FilterListModel::new(None::<gio::ListModel>, Some(shown.clone()));
 
-        let column_view = gtk::ColumnView::builder().show_column_separators(false).build();
-        column_view.add_css_class("fc-list");
-        let folders_first = gtk::CustomSorter::new(|a, b| {
-            let dir = |o: &glib::Object| o.downcast_ref::<gio::FileInfo>().is_some_and(is_dir);
-            dir(b).cmp(&dir(a)).into()
-        });
-        let sorter = gtk::MultiSorter::new();
-        sorter.append(folders_first);
-        let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(sorter.clone()));
-        let selection: gtk::SelectionModel = if request.mode == Mode::Open && request.multiple {
-            gtk::MultiSelection::new(Some(sorted)).upcast()
-        } else {
-            let single = gtk::SingleSelection::new(Some(sorted));
-            single.set_autoselect(false);
-            single.set_can_unselect(true);
-            single.upcast()
-        };
-        let grid_view = gtk::GridView::builder()
-            .min_columns(3)
-            .max_columns(12)
-            .css_classes(["fc-grid"])
-            .build();
-
-        let window = adw::Window::builder()
-            .application(app)
-            .title(&request.title)
-            .default_width(if save && !prefs.expanded {
-                COLLAPSED_WIDTH
-            } else {
-                780
-            })
-            .default_height(match (save, prefs.expanded) {
-                (false, _) => 500,
-                (true, true) => 560,
-                (true, false) => -1,
-            })
-            // libadwaita's windows are at least 200 high, more than the folded save window.
-            .height_request(0)
-            .width_request(360)
-            .build();
+        let (column_view, sorter, selection, grid_view) = file_views(&filtered, &request);
+        let window = chooser_window(app, &request, save, prefs.expanded);
 
         // The path bar.
         let back_button = icon_button("go-previous-symbolic", "上一頁");
         let forward_button = icon_button("go-next-symbolic", "下一頁");
         let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let path_entry = gtk::Entry::builder().hexpand(true).build();
-        let path_stack = gtk::Stack::builder().hexpand(true).hhomogeneous(false).build();
-        path_stack.add_named(
-            &gtk::ScrolledWindow::builder()
-                .child(&crumbs)
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .hscrollbar_policy(gtk::PolicyType::External)
-                .build(),
-            Some("crumbs"),
-        );
-        path_stack.add_named(&path_entry, Some("entry"));
-        let list_toggle = gtk::ToggleButton::builder()
-            .icon_name("view-list-symbolic")
-            .tooltip_text("列表")
-            .build();
-        let grid_toggle = gtk::ToggleButton::builder()
-            .icon_name("view-grid-symbolic")
-            .tooltip_text("圖示")
-            .group(&list_toggle)
-            .build();
-        list_toggle.set_active(!prefs.grid);
-        grid_toggle.set_active(prefs.grid);
-        let toggles = gtk::Box::builder().css_classes(["linked"]).build();
-        toggles.append(&list_toggle);
-        toggles.append(&grid_toggle);
+        let path_stack = crumbs_or_entry(&crumbs, &path_entry);
+        let (list_toggle, grid_toggle, toggles) = view_toggles(prefs.grid);
         let search = gtk::SearchEntry::builder()
             .placeholder_text("搜尋")
             .width_chars(14)
             .build();
-        let bar = gtk::Box::builder()
-            .spacing(GAP)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        let arrows = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        arrows.append(&back_button);
-        arrows.append(&forward_button);
-        bar.append(&arrows);
-        bar.append(&path_stack);
-        bar.append(&toggles);
-        bar.append(&search);
-
-        // The files, as a list or a grid, or why there are none.
-        let status = gtk::Label::builder()
-            .css_classes(["dim-label", "fc-status"])
-            .build();
-        let views = gtk::Stack::builder()
-            .vexpand(true)
-            .hexpand(true)
-            .css_classes(["view"])
-            .build();
-        views.add_named(&scrolled(&column_view), Some("list"));
-        views.add_named(&scrolled(&grid_view), Some("grid"));
-        views.add_named(&status, Some("status"));
-
-        let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        main.append(&gtk::WindowHandle::builder().child(&bar).build());
-        main.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        main.append(&views);
-
-        let places = gtk::ListBox::builder()
-            .css_classes(["navigation-sidebar"])
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        let sidebar = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .css_classes(["fc-sidebar"])
-            .child(&places)
-            .build();
-        let split = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        split.append(&sidebar);
-        split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        split.append(&main);
-        split::resizable(
-            &split,
-            {
-                let sidebar = sidebar.clone();
-                move || Some(sidebar.clone().upcast())
-            },
-            "file-chooser",
-            {
-                let sidebar = sidebar.clone();
-                move |width| sidebar.set_width_request(width as i32)
-            },
-        );
-        let browser_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        if save {
-            browser_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        }
-        browser_box.append(&split);
-        browser_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let browser = gtk::Revealer::builder()
-            .child(&browser_box)
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(220)
-            .reveal_child(!save || prefs.expanded)
-            .vexpand(true)
-            .build();
-
-        // Saving: the name, and where when the browser is folded away.
-        let name = gtk::Entry::builder()
-            .hexpand(true)
-            .activates_default(true)
-            .text(&request.current_name)
-            .build();
-        let location = gtk::DropDown::builder().hexpand(true).build();
-        let expand = icon_button("pan-down-symbolic", "展開");
-        let form = gtk::Grid::builder()
-            .column_spacing(GAP)
-            .row_spacing(GAP)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        let label = |text: &str| {
-            gtk::Label::builder()
-                .label(text)
-                .xalign(1.0)
-                .css_classes(["dim-label"])
-                .build()
-        };
-        let where_label = label("位置");
-        form.attach(&label("名稱"), 0, 0, 1, 1);
-        form.attach(&name, 1, 0, 1, 1);
-        form.attach(&expand, 2, 0, 1, 1);
-        form.attach(&where_label, 0, 1, 1, 1);
-        form.attach(&location, 1, 1, 1, 1);
-
-        // The bottom: a new folder, the types, the program's own choices, and the answer.
-        let new_folder = gtk::Button::builder()
-            .label("新增檔案夾")
-            .css_classes(["flat"])
-            .build();
-        let filter_pick = gtk::DropDown::from_strings(
-            &request
-                .filters
-                .iter()
-                .map(|f| f.name.as_str())
-                .collect::<Vec<_>>(),
-        );
-        filter_pick.set_visible(!request.filters.is_empty() && request.mode != Mode::SaveFiles);
-        let footer = gtk::Box::builder()
-            .spacing(GAP)
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        footer.append(&new_folder);
-        footer.append(&filter_pick);
-        let mut choices = Vec::new();
-        for choice in &request.choices {
-            let widget = if choice.options.is_empty() {
-                let check = gtk::CheckButton::builder()
-                    .label(&choice.label)
-                    .active(choice.default == "true")
-                    .build();
-                footer.append(&check);
-                ChoiceWidget::Check(check)
-            } else {
-                let labels: Vec<&str> = choice.options.iter().map(|(_, l)| l.as_str()).collect();
-                let pick = gtk::DropDown::from_strings(&labels);
-                let ids: Vec<String> = choice.options.iter().map(|(id, _)| id.clone()).collect();
-                if let Some(index) = ids.iter().position(|id| *id == choice.default) {
-                    pick.set_selected(index as u32);
-                }
-                footer.append(
-                    &gtk::Label::builder()
-                        .label(&choice.label)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                footer.append(&pick);
-                ChoiceWidget::Pick(pick, ids)
-            };
-            choices.push((choice.id.clone(), widget));
-        }
-        footer.append(&gtk::Box::builder().hexpand(true).build());
-        let cancel = gtk::Button::with_label("取消");
-        let default_label = match request.mode {
-            Mode::Open if request.directory => "選擇",
-            Mode::Open => "打開",
-            Mode::Save | Mode::SaveFiles => "儲存",
-        };
-        let accept = gtk::Button::builder()
-            .label(request.accept_label.as_deref().unwrap_or(default_label))
-            .use_underline(true)
-            .css_classes(["suggested-action"])
-            .build();
-        footer.append(&cancel);
-        footer.append(&accept);
+        let bar = path_bar(&back_button, &forward_button, &path_stack, &toggles, &search);
+        let (status, views, main) = files_area(&bar, &column_view, &grid_view);
+        let (places, browser) = browser_revealer(&main, save, !save || prefs.expanded);
+        let (name, location, expand, form, where_label) = save_form(&request);
+        let (new_folder, filter_pick, footer) = footer_start(&request);
+        let choices = add_choices(&footer, &request.choices);
+        let (cancel, accept) = add_answer_buttons(&footer, &request);
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         if save {
@@ -886,32 +955,37 @@ impl Dialog {
             &filter_pick,
             &cancel,
         );
-        dialog.fill_places();
-        dialog.show_expanded(dialog.browser.reveals_child());
-        dialog.update_status();
+        dialog.show_first(&column_view, save);
+        dialog
+    }
 
-        let start = dialog.start_location();
-        dialog.go(start, false);
-        if let (Mode::Save, Some(file)) = (dialog.request.mode, &dialog.request.current_file) {
+    /// Fills the places, goes where the dialog starts, and shows it with the name or the files focused.
+    fn show_first(self: &Rc<Self>, column_view: &gtk::ColumnView, save: bool) {
+        self.fill_places();
+        self.show_expanded(self.browser.reveals_child());
+        self.update_status();
+
+        let start = self.start_location();
+        self.go(&start, false);
+        if let (Mode::Save, Some(file)) = (self.request.mode, &self.request.current_file) {
             if let Some(name) = file.file_name() {
-                dialog.name.set_text(&name.to_string_lossy());
+                self.name.set_text(&name.to_string_lossy());
             }
         }
         // Everything else holds the dialog weakly; the window keeps it while it is open.
-        let kept = RefCell::new(Some(dialog.clone()));
-        dialog.window.connect_destroy(move |_| drop(kept.take()));
+        let kept = RefCell::new(Some(self.clone()));
+        self.window.connect_destroy(move |_| drop(kept.take()));
         // Focused before it is shown, or the sidebar takes the focus and chooses its first place.
         if save {
-            dialog.name.grab_focus();
+            self.name.grab_focus();
         } else {
             column_view.grab_focus();
         }
-        dialog.window.present();
+        self.window.present();
         if save {
-            let stem = stem_chars(&dialog.name.text());
-            dialog.name.select_region(0, stem);
+            let stem = stem_chars(&self.name.text());
+            self.name.select_region(0, stem);
         }
-        dialog
     }
 
     fn start_location(&self) -> Location {
@@ -935,35 +1009,7 @@ impl Dialog {
     }
 
     fn add_columns(self: &Rc<Self>, view: &gtk::ColumnView, sorter: &gtk::MultiSorter) {
-        let name_factory = self.cell_factory(
-            || {
-                let line = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
-                line.append(&gtk::Image::builder().pixel_size(16).build());
-                line.append(
-                    &gtk::Label::builder()
-                        .xalign(0.0)
-                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                        .build(),
-                );
-                line.upcast()
-            },
-            |widget, info| {
-                let image = widget
-                    .first_child()
-                    .and_downcast::<gtk::Image>()
-                    .expect("set up above");
-                let label = widget
-                    .last_child()
-                    .and_downcast::<gtk::Label>()
-                    .expect("set up above");
-                image.set_from_gicon(
-                    &info
-                        .icon()
-                        .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast()),
-                );
-                label.set_label(&info.display_name());
-            },
-        );
+        let name_factory = self.name_factory();
         let meta = || {
             gtk::Label::builder()
                 .xalign(1.0)
@@ -1032,8 +1078,44 @@ impl Dialog {
             sorter.append(column_sorter);
         }
         view.sort_by_column(Some(&name_column), gtk::SortType::Ascending);
+        self.set_row_factory(view);
+    }
 
-        // What does not match the chosen type can be seen but not chosen.
+    /// The name column's cells: the file's icon and its name.
+    fn name_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+        self.cell_factory(
+            || {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+                line.append(&gtk::Image::builder().pixel_size(16).build());
+                line.append(
+                    &gtk::Label::builder()
+                        .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                        .build(),
+                );
+                line.upcast()
+            },
+            |widget, info| {
+                let image = widget
+                    .first_child()
+                    .and_downcast::<gtk::Image>()
+                    .expect("set up above");
+                let label = widget
+                    .last_child()
+                    .and_downcast::<gtk::Label>()
+                    .expect("set up above");
+                image.set_from_gicon(
+                    &info
+                        .icon()
+                        .unwrap_or_else(|| gio::ThemedIcon::new("text-x-generic").upcast()),
+                );
+                label.set_label(&info.display_name());
+            },
+        )
+    }
+
+    /// What does not match the chosen type can be seen but not chosen.
+    fn set_row_factory(self: &Rc<Self>, view: &gtk::ColumnView) {
         let rows = gtk::SignalListItemFactory::new();
         let dialog = Rc::downgrade(self);
         rows.connect_bind(move |_, row| {
@@ -1173,16 +1255,7 @@ impl Dialog {
             }};
         }
 
-        {
-            let weak = Rc::downgrade(self);
-            self.shown.set_filter_func(move |item| {
-                let (Some(info), Some(dialog)) = (item.downcast_ref::<gio::FileInfo>(), weak.upgrade())
-                else {
-                    return false;
-                };
-                dialog.shows(info)
-            });
-        }
+        self.filter_shown();
         self.filtered
             .connect_items_changed(on!(|d, _m, _p, _r, _a| d.update_status()));
         // Only the view in sight is given the files: one out of sight would still make a row
@@ -1220,8 +1293,8 @@ impl Dialog {
         self.places.connect_row_activated(on!(|d, _l, row| {
             let target = d.place_targets.borrow().get(row.index() as usize).cloned();
             match target {
-                Some(Target::Go(location)) => d.go(location, true),
-                Some(Target::Volume(volume)) => d.mount_volume(volume),
+                Some(Target::Go(location)) => d.go(&location, true),
+                Some(Target::Volume(volume)) => d.mount_volume(&volume),
                 Some(Target::Hamasen(server)) => d.mount_server(server),
                 None => {}
             }
@@ -1233,7 +1306,7 @@ impl Dialog {
             if !d.syncing.get() {
                 let file = d.location_files.borrow().get(pick.selected() as usize).cloned();
                 if let Some(file) = file {
-                    d.go(Location::Folder(file), true);
+                    d.go(&Location::Folder(file), true);
                 }
             }
         }));
@@ -1254,17 +1327,32 @@ impl Dialog {
         }));
         self.name.connect_changed(on!(|d, _e| d.update_accept()));
         self.new_folder.connect_clicked(on!(|d, _b| d.ask_new_folder()));
-        cancel.connect_clicked(on!(|d, _b| d.finish(RESPONSE_CANCELLED, Vec::new())));
+        cancel.connect_clicked(on!(|d, _b| d.finish(RESPONSE_CANCELLED, &[])));
         self.accept.connect_clicked(on!(|d, _b| d.accept()));
-        {
-            let weak = Rc::downgrade(self);
-            self.window.connect_close_request(move |_| {
-                if let Some(dialog) = weak.upgrade() {
-                    dialog.reply(RESPONSE_CANCELLED, Vec::new());
-                }
-                glib::Propagation::Proceed
-            });
-        }
+        self.connect_window();
+    }
+
+    /// The files listed are what `shows` lets through.
+    fn filter_shown(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.shown.set_filter_func(move |item| {
+            let (Some(info), Some(dialog)) = (item.downcast_ref::<gio::FileInfo>(), weak.upgrade())
+            else {
+                return false;
+            };
+            dialog.shows(info)
+        });
+    }
+
+    /// Closing the window answers the portal, and the window's own keys.
+    fn connect_window(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.reply(RESPONSE_CANCELLED, &[]);
+            }
+            glib::Propagation::Proceed
+        });
 
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1285,7 +1373,7 @@ impl Dialog {
                 gdk::Key::Escape if d.path_stack.visible_child_name().as_deref() == Some("entry") => {
                     d.show_path_entry(None)
                 }
-                gdk::Key::Escape => d.finish(RESPONSE_CANCELLED, Vec::new()),
+                gdk::Key::Escape => d.finish(RESPONSE_CANCELLED, &[]),
                 gdk::Key::l if ctrl => d.show_path_entry(Some("")),
                 gdk::Key::h if ctrl => {
                     let hidden = !d.prefs.borrow().hidden;
@@ -1337,8 +1425,8 @@ impl Dialog {
         }
     }
 
-    fn go(self: &Rc<Self>, location: Location, remember: bool) {
-        if remember && *self.here.borrow() == location {
+    fn go(self: &Rc<Self>, location: &Location, remember: bool) {
+        if remember && *self.here.borrow() == *location {
             return;
         }
         if remember {
@@ -1350,8 +1438,8 @@ impl Dialog {
         }
         self.search.set_text("");
         self.tag_walk.take();
-        match &location {
-            Location::Folder(file) => self.set_directory(listing(file, ATTRIBUTES)),
+        match location {
+            Location::Folder(file) => self.set_directory(&listing(file, ATTRIBUTES)),
             Location::Recent => {
                 self.fill_recent();
                 self.filtered.set_model(Some(&self.recent));
@@ -1363,7 +1451,7 @@ impl Dialog {
                 let walk = search::walk(vec![home()], search::Find::Tag(tag.clone()), false, move |found, _| {
                     if let Some(dialog) = weak.upgrade() {
                         for path in found {
-                            dialog.add_listed(gio::File::for_path(path));
+                            dialog.add_listed(&gio::File::for_path(path));
                         }
                         dialog.update_status();
                     }
@@ -1384,7 +1472,7 @@ impl Dialog {
 
     /// Lists a folder's files here. Until the first of them are read, the folder before
     /// stays in view, not a frame of nothing, unless the reading takes a while.
-    fn set_directory(self: &Rc<Self>, list: gtk::DirectoryList) {
+    fn set_directory(self: &Rc<Self>, list: &gtk::DirectoryList) {
         let old = self.directory.replace(list.clone());
         for id in self.watching.take() {
             old.disconnect(id);
@@ -1443,12 +1531,12 @@ impl Dialog {
             return;
         };
         to.borrow_mut().push(self.here.borrow().clone());
-        self.go(location, false);
+        self.go(&location, false);
     }
 
     fn go_up(self: &Rc<Self>) {
         if let Some(parent) = self.here_folder().and_then(|f| f.parent()) {
-            self.go(Location::Folder(parent), true);
+            self.go(&Location::Folder(parent), true);
         }
     }
 
@@ -1462,18 +1550,18 @@ impl Dialog {
             .filter(|item| item.is_local() && item.exists())
             .take(50)
         {
-            self.add_listed(gio::File::for_uri(&item.uri()));
+            self.add_listed(&gio::File::for_uri(&item.uri()));
         }
     }
 
-    fn add_listed(&self, file: gio::File) {
+    fn add_listed(&self, file: &gio::File) {
         if let Ok(info) = file.query_info(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
-            info.set_attribute_object("standard::file", &file);
+            info.set_attribute_object("standard::file", file);
             self.recent.append(&info);
         }
     }
 
-    fn mount_volume(self: &Rc<Self>, volume: gio::Volume) {
+    fn mount_volume(self: &Rc<Self>, volume: &gio::Volume) {
         let operation = gtk::MountOperation::new(Some(&self.window));
         let weak = Rc::downgrade(self);
         let kept = volume.clone();
@@ -1483,7 +1571,7 @@ impl Dialog {
                 Ok(()) => {
                     dialog.fill_places();
                     if let Some(mount) = kept.get_mount() {
-                        dialog.go(Location::Folder(mount.root()), true);
+                        dialog.go(&Location::Folder(mount.root()), true);
                     }
                 }
                 Err(err) if err.matches(gio::IOErrorEnum::FailedHandled) => {}
@@ -1501,7 +1589,7 @@ impl Dialog {
             match mounted {
                 Ok(()) if mount::is_mounted(&server) => {
                     dialog.fill_places();
-                    dialog.go(Location::Folder(server.location.clone()), true);
+                    dialog.go(&Location::Folder(server.location.clone()), true);
                 }
                 Ok(()) => {}
                 Err(why) => alert::notice(&dialog.window, &format!("無法掛載「{}」", server.name), Some(&why)),
@@ -1565,7 +1653,7 @@ impl Dialog {
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(dialog) = weak.upgrade() {
-                    dialog.go(location.clone(), true);
+                    dialog.go(&location, true);
                 }
             });
             self.crumbs.append(&button);
@@ -1747,14 +1835,14 @@ impl Dialog {
             home().join(typed)
         };
         if path.is_dir() {
-            self.go(Location::Folder(gio::File::for_path(&path)), true);
+            self.go(&Location::Folder(gio::File::for_path(&path)), true);
             return;
         }
         let parent = path.parent().filter(|p| p.is_dir());
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
         match (parent, name) {
             (Some(parent), Some(name)) if path.exists() || self.request.mode == Mode::Save => {
-                self.go(Location::Folder(gio::File::for_path(parent)), true);
+                self.go(&Location::Folder(gio::File::for_path(parent)), true);
                 if self.request.mode == Mode::Save {
                     self.name.set_text(&name);
                 } else {
@@ -1880,7 +1968,7 @@ impl Dialog {
         };
         if is_dir(&info) {
             if let Some(file) = info_file(&info) {
-                self.go(Location::Folder(file), true);
+                self.go(&Location::Folder(file), true);
             }
         } else if self.choosable(&info) {
             self.selection.select_item(position, true);
@@ -1900,7 +1988,7 @@ impl Dialog {
                     if let [info] = chosen.as_slice() {
                         if is_dir(info) {
                             if let Some(file) = info_file(info) {
-                                self.go(Location::Folder(file), true);
+                                self.go(&Location::Folder(file), true);
                             }
                             return;
                         }
@@ -1911,7 +1999,7 @@ impl Dialog {
                 } else {
                     chosen.iter().filter_map(info_file).collect()
                 };
-                self.finish(RESPONSE_OK, files.iter().map(|f| f.uri().to_string()).collect());
+                self.finish(RESPONSE_OK, &files.iter().map(|f| f.uri().to_string()).collect::<Vec<_>>());
             }
             Mode::SaveFiles => {
                 let Some(folder) = self.here_folder() else { return };
@@ -1922,14 +2010,14 @@ impl Dialog {
                     .filter(|name| folder.child(name).query_exists(gio::Cancellable::NONE))
                     .cloned()
                     .collect();
-                let uris = self
+                let uris: Vec<String> = self
                     .request
                     .files
                     .iter()
                     .map(|name| folder.child(name).uri().to_string())
                     .collect();
                 if taken.is_empty() {
-                    self.finish(RESPONSE_OK, uris);
+                    self.finish(RESPONSE_OK, &uris);
                 } else {
                     self.ask_replace(&taken, uris);
                 }
@@ -1941,7 +2029,7 @@ impl Dialog {
                 if target.query_exists(gio::Cancellable::NONE) {
                     self.ask_replace(&[name], vec![target.uri().to_string()]);
                 } else {
-                    self.finish(RESPONSE_OK, vec![target.uri().to_string()]);
+                    self.finish(RESPONSE_OK, &[target.uri().to_string()]);
                 }
             }
         }
@@ -1961,7 +2049,7 @@ impl Dialog {
             "取代",
             move || {
                 if let Some(dialog) = weak.upgrade() {
-                    dialog.finish(RESPONSE_OK, uris);
+                    dialog.finish(RESPONSE_OK, &uris);
                 }
             },
         );
@@ -1980,7 +2068,7 @@ impl Dialog {
                 let Some(dialog) = weak.upgrade() else { return };
                 let new = folder.child(&name);
                 match new.make_directory(gio::Cancellable::NONE) {
-                    Ok(()) => dialog.go(Location::Folder(new), true),
+                    Ok(()) => dialog.go(&Location::Folder(new), true),
                     Err(err) => alert::notice(&dialog.window, "無法建立檔案夾", Some(err.message())),
                 }
             },
@@ -1988,13 +2076,13 @@ impl Dialog {
     }
 
     /// Answers the portal and closes the window.
-    fn finish(&self, response: u32, uris: Vec<String>) {
+    fn finish(&self, response: u32, uris: &[String]) {
         self.reply(response, uris);
         self.window.close();
     }
 
     /// Answers the portal, once.
-    fn reply(&self, response: u32, uris: Vec<String>) {
+    fn reply(&self, response: u32, uris: &[String]) {
         let Some(reply) = self.reply.borrow_mut().take() else {
             return;
         };

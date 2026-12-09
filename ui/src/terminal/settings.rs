@@ -43,7 +43,7 @@ thread_local! {
 
 /// Brings up the settings window at `section`, and in it what `detail` names, opening it when it is not open.
 pub fn open(section: Section, detail: Option<&str>) {
-    let open = WINDOW.with_borrow(|open| open.clone());
+    let open = WINDOW.with_borrow(Option::clone);
     let (window, page) = match open {
         Some((window, page)) => {
             page.show_section(section);
@@ -1260,7 +1260,7 @@ pub fn scheme_tiles(chosen: Option<&str>, picked: impl Fn(&str) + 'static) -> gt
         }
     }
     tiles.connect_selected_children_changed(move |tiles| {
-        let Some(index) = tiles.selected_children().first().map(|child| child.index()) else {
+        let Some(index) = tiles.selected_children().first().map(gtk::prelude::FlowBoxChildExt::index) else {
             return;
         };
         if let Some(scheme) = theme::all_schemes().get(index as usize) {

@@ -134,10 +134,16 @@ impl QuickLook {
             index: Cell::new(0),
             shown: RefCell::new(String::new()),
         });
-        previous.connect_clicked(on!(&look, |q, _b| q.turn(-1)));
-        next.connect_clicked(on!(&look, |q, _b| q.turn(1)));
-        look.open.connect_clicked(on!(&look, |q, _b| q.open_shown()));
-        look.window.connect_hide(on!(&look, |q, _w| {
+        look.connect_controls(&previous, &next);
+        look
+    }
+
+    /// Paging, opening, closing and the keys, wired to the window and its buttons.
+    fn connect_controls(self: &Rc<Self>, previous: &gtk::Button, next: &gtk::Button) {
+        previous.connect_clicked(on!(self, |q, _b| q.turn(-1)));
+        next.connect_clicked(on!(self, |q, _b| q.turn(1)));
+        self.open.connect_clicked(on!(self, |q, _b| q.open_shown()));
+        self.window.connect_hide(on!(self, |q, _w| {
             q.video.set_media_stream(None::<&gtk::MediaStream>);
             q.shown.replace(String::new());
             if let Some(content) = q.window.content() {
@@ -145,7 +151,7 @@ impl QuickLook {
             }
         }));
         let keys = gtk::EventControllerKey::new();
-        let weak = Rc::downgrade(&look);
+        let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, _| {
             let Some(look) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -158,8 +164,7 @@ impl QuickLook {
             }
             glib::Propagation::Stop
         });
-        look.window.add_controller(keys);
-        look
+        self.window.add_controller(keys);
     }
 
     /// Opens on `chosen`: paging through them when there are several.
@@ -229,7 +234,7 @@ impl QuickLook {
             self.open.set_label(&format!("以「{}」打開", app.display_name()));
         }
         self.show_other(info);
-        let Some(path) = file.as_ref().and_then(|f| f.path()) else {
+        let Some(path) = file.as_ref().and_then(gio::prelude::FileExt::path) else {
             return;
         };
         if content_type.starts_with("image/") || content_type == "application/pdf" {
@@ -277,7 +282,7 @@ impl QuickLook {
                     )
                     .ok()
                 })
-                .map_or(0, |children| children.count());
+                .map_or(0, Iterator::count);
             format!("{kind} · {count} 個項目")
         } else {
             format!("{kind} · {}", glib::format_size(info.size() as u64))

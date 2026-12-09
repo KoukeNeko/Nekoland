@@ -91,7 +91,7 @@ impl Window {
         };
         let profile = self.selected_page().and_then(|page| page.profile());
         let after = self.tab_view.selected_page();
-        let page = self.open_tab(Some(path.clone()), profile.as_deref(), after.as_ref());
+        let page = self.open_tab(Some(&path), profile.as_deref(), after.as_ref());
         let pane = page.and_then(|page| page.focused_pane());
         if let (Some(pane), Some(command)) = (pane, worktree::setup_command(&path)) {
             pane.send(&command);

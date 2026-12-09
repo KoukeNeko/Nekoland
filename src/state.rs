@@ -224,6 +224,8 @@ pub struct Nekoland {
 }
 
 impl Nekoland {
+    // Most of it is the one struct literal that names each field of the state once.
+    #[allow(clippy::too_many_lines)]
     pub fn new(event_loop: &mut EventLoop<'static, Nekoland>, display: Display<Self>) -> Self {
         let start_time = std::time::Instant::now();
 
@@ -383,7 +385,7 @@ impl Nekoland {
 
     fn init_wayland_listener(
         display: Display<Nekoland>,
-        event_loop: &mut EventLoop<Nekoland>,
+        event_loop: &EventLoop<Nekoland>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();

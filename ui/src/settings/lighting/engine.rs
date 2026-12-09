@@ -174,7 +174,9 @@ impl Tuning {
         let total: f64 = parts.iter().sum();
         let most = 765.0 * self.white.clamp(0.2, 1.0);
         if total > most {
-            parts.iter_mut().for_each(|part| *part *= most / total);
+            for part in &mut parts {
+                *part *= most / total;
+            }
         }
         let of = |letter: u8| parts[match letter {
             b'R' => 0,

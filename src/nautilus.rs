@@ -53,14 +53,14 @@ pub type Answer = (Item, (i32, i32, i32, i32));
 /// Starts the thread that answers.
 pub fn start() -> Asker {
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || serve(receiver));
+    std::thread::spawn(move || serve(&receiver));
     sender
 }
 
 /// An accessible object: the bus name of its program and its path.
 type Node = (String, OwnedObjectPath);
 
-fn serve(questions: Receiver<(Question, Sender<Option<Answer>>)>) {
+fn serve(questions: &Receiver<(Question, Sender<Option<Answer>>)>) {
     let mut asker = Asking::default();
     while let Ok(first) = questions.recv() {
         // Only the newest point matters: the pointer has left the others.

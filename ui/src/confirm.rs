@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let which = arguments.first().map(String::as_str).unwrap_or_default();
     let fixed = |question: &str, consequence: &str, action: &str, command: &[&str]| {
-        let command = command.iter().map(|part| part.to_string()).collect();
+        let command = command.iter().map(ToString::to_string).collect();
         (question.to_string(), consequence.to_string(), action.to_string(), command)
     };
     let (question, consequence, action, command): (String, String, String, Vec<String>) = match which {

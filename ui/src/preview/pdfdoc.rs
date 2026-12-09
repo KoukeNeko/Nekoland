@@ -200,7 +200,7 @@ pub fn has_qpdf() -> bool {
 /// Runs qpdf with `args`, handed over on its standard input, one a line, so the passwords
 /// among them are not in its command line for any user to see. Not in a file: Ubuntu's
 /// AppArmor lets qpdf read little but PDFs.
-fn qpdf(args: Vec<OsString>) -> Result<String, String> {
+fn qpdf(args: &[OsString]) -> Result<String, String> {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
     use std::process::Stdio;
@@ -298,7 +298,7 @@ pub fn rebuild(path: &Path, plan: &[(PathBuf, Option<String>, u32)]) -> Result<(
             args.push(format!("--encryption-file-password={password}").into());
         }
         args.push(to.into());
-        qpdf(args).map(drop)
+        qpdf(&args).map(drop)
     })
 }
 
@@ -310,7 +310,7 @@ pub fn rotate(path: &Path, password: Option<&str>, pages: &[u32], degrees: i32) 
         args.extend(password_arg(password));
         args.push(format!("--rotate={:+}:{list}", degrees).into());
         args.push(to.into());
-        qpdf(args).map(drop)
+        qpdf(&args).map(drop)
     })
 }
 
@@ -320,7 +320,7 @@ pub fn crop(path: &Path, password: Option<&str>, pages: &[u32], place: Place) ->
     let mut json_args: Vec<OsString> = vec!["--json=2".into(), "--json-key=pages".into()];
     json_args.extend(password_arg(password));
     json_args.push(path.into());
-    let listing: serde_json::Value = serde_json::from_str(&qpdf(json_args)?).map_err(|err| err.to_string())?;
+    let listing: serde_json::Value = serde_json::from_str(&qpdf(&json_args)?).map_err(|err| err.to_string())?;
     let objects: Vec<String> = listing["pages"]
         .as_array()
         .map(|pages| pages.iter().filter_map(|page| page["object"].as_str().map(str::to_owned)).collect())
@@ -332,7 +332,7 @@ pub fn crop(path: &Path, password: Option<&str>, pages: &[u32], place: Place) ->
         let mut args: Vec<OsString> = vec!["--json=2".into(), "--json-key=qpdf".into(), format!("--json-object={object}").into()];
         args.extend(password_arg(password));
         args.push(path.into());
-        let dumped: serde_json::Value = serde_json::from_str(&qpdf(args)?).map_err(|err| err.to_string())?;
+        let dumped: serde_json::Value = serde_json::from_str(&qpdf(&args)?).map_err(|err| err.to_string())?;
         let Some(parts) = dumped["qpdf"].as_array() else { continue };
         header = parts.first().cloned().unwrap_or(serde_json::Value::Null);
         let key = format!("obj:{object}");
@@ -375,7 +375,7 @@ pub fn crop(path: &Path, password: Option<&str>, pages: &[u32], place: Place) ->
         args.extend(password_arg(password));
         args.push(format!("--update-from-json={}", patch_path.display()).into());
         args.push(to.into());
-        qpdf(args).map(drop)
+        qpdf(&args).map(drop)
     });
     let _ = std::fs::remove_file(&patch_path);
     result
@@ -412,7 +412,7 @@ pub fn protect(path: &Path, password: Option<&str>, to: &Path, user: &str, owner
         args.push("--".into());
     }
     args.push(to.into());
-    qpdf(args).map(drop)
+    qpdf(&args).map(drop)
 }
 
 /// Writes `path` to `to` smaller, its streams and pictures compressed again, or laid out to
@@ -427,7 +427,7 @@ pub fn compact(path: &Path, password: Option<&str>, to: &Path, smaller: bool, li
         args.push("--linearize".into());
     }
     args.push(to.into());
-    qpdf(args).map(drop)
+    qpdf(&args).map(drop)
 }
 
 /// Writes `path` to `to` in shades of grey, its text and drawing kept as they are, as

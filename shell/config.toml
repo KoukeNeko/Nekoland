@@ -1,8 +1,10 @@
 # An example ~/.config/nekoland/config.toml. The menu bar, the Dock, notifications and
 # the launcher are Nekoland's own; this adds a wallpaper and an input method.
 
+# Drawn by Nekoland's own swaybg, which Settings changes; one started here would stay
+# under it.
+wallpaper = "/usr/share/backgrounds/warty-final-ubuntu.png"
 autostart = [
-    "swaybg -m fill -i /usr/share/backgrounds/warty-final-ubuntu.png",
     # The input method; its keyboard grab and candidate popups go through Wayland.
     "fcitx5 -d --replace",
 ]

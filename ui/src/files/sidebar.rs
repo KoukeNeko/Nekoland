@@ -144,7 +144,7 @@ impl Shown {
         }
         let list = |key: &str| {
             file.string_list("sidebar", key)
-                .map(|items| items.iter().map(|i| i.to_string()).filter(|i| !i.is_empty()).collect())
+                .map(|items| items.iter().map(ToString::to_string).filter(|i| !i.is_empty()).collect())
                 .unwrap_or_default()
         };
         Shown { hidden: list("hidden"), folded: list("folded") }
@@ -205,7 +205,7 @@ mod tests {
 
 /// Every window's sidebar filled again, after what it shows changed.
 pub fn refresh_all() {
-    let windows = crate::WINDOWS.with_borrow(|windows| windows.clone());
+    let windows = crate::WINDOWS.with_borrow(Vec::clone);
     for win in windows {
         win.places_changed();
     }
@@ -406,31 +406,7 @@ impl Sidebar {
                 continue;
             }
             match title {
-                None => {
-                    // Recent stands above the places' heading.
-                    let mut headed = false;
-                    for place in section {
-                        if place_key(&place.location).is_some_and(|key| shown.hides(key)) {
-                            continue;
-                        }
-                        if !matches!(place.location, Location::Recent) {
-                            if !headed {
-                                headed = true;
-                                self.open_section("位置", &shown, &mut targets, &mut headers);
-                            }
-                            if shown.folds("位置") {
-                                continue;
-                            }
-                        }
-                        let to = match place.location {
-                            Location::Recent => Where::Recent,
-                            Location::Folder(file) => Where::Folder(file),
-                            Location::Tag(tag) => Where::Tag(tag),
-                        };
-                        self.add_row(&place.icon, &place.label, None, &to);
-                        targets.push(Target::Go(to));
-                    }
-                }
+                None => self.add_places(section, &shown, &mut targets, &mut headers),
                 Some("書籤") => {
                     // Folded, they are still bookmarks, which stay where they are.
                     for place in &section {
@@ -454,46 +430,7 @@ impl Sidebar {
                         }
                     }
                 }
-                Some("伺服器") => {
-                    if section.is_empty() || !self.open_section("伺服器", &shown, &mut targets, &mut headers) {
-                        continue;
-                    }
-                    for place in section {
-                        let (Location::Folder(file), Some(id)) = (place.location, place.hamasen) else {
-                            continue;
-                        };
-                        let Some(server) = servers.iter().find(|s| s.id == id) else {
-                            continue;
-                        };
-                        if place.mount.is_none() {
-                            let line = self.add_plain_row(&place.icon, &place.label);
-                            if hamasen::connecting(&id) {
-                                line.append(&gtk::Spinner::builder().spinning(true).build());
-                                let cancel = gtk::Button::builder()
-                                    .icon_name("process-stop-symbolic")
-                                    .tooltip_text("取消")
-                                    .css_classes(["flat", "circular", "nf-eject"])
-                                    .valign(gtk::Align::Center)
-                                    .build();
-                                cancel.connect_clicked(move |_| hamasen::cancel(&id));
-                                line.append(&cancel);
-                            }
-                            self.add_server_menu(server);
-                            targets.push(Target::Hamasen(server.clone()));
-                            continue;
-                        }
-                        let to = Where::Folder(file);
-                        self.add_row(&place.icon, &place.label, place.mount.as_ref(), &to);
-                        self.add_server_menu(server);
-                        if self.opening.borrow().as_ref() == Some(&id) {
-                            self.opening.take();
-                            if let Some(pane) = self.win.upgrade().and_then(|w| w.pane()) {
-                                pane.go(to.clone(), true);
-                            }
-                        }
-                        targets.push(Target::Go(to));
-                    }
-                }
+                Some("伺服器") => self.add_servers(section, &servers, &shown, &mut targets, &mut headers),
                 Some(title) => {
                     if section.is_empty() || !self.open_section(title, &shown, &mut targets, &mut headers) {
                         continue;
@@ -544,6 +481,89 @@ impl Sidebar {
         }
     }
 
+    /// The places' section: recent files above its heading, then the home folders and the trash.
+    fn add_places(
+        self: &Rc<Self>,
+        section: Vec<browse::Place>,
+        shown: &Shown,
+        targets: &mut Vec<Target>,
+        headers: &mut Vec<(i32, &'static str)>,
+    ) {
+        // Recent stands above the places' heading.
+        let mut headed = false;
+        for place in section {
+            if place_key(&place.location).is_some_and(|key| shown.hides(key)) {
+                continue;
+            }
+            if !matches!(place.location, Location::Recent) {
+                if !headed {
+                    headed = true;
+                    self.open_section("位置", shown, targets, headers);
+                }
+                if shown.folds("位置") {
+                    continue;
+                }
+            }
+            let to = match place.location {
+                Location::Recent => Where::Recent,
+                Location::Folder(file) => Where::Folder(file),
+                Location::Tag(tag) => Where::Tag(tag),
+            };
+            self.add_row(&place.icon, &place.label, None, &to);
+            targets.push(Target::Go(to));
+        }
+    }
+
+    /// The servers' section: each server mounted, or a row that connects it while it is not.
+    fn add_servers(
+        self: &Rc<Self>,
+        section: Vec<browse::Place>,
+        servers: &[Server],
+        shown: &Shown,
+        targets: &mut Vec<Target>,
+        headers: &mut Vec<(i32, &'static str)>,
+    ) {
+        if section.is_empty() || !self.open_section("伺服器", shown, targets, headers) {
+            return;
+        }
+        for place in section {
+            let (Location::Folder(file), Some(id)) = (place.location, place.hamasen) else {
+                continue;
+            };
+            let Some(server) = servers.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            if place.mount.is_none() {
+                let line = self.add_plain_row(&place.icon, &place.label);
+                if hamasen::connecting(&id) {
+                    line.append(&gtk::Spinner::builder().spinning(true).build());
+                    let cancel = gtk::Button::builder()
+                        .icon_name("process-stop-symbolic")
+                        .tooltip_text("取消")
+                        .css_classes(["flat", "circular", "nf-eject"])
+                        .valign(gtk::Align::Center)
+                        .build();
+                    cancel.connect_clicked(move |_| hamasen::cancel(&id));
+                    line.append(&cancel);
+                }
+                self.add_server_menu(server);
+                targets.push(Target::Hamasen(server.clone()));
+                continue;
+            }
+            let to = Where::Folder(file);
+            self.add_row(&place.icon, &place.label, place.mount.as_ref(), &to);
+            self.add_server_menu(server);
+            if self.opening.borrow().as_ref() == Some(&id) {
+                self.opening.take();
+                if let Some(pane) = self.win.upgrade().and_then(|w| w.pane()) {
+                    pane.go(to.clone(), true);
+                }
+            }
+            targets.push(Target::Go(to));
+        }
+    }
+
+
     /// A row that goes somewhere: taking drops when it is a folder, with its drive's eject
     /// button, and its own menu when it is a bookmark.
     fn add_row(self: &Rc<Self>, icon: &gio::Icon, label: &str, mount: Option<&gio::Mount>, to: &Where) {
@@ -582,120 +602,8 @@ impl Sidebar {
         let Some(row) = line.parent() else { return };
         if let Where::Folder(folder) = to {
             if folder.path().is_some() {
-                let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY | gdk::DragAction::MOVE);
-                drop.set_types(&[gdk::FileList::static_type(), BookmarkDrag::static_type()]);
-                let edge: Rc<Cell<Option<Edge>>> = Rc::default();
-                {
-                    let (weak, folder, edge, row) = (Rc::downgrade(self), folder.clone(), edge.clone(), row.downgrade());
-                    drop.connect_motion(move |target, _, y| {
-                        let (Some(sidebar), Some(row)) = (weak.upgrade(), row.upgrade()) else {
-                            return gdk::DragAction::empty();
-                        };
-                        let is_bookmark = sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder));
-                        let opens = sidebar.items.borrow().iter().any(|b| b.equal(&folder));
-                        let reordering = target.current_drop().is_some_and(|drop| is_reorder(&drop));
-                        let height = f64::from(row.height().max(1));
-                        // Over a bookmark's top or bottom, or anywhere on it for a bookmark
-                        // being moved or one that is a file, goes between bookmarks; the rest
-                        // of it, into the folder.
-                        let between = reordering || opens;
-                        let near = match y / height {
-                            at if at < EDGE_SHARE || (between && at < 0.5) => Some(Edge::Above),
-                            _ if between => Some(Edge::Below),
-                            at if at > 1.0 - EDGE_SHARE => Some(Edge::Below),
-                            _ => None,
-                        }
-                        .filter(|_| is_bookmark);
-                        edge.set(near);
-                        row.remove_css_class("nf-insert-above");
-                        row.remove_css_class("nf-insert-below");
-                        match near {
-                            Some(Edge::Above) => row.add_css_class("nf-insert-above"),
-                            Some(Edge::Below) => row.add_css_class("nf-insert-below"),
-                            None => {}
-                        }
-                        match (near, reordering) {
-                            (Some(_), _) => gdk::DragAction::COPY,
-                            (None, true) => gdk::DragAction::empty(),
-                            (None, false) => ops::drop_action(target),
-                        }
-                    });
-                }
-                {
-                    let (edge, row) = (edge.clone(), row.downgrade());
-                    drop.connect_leave(move |_| {
-                        edge.set(None);
-                        if let Some(row) = row.upgrade() {
-                            row.remove_css_class("nf-insert-above");
-                            row.remove_css_class("nf-insert-below");
-                        }
-                    });
-                }
-                {
-                    let (weak, into, edge) = (Rc::downgrade(self), folder.clone(), edge.clone());
-                    drop.connect_drop(move |target, value, _, _| {
-                        let Some(sidebar) = weak.upgrade() else { return false };
-                        match edge.take() {
-                            Some(at) => {
-                                // The bookmark after where it goes, as a bookmark goes before one.
-                                let before = match at {
-                                    Edge::Above => Some(into.clone()),
-                                    Edge::Below => {
-                                        let bookmarks = sidebar.bookmarks.borrow();
-                                        let here = bookmarks.iter().position(|b| b.equal(&into));
-                                        here.and_then(|i| bookmarks.get(i + 1)).cloned()
-                                    }
-                                };
-                                sidebar.place(value, before.as_ref())
-                            }
-                            None => {
-                                let Ok(list) = value.get::<gdk::FileList>() else {
-                                    return false;
-                                };
-                                ops::drop_into(&list.files(), &into, target);
-                                true
-                            }
-                        }
-                    });
-                }
-                // A bookmark: dragged to another place among them, or out of the sidebar to
-                // take it off, as the Finder's are.
-                let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY).build();
-                // How many folders the Dock kept as the drag began: one more after it, and the
-                // Dock took the bookmark, which then stays.
-                let docked = Rc::new(Cell::new(0));
-                {
-                    let (weak, folder, row, docked) = (Rc::downgrade(self), folder.clone(), row.downgrade(), docked.clone());
-                    source.connect_prepare(move |source, x, y| {
-                        let (sidebar, row) = (weak.upgrade()?, row.upgrade()?);
-                        if !sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder)) {
-                            return None;
-                        }
-                        docked.set(dock_folders());
-                        source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
-                        // The folder, for the Dock, under a type only it and the sidebar read.
-                        let uri = format!("{}\r\n", folder.uri());
-                        Some(gdk::ContentProvider::new_union(&[
-                            gdk::ContentProvider::for_value(&BookmarkDrag(folder.clone()).to_value()),
-                            gdk::ContentProvider::for_bytes(BOOKMARK_MIME, &glib::Bytes::from_owned(uri.into_bytes())),
-                            gdk::ContentProvider::for_bytes(VANISHES_MIME, &glib::Bytes::from_static(b"")),
-                        ]))
-                    });
-                }
-                {
-                    let (win, folder) = (self.win.clone(), folder.clone());
-                    // Nothing but the sidebar takes a bookmark, so a drag let go elsewhere is
-                    // cancelled; Wayland says so as an error, never as no target.
-                    source.connect_drag_cancel(move |_, _, reason| {
-                        if reason != gdk::DragCancelReason::UserCancelled && dock_folders() <= docked.get() {
-                            if let Some(win) = win.upgrade() {
-                                ops::remove_bookmark(&win, &folder);
-                            }
-                        }
-                        false
-                    });
-                }
-                row.add_controller(source);
+                let (drop, edge) = self.folder_drop(folder, &row);
+                self.add_bookmark_drag(folder, &row);
                 let (to, win, near) = (to.clone(), self.win.clone(), edge);
                 crate::pane::spring(
                     &drop,
@@ -723,6 +631,129 @@ impl Sidebar {
             });
             row.add_controller(click);
         }
+    }
+
+    /// What a folder's row takes: drops into the folder, or between bookmarks over a bookmark's
+    /// edges; with where between them a drop is headed.
+    fn folder_drop(self: &Rc<Self>, folder: &gio::File, row: &gtk::Widget) -> (gtk::DropTarget, Rc<Cell<Option<Edge>>>) {
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        drop.set_types(&[gdk::FileList::static_type(), BookmarkDrag::static_type()]);
+        let edge: Rc<Cell<Option<Edge>>> = Rc::default();
+        {
+            let (weak, folder, edge, row) = (Rc::downgrade(self), folder.clone(), edge.clone(), row.downgrade());
+            drop.connect_motion(move |target, _, y| {
+                let (Some(sidebar), Some(row)) = (weak.upgrade(), row.upgrade()) else {
+                    return gdk::DragAction::empty();
+                };
+                let is_bookmark = sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder));
+                let opens = sidebar.items.borrow().iter().any(|b| b.equal(&folder));
+                let reordering = target.current_drop().is_some_and(|drop| is_reorder(&drop));
+                let height = f64::from(row.height().max(1));
+                // Over a bookmark's top or bottom, or anywhere on it for a bookmark
+                // being moved or one that is a file, goes between bookmarks; the rest
+                // of it, into the folder.
+                let between = reordering || opens;
+                let near = match y / height {
+                    at if at < EDGE_SHARE || (between && at < 0.5) => Some(Edge::Above),
+                    _ if between => Some(Edge::Below),
+                    at if at > 1.0 - EDGE_SHARE => Some(Edge::Below),
+                    _ => None,
+                }
+                .filter(|_| is_bookmark);
+                edge.set(near);
+                row.remove_css_class("nf-insert-above");
+                row.remove_css_class("nf-insert-below");
+                match near {
+                    Some(Edge::Above) => row.add_css_class("nf-insert-above"),
+                    Some(Edge::Below) => row.add_css_class("nf-insert-below"),
+                    None => {}
+                }
+                match (near, reordering) {
+                    (Some(_), _) => gdk::DragAction::COPY,
+                    (None, true) => gdk::DragAction::empty(),
+                    (None, false) => ops::drop_action(target),
+                }
+            });
+        }
+        {
+            let (edge, row) = (edge.clone(), row.downgrade());
+            drop.connect_leave(move |_| {
+                edge.set(None);
+                if let Some(row) = row.upgrade() {
+                    row.remove_css_class("nf-insert-above");
+                    row.remove_css_class("nf-insert-below");
+                }
+            });
+        }
+        {
+            let (weak, into, edge) = (Rc::downgrade(self), folder.clone(), edge.clone());
+            drop.connect_drop(move |target, value, _, _| {
+                let Some(sidebar) = weak.upgrade() else { return false };
+                match edge.take() {
+                    Some(at) => {
+                        // The bookmark after where it goes, as a bookmark goes before one.
+                        let before = match at {
+                            Edge::Above => Some(into.clone()),
+                            Edge::Below => {
+                                let bookmarks = sidebar.bookmarks.borrow();
+                                let here = bookmarks.iter().position(|b| b.equal(&into));
+                                here.and_then(|i| bookmarks.get(i + 1)).cloned()
+                            }
+                        };
+                        sidebar.place(value, before.as_ref())
+                    }
+                    None => {
+                        let Ok(list) = value.get::<gdk::FileList>() else {
+                            return false;
+                        };
+                        ops::drop_into(&list.files(), &into, target);
+                        true
+                    }
+                }
+            });
+        }
+        (drop, edge)
+    }
+
+    /// A bookmark: dragged to another place among them, or out of the sidebar to take it off, as
+    /// the Finder's are.
+    fn add_bookmark_drag(self: &Rc<Self>, folder: &gio::File, row: &gtk::Widget) {
+        let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY).build();
+        // How many folders the Dock kept as the drag began: one more after it, and the
+        // Dock took the bookmark, which then stays.
+        let docked = Rc::new(Cell::new(0));
+        {
+            let (weak, folder, row, docked) = (Rc::downgrade(self), folder.clone(), row.downgrade(), docked.clone());
+            source.connect_prepare(move |source, x, y| {
+                let (sidebar, row) = (weak.upgrade()?, row.upgrade()?);
+                if !sidebar.bookmarks.borrow().iter().any(|b| b.equal(&folder)) {
+                    return None;
+                }
+                docked.set(dock_folders());
+                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&row))), x as i32, y as i32);
+                // The folder, for the Dock, under a type only it and the sidebar read.
+                let uri = format!("{}\r\n", folder.uri());
+                Some(gdk::ContentProvider::new_union(&[
+                    gdk::ContentProvider::for_value(&BookmarkDrag(folder.clone()).to_value()),
+                    gdk::ContentProvider::for_bytes(BOOKMARK_MIME, &glib::Bytes::from_owned(uri.into_bytes())),
+                    gdk::ContentProvider::for_bytes(VANISHES_MIME, &glib::Bytes::from_static(b"")),
+                ]))
+            });
+        }
+        {
+            let (win, folder) = (self.win.clone(), folder.clone());
+            // Nothing but the sidebar takes a bookmark, so a drag let go elsewhere is
+            // cancelled; Wayland says so as an error, never as no target.
+            source.connect_drag_cancel(move |_, _, reason| {
+                if reason != gdk::DragCancelReason::UserCancelled && dock_folders() <= docked.get() {
+                    if let Some(win) = win.upgrade() {
+                        ops::remove_bookmark(&win, &folder);
+                    }
+                }
+                false
+            });
+        }
+        row.add_controller(source);
     }
 
     /// Puts what a drop between bookmarks brought before `before`: a bookmark moved, or the

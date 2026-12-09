@@ -539,39 +539,7 @@ impl Panel {
                         draw_valued_slider(&cr, &colors, shown.dark, *area, level);
                         continue;
                     };
-                    cr.save().ok();
-                    if let Some((x, y, w, h)) = apps {
-                        cr.rectangle(x, y, w, h);
-                        cr.clip();
-                    }
-                    draw_slider(&cr, &colors, shown.dark, (x, center, w), level);
-                    // Beside the name's line and the slider's, the icon; on the name's, the
-                    // value at the well's padding.
-                    let (left, name_center) = (x - f64::from(KNOB), center - 22.0);
-                    let icon = f64::from(APP_ICON);
-                    let (icon_x, icon_y) = (left - 10.0 - icon, center - 10.0 - icon / 2.0);
-                    match faces.get(index).and_then(|(_, icon)| icon.as_ref()) {
-                        Some(picture) => {
-                            cr.save().ok();
-                            cr.translate(icon_x, icon_y);
-                            crate::stacks::paint_fitted(&cr, picture, icon, 1.0);
-                            cr.restore().ok();
-                        }
-                        None => {
-                            draw_well(&cr, &colors, rect(icon_x as i32, icon_y as i32, APP_ICON, APP_ICON), f64::from(radius::INNER));
-                            draw_icon(&cr, "audio-x-generic-symbolic", icon_x + 6.0, center - 10.0, colors.ink_3);
-                        }
-                    }
-                    let value = value_layout(&cr, &format!("{:.0}%", level * 100.0));
-                    let (value_width, value_height) = value.pixel_size();
-                    let right = f64::from(WIDTH - PADDING - 12);
-                    cr.set_source_rgb(colors.ink_3.0, colors.ink_3.1, colors.ink_3.2);
-                    cr.move_to(right - f64::from(value_width), name_center - f64::from(value_height) / 2.0);
-                    pangocairo::functions::show_layout(&cr, &value);
-                    let name = faces.get(index).map_or("", |(name, _)| name.as_str());
-                    let width = right - f64::from(value_width) - 8.0 - left;
-                    show_line(&cr, name, &label, (left, name_center, width), colors.ink);
-                    cr.restore().ok();
+                    draw_app_volume(&cr, &colors, shown.dark, apps, (x, center, w), level, faces.get(index), &label);
                 }
                 Part::Device { input, index } => {
                     let devices = if input { &mixer.sources } else { &mixer.sinks };
@@ -598,11 +566,58 @@ impl Panel {
     }
 }
 
+/// A program's row: its slider, cut off where its well has not opened to, with its icon
+/// beside it and its name and value over it. `face` is its name and icon.
+fn draw_app_volume(
+    cr: &cairo::Context,
+    colors: &crate::menubar::Colors,
+    dark: bool,
+    apps: Option<(f64, f64, f64, f64)>,
+    (x, center, w): (f64, f64, f64),
+    level: f64,
+    face: Option<&(String, Option<ImageSurface>)>,
+    label: &pango::FontDescription,
+) {
+    cr.save().ok();
+    if let Some((x, y, w, h)) = apps {
+        cr.rectangle(x, y, w, h);
+        cr.clip();
+    }
+    draw_slider(cr, colors, dark, (x, center, w), level);
+    // Beside the name's line and the slider's, the icon; on the name's, the
+    // value at the well's padding.
+    let (left, name_center) = (x - f64::from(KNOB), center - 22.0);
+    let icon = f64::from(APP_ICON);
+    let (icon_x, icon_y) = (left - 10.0 - icon, center - 10.0 - icon / 2.0);
+    match face.and_then(|(_, icon)| icon.as_ref()) {
+        Some(picture) => {
+            cr.save().ok();
+            cr.translate(icon_x, icon_y);
+            crate::stacks::paint_fitted(cr, picture, icon, 1.0);
+            cr.restore().ok();
+        }
+        None => {
+            draw_well(cr, colors, rect(icon_x as i32, icon_y as i32, APP_ICON, APP_ICON), f64::from(radius::INNER));
+            draw_icon(cr, "audio-x-generic-symbolic", icon_x + 6.0, center - 10.0, colors.ink_3);
+        }
+    }
+    let value = value_layout(cr, &format!("{:.0}%", level * 100.0));
+    let (value_width, value_height) = value.pixel_size();
+    let right = f64::from(WIDTH - PADDING - 12);
+    cr.set_source_rgb(colors.ink_3.0, colors.ink_3.1, colors.ink_3.2);
+    cr.move_to(right - f64::from(value_width), name_center - f64::from(value_height) / 2.0);
+    pangocairo::functions::show_layout(cr, &value);
+    let name = face.map_or("", |(name, _)| name.as_str());
+    let width = right - f64::from(value_width) - 8.0 - left;
+    show_line(cr, name, label, (left, name_center, width), colors.ink);
+    cr.restore().ok();
+}
+
 impl Nekoland {
     /// Whether a slider of the sound is being dragged, in its panel or the control center.
     pub(crate) fn sound_dragging(&self) -> bool {
         self.menu_bar.sound_panel().is_some_and(Panel::dragging)
-            || self.menu_bar.control().is_some_and(|control| control.dragging())
+            || self.menu_bar.control().is_some_and(super::control::ControlCenter::dragging)
     }
 
     /// The bar's own sound item after the mixer changed here, ahead of the sound server.

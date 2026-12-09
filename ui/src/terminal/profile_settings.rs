@@ -124,7 +124,8 @@ fn list(all: &[Profile], editing: &Editing, rerender: &Rerender) -> Vec<gtk::Wid
 /// A new profile of the default one's program, named the first `設定檔 N` not taken; its name.
 fn add_profile() -> String {
     let all = profiles::all();
-    let name = (1..)
+    // One more number than there are profiles holds a free one.
+    let name = (1..=all.len() + 1)
         .map(|number| format!("{} {number}", tr(NEW_NAME)))
         .find(|name| all.iter().all(|profile| profile.name != *name))
         .unwrap_or_else(|| tr(NEW_NAME).to_string());
@@ -283,7 +284,7 @@ fn name_row(profile: &Profile, editing: &Editing, rerender: &Rerender) -> gtk::L
             let found = profiles::named(Some(&old));
             let (old, renamed) = (old.clone(), new.clone());
             change(move |config| {
-                edit_config(config, &old, found, |profile| profile.name = renamed.clone());
+                edit_config(config, &old, found, |profile| profile.name.clone_from(&renamed));
                 if config.default_profile == old {
                     config.default_profile = renamed;
                 }

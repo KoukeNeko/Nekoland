@@ -166,8 +166,16 @@ impl Facts {
             format!("{kind} · {}", glib::format_size(info.size() as u64))
         });
 
-        // Its tags, and adding one.
-        for tag in tags::of(&info) {
+        self.show_tags(&info, folder_info.is_none(), win);
+        self.show_rows(&info, file.as_ref(), uri);
+        if folder_info.is_none() {
+            self.add_actions(std::slice::from_ref(&info), win);
+        }
+    }
+
+    /// Its tags, and a button to add one when `taggable`.
+    fn show_tags(&self, info: &gio::FileInfo, taggable: bool, win: &Weak<Window>) {
+        for tag in tags::of(info) {
             let chip = gtk::Box::builder()
                 .spacing(GAP / 2)
                 .css_classes(["nf-chip"])
@@ -181,7 +189,7 @@ impl Facts {
             );
             self.tags.append(&chip);
         }
-        if folder_info.is_none() {
+        if taggable {
             self.tags.append(
                 &gtk::MenuButton::builder()
                     .label("加入標籤")
@@ -190,9 +198,12 @@ impl Facts {
                     .build(),
             );
         }
+    }
 
+    /// The rows of its dates, where it was before the trash, and a picture's size and camera.
+    fn show_rows(&self, info: &gio::FileInfo, file: Option<&gio::File>, uri: String) {
         let local = |time: Option<glib::DateTime>| time.and_then(|t| t.to_local().ok());
-        let created = pane::created(&info);
+        let created = pane::created(info);
         let modified = local(info.modification_date_time());
         let accessed = info
             .attribute_uint64("time::access")
@@ -245,17 +256,14 @@ impl Facts {
             add("原本位置", orig.to_string());
         }
         let content_type = info.content_type().map(|t| t.to_string()).unwrap_or_default();
-        let path = file.as_ref().and_then(|f| f.path());
+        let path = file.and_then(gio::prelude::FileExt::path);
         if let (true, Some(path)) = (content_type.starts_with("image/"), &path) {
             if let Some((_, width, height)) = Pixbuf::file_info(path) {
                 add("尺寸", format!("{width} × {height}"));
             }
             if self.exif {
-                self.read_exif(path.clone(), uri.clone(), row);
+                self.read_exif(path.clone(), uri, row);
             }
-        }
-        if folder_info.is_none() {
-            self.add_actions(std::slice::from_ref(&info), win);
         }
     }
 

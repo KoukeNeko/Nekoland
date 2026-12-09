@@ -256,6 +256,234 @@ pub struct Pane {
     tag_walk: RefCell<Option<search::Walk>>,
 }
 
+/// The list and the icons, and the box the columns are laid in, sideways in its scroller.
+fn file_views() -> (gtk::ColumnView, gtk::GridView, gtk::Box, gtk::ScrolledWindow) {
+    let column_view = gtk::ColumnView::builder()
+        .show_column_separators(false)
+        .enable_rubberband(true)
+        .css_classes(["nf-list"])
+        .build();
+    rubberband_from_space(column_view.upcast_ref());
+    let grid = gtk::GridView::builder()
+        .min_columns(2)
+        .max_columns(24)
+        .enable_rubberband(true)
+        .css_classes(["nf-grid"])
+        .build();
+    rubberband_from_space(grid.upcast_ref());
+    let columns_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    // On the view's colour past the last column too, as the other views are.
+    let columns_scroller = gtk::ScrolledWindow::builder()
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["view"])
+        .child(&columns_box)
+        .build();
+    (column_view, grid, columns_box, columns_scroller)
+}
+
+/// The gallery: the picture large, a strip of all of them, and what it is.
+fn gallery_parts() -> (gtk::Picture, gtk::Image, gtk::ListView, Facts, gtk::Box) {
+    let stage = gtk::Picture::builder()
+        .content_fit(gtk::ContentFit::Contain)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let stage_icon = gtk::Image::builder().pixel_size(192).vexpand(true).build();
+    let stage_stack = gtk::Stack::new();
+    stage_stack.add_named(&stage, Some("picture"));
+    stage_stack.add_named(&stage_icon, Some("icon"));
+    let strip = gtk::ListView::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .css_classes(["nf-strip"])
+        .build();
+    let gallery_facts = Facts::new(false, true);
+    let gallery_main = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let stage_frame = gtk::Box::builder()
+        .margin_top(EDGE)
+        .margin_bottom(EDGE)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .vexpand(true)
+        .build();
+    stage_frame.append(&stage_stack);
+    gallery_main.append(&stage_frame);
+    gallery_main.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    gallery_main.append(
+        &gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&strip)
+            .build(),
+    );
+    let gallery = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    gallery_main.set_hexpand(true);
+    gallery.append(&gallery_main);
+    gallery.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    gallery_facts.root.set_width_request(272);
+    gallery.append(&crate::preview::scrolled_facts(&gallery_facts));
+    (stage, stage_icon, strip, gallery_facts, gallery)
+}
+
+/// The views, one shown at a time, and the line said where there are no files to show.
+fn view_stack(
+    grid: &gtk::GridView,
+    column_view: &gtk::ColumnView,
+    columns_scroller: &gtk::ScrolledWindow,
+    gallery: &gtk::Box,
+) -> (gtk::Stack, gtk::Label) {
+    let status = gtk::Label::builder()
+        .css_classes(["dim-label", "nf-status"])
+        .build();
+    let views = gtk::Stack::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(120)
+        // As narrow as the view shown can be, not as the widest of them all: the gallery,
+        // with its facts beside it, held every view to 513 points.
+        .hhomogeneous(false)
+        .css_classes(["view"])
+        .build();
+    views.add_named(&crate::browse::scrolled(grid), Some("icons"));
+    // Sideways too, as Windows' details are: in a third of a small display the columns
+    // are wider than the window, and held to their width they held the window to it.
+    views.add_named(&gtk::ScrolledWindow::builder().child(column_view).build(), Some("list"));
+    views.add_named(columns_scroller, Some("columns"));
+    views.add_named(gallery, Some("gallery"));
+    views.add_named(&status, Some("status"));
+    (views, status)
+}
+
+/// Above the files while searching: where, and narrowed to what.
+fn search_scope() -> (gtk::Revealer, gtk::ToggleButton, gtk::ToggleButton, gtk::Box) {
+    let everywhere = gtk::ToggleButton::with_label("這台電腦");
+    let this_folder = gtk::ToggleButton::builder().group(&everywhere).build();
+    let scope_buttons = gtk::Box::builder().css_classes(["linked"]).build();
+    scope_buttons.append(&everywhere);
+    scope_buttons.append(&this_folder);
+    let chips = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+    let add_condition = gtk::MenuButton::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("加入條件")
+        .css_classes(["flat"])
+        .menu_model(&conditions_menu())
+        .build();
+    let scope_bar = gtk::Box::builder()
+        .spacing(GAP)
+        .margin_top(GAP)
+        .margin_bottom(GAP)
+        .margin_start(EDGE)
+        .margin_end(EDGE)
+        .build();
+    scope_bar.append(&scope_buttons);
+    scope_bar.append(&chips);
+    scope_bar.append(&add_condition);
+    let scope_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    scope_box.append(&scope_bar);
+    scope_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let scope = gtk::Revealer::builder()
+        .child(&scope_box)
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(200)
+        .build();
+    (scope, everywhere, this_folder, chips)
+}
+
+/// The preview at the side.
+fn preview_side(shown: bool) -> (gtk::Box, Facts) {
+    let facts = Facts::new(true, false);
+    let preview_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    preview_box.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    facts.root.set_width_request(272);
+    preview_box.append(&crate::preview::scrolled_facts(&facts));
+    // Shown or hidden outright: a revealer shut here keeps the pane's width, blank.
+    preview_box.set_visible(shown);
+    (preview_box, facts)
+}
+
+/// The path at the bottom, how many there are, and how large icons are.
+fn path_bar_parts(icon_size: i32) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Scale, gtk::Entry, gtk::Stack) {
+    let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let count = gtk::Label::builder()
+        .css_classes(["dim-label", "numeric", "nf-small"])
+        .build();
+    let zoom = gtk::Scale::with_range(gtk::Orientation::Horizontal, ICON_SIZES.0, ICON_SIZES.1, 8.0);
+    zoom.set_width_request(96);
+    zoom.set_value(icon_size as f64);
+    let path_bar = gtk::Box::builder()
+        .spacing(GAP)
+        .margin_start(EDGE - CRUMB_PAD)
+        .margin_end(EDGE)
+        .css_classes(["nf-pathbar"])
+        .build();
+    // The crumbs, or, once the bar is pressed where no crumb is, the real path to type
+    // over, as Windows' address bar does.
+    let path_entry = gtk::Entry::builder()
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .css_classes(["nf-small", "nf-path-entry"])
+        .build();
+    let path_stack = gtk::Stack::builder().hexpand(true).hhomogeneous(false).build();
+    path_stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .child(&crumbs)
+            .hexpand(true)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .build(),
+        Some("crumbs"),
+    );
+    path_stack.add_named(&path_entry, Some("entry"));
+    path_bar.append(&path_stack);
+    path_bar.append(&count);
+    path_bar.append(&zoom);
+    (path_bar, crumbs, count, zoom, path_entry, path_stack)
+}
+
+/// A picture of what the views showed last, over them, and its fading out.
+fn fade_parts() -> (gtk::Picture, adw::TimedAnimation) {
+    let fade = gtk::Picture::builder()
+        .can_target(false)
+        .content_fit(gtk::ContentFit::Fill)
+        .visible(false)
+        .build();
+    let fading = adw::TimedAnimation::new(
+        &fade,
+        1.0,
+        0.0,
+        150,
+        adw::PropertyAnimationTarget::new(&fade, "opacity"),
+    );
+    fading.set_easing(adw::Easing::EaseOutCubic);
+    fading.connect_done(|fading| {
+        if let Some(fade) = fading.widget().downcast_ref::<gtk::Picture>() {
+            fade.set_visible(false);
+            fade.set_paintable(None::<&gdk::Paintable>);
+        }
+    });
+    (fade, fading)
+}
+
+/// The pane's widget: the search's scope over the views and the preview, and the path bar under them.
+fn pane_root(
+    views: &gtk::Stack,
+    fade: &gtk::Picture,
+    preview_box: &gtk::Box,
+    scope: &gtk::Revealer,
+    path_bar: &gtk::Box,
+) -> gtk::Box {
+    let fading_over = gtk::Overlay::builder().child(views).build();
+    fading_over.add_overlay(fade);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.append(&fading_over);
+    body.append(preview_box);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(scope);
+    root.append(&body);
+    root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    root.append(path_bar);
+    root
+}
+
 impl Pane {
     pub fn new(win: &Rc<Window>, at: Where) -> Rc<Pane> {
         let prefs = win.prefs.borrow();
@@ -286,193 +514,14 @@ impl Pane {
         };
         let tree_selection = gtk::MultiSelection::new(Some(tree));
 
-        let column_view = gtk::ColumnView::builder()
-            .show_column_separators(false)
-            .enable_rubberband(true)
-            .css_classes(["nf-list"])
-            .build();
-        rubberband_from_space(column_view.upcast_ref());
-        let grid = gtk::GridView::builder()
-            .min_columns(2)
-            .max_columns(24)
-            .enable_rubberband(true)
-            .css_classes(["nf-grid"])
-            .build();
-        rubberband_from_space(grid.upcast_ref());
-        let columns_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        // On the view's colour past the last column too, as the other views are.
-        let columns_scroller = gtk::ScrolledWindow::builder()
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .css_classes(["view"])
-            .child(&columns_box)
-            .build();
-
-        // The gallery: the picture large, a strip of all of them, and what it is.
-        let stage = gtk::Picture::builder()
-            .content_fit(gtk::ContentFit::Contain)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        let stage_icon = gtk::Image::builder().pixel_size(192).vexpand(true).build();
-        let stage_stack = gtk::Stack::new();
-        stage_stack.add_named(&stage, Some("picture"));
-        stage_stack.add_named(&stage_icon, Some("icon"));
-        let strip = gtk::ListView::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .css_classes(["nf-strip"])
-            .build();
-        let gallery_facts = Facts::new(false, true);
-        let gallery_main = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let stage_frame = gtk::Box::builder()
-            .margin_top(EDGE)
-            .margin_bottom(EDGE)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .vexpand(true)
-            .build();
-        stage_frame.append(&stage_stack);
-        gallery_main.append(&stage_frame);
-        gallery_main.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        gallery_main.append(
-            &gtk::ScrolledWindow::builder()
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .child(&strip)
-                .build(),
-        );
-        let gallery = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        gallery_main.set_hexpand(true);
-        gallery.append(&gallery_main);
-        gallery.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        gallery_facts.root.set_width_request(272);
-        gallery.append(&crate::preview::scrolled_facts(&gallery_facts));
-
-        let status = gtk::Label::builder()
-            .css_classes(["dim-label", "nf-status"])
-            .build();
-        let views = gtk::Stack::builder()
-            .vexpand(true)
-            .hexpand(true)
-            .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(120)
-            // As narrow as the view shown can be, not as the widest of them all: the gallery,
-            // with its facts beside it, held every view to 513 points.
-            .hhomogeneous(false)
-            .css_classes(["view"])
-            .build();
-        views.add_named(&crate::browse::scrolled(&grid), Some("icons"));
-        // Sideways too, as Windows' details are: in a third of a small display the columns
-        // are wider than the window, and held to their width they held the window to it.
-        views.add_named(&gtk::ScrolledWindow::builder().child(&column_view).build(), Some("list"));
-        views.add_named(&columns_scroller, Some("columns"));
-        views.add_named(&gallery, Some("gallery"));
-        views.add_named(&status, Some("status"));
-
-        // Above the files while searching: where, and narrowed to what.
-        let everywhere = gtk::ToggleButton::with_label("這台電腦");
-        let this_folder = gtk::ToggleButton::builder().group(&everywhere).build();
-        let scope_buttons = gtk::Box::builder().css_classes(["linked"]).build();
-        scope_buttons.append(&everywhere);
-        scope_buttons.append(&this_folder);
-        let chips = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
-        let add_condition = gtk::MenuButton::builder()
-            .icon_name("list-add-symbolic")
-            .tooltip_text("加入條件")
-            .css_classes(["flat"])
-            .menu_model(&conditions_menu())
-            .build();
-        let scope_bar = gtk::Box::builder()
-            .spacing(GAP)
-            .margin_top(GAP)
-            .margin_bottom(GAP)
-            .margin_start(EDGE)
-            .margin_end(EDGE)
-            .build();
-        scope_bar.append(&scope_buttons);
-        scope_bar.append(&chips);
-        scope_bar.append(&add_condition);
-        let scope_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        scope_box.append(&scope_bar);
-        scope_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let scope = gtk::Revealer::builder()
-            .child(&scope_box)
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(200)
-            .build();
-
-        // The preview at the side.
-        let facts = Facts::new(true, false);
-        let preview_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        preview_box.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        facts.root.set_width_request(272);
-        preview_box.append(&crate::preview::scrolled_facts(&facts));
-        // Shown or hidden outright: a revealer shut here keeps the pane's width, blank.
-        preview_box.set_visible(prefs.preview);
-
-        // The path at the bottom, how many there are, and how large icons are.
-        let crumbs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let count = gtk::Label::builder()
-            .css_classes(["dim-label", "numeric", "nf-small"])
-            .build();
-        let zoom = gtk::Scale::with_range(gtk::Orientation::Horizontal, ICON_SIZES.0, ICON_SIZES.1, 8.0);
-        zoom.set_width_request(96);
-        zoom.set_value(prefs.icon_size as f64);
-        let path_bar = gtk::Box::builder()
-            .spacing(GAP)
-            .margin_start(EDGE - CRUMB_PAD)
-            .margin_end(EDGE)
-            .css_classes(["nf-pathbar"])
-            .build();
-        // The crumbs, or, once the bar is pressed where no crumb is, the real path to type
-        // over, as Windows' address bar does.
-        let path_entry = gtk::Entry::builder()
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .css_classes(["nf-small", "nf-path-entry"])
-            .build();
-        let path_stack = gtk::Stack::builder().hexpand(true).hhomogeneous(false).build();
-        path_stack.add_named(
-            &gtk::ScrolledWindow::builder()
-                .child(&crumbs)
-                .hexpand(true)
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .hscrollbar_policy(gtk::PolicyType::External)
-                .build(),
-            Some("crumbs"),
-        );
-        path_stack.add_named(&path_entry, Some("entry"));
-        path_bar.append(&path_stack);
-        path_bar.append(&count);
-        path_bar.append(&zoom);
-
-        let fade = gtk::Picture::builder()
-            .can_target(false)
-            .content_fit(gtk::ContentFit::Fill)
-            .visible(false)
-            .build();
-        let fading = adw::TimedAnimation::new(
-            &fade,
-            1.0,
-            0.0,
-            150,
-            adw::PropertyAnimationTarget::new(&fade, "opacity"),
-        );
-        fading.set_easing(adw::Easing::EaseOutCubic);
-        fading.connect_done(|fading| {
-            if let Some(fade) = fading.widget().downcast_ref::<gtk::Picture>() {
-                fade.set_visible(false);
-                fade.set_paintable(None::<&gdk::Paintable>);
-            }
-        });
-        let fading_over = gtk::Overlay::builder().child(&views).build();
-        fading_over.add_overlay(&fade);
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&fading_over);
-        body.append(&preview_box);
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.append(&scope);
-        root.append(&body);
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&path_bar);
+        let (column_view, grid, columns_box, columns_scroller) = file_views();
+        let (stage, stage_icon, strip, gallery_facts, gallery) = gallery_parts();
+        let (views, status) = view_stack(&grid, &column_view, &columns_scroller, &gallery);
+        let (scope, everywhere, this_folder, chips) = search_scope();
+        let (preview_box, facts) = preview_side(prefs.preview);
+        let (path_bar, crumbs, count, zoom, path_entry, path_stack) = path_bar_parts(prefs.icon_size);
+        let (fade, fading) = fade_parts();
+        let root = pane_root(&views, &fade, &preview_box, &scope, &path_bar);
 
         let pane = Rc::new(Pane {
             win: Rc::downgrade(win),
@@ -486,7 +535,7 @@ impl Pane {
             shown,
             filtered,
             sorter,
-            sorted: sorted.clone(),
+            sorted,
             flat,
             tree_selection,
             expandable,
@@ -532,6 +581,11 @@ impl Pane {
             results_filling: Cell::new(0),
         });
         drop(prefs);
+        Pane::finish(pane, &strip, at)
+    }
+
+    /// Makes the pane's columns, whose cells hold it weakly, sets up its views and goes to `at`.
+    fn finish(pane: Rc<Pane>, strip: &gtk::ListView, at: Where) -> Rc<Pane> {
         // The columns are made with the pane, whose cells hold it weakly.
         let pane = {
             let mut pane = Rc::try_unwrap(pane).ok().expect("nothing holds the pane yet");
@@ -544,7 +598,7 @@ impl Pane {
         };
         pane.finish_columns();
         pane.set_up_grid();
-        pane.set_up_strip(&strip);
+        pane.set_up_strip(strip);
         pane.connect();
         pane.set_view(pane.view.get());
         pane.go(at, false);
@@ -746,7 +800,7 @@ impl Pane {
             pane.bars.borrow_mut().push(bar.downgrade());
             let expander = gtk::TreeExpander::builder().child(&line).build();
             item.set_child(Some(&expander));
-            pane.set_up_item(&expander.clone().upcast(), item);
+            pane.set_up_item(&expander.upcast(), item);
         });
         let weak = Rc::downgrade(self);
         factory.connect_bind(move |_, item| {
@@ -992,6 +1046,46 @@ impl Pane {
         }
         widget.add_controller(middle);
 
+        self.set_up_drag(widget, &item);
+
+        let drop = gtk::DropTarget::new(
+            gdk::FileList::static_type(),
+            gdk::DragAction::COPY | gdk::DragAction::MOVE,
+        );
+        ops::prefer_move(&drop);
+        let folder_of = {
+            let item = item;
+            move || {
+                let item = item.upgrade()?;
+                let info = list_item_info(&item)?;
+                is_dir(&info).then(|| info_file(&info)).flatten()
+            }
+        };
+        let folder_of = Rc::new(folder_of);
+        {
+            let folder_of = folder_of.clone();
+            // Replaces GTK's own check of what is dragged, so it is made here too.
+            drop.connect_accept(move |_, drop| {
+                drop.formats().contains_type(gdk::FileList::static_type())
+                    && folder_of().is_some_and(|f| f.path().is_some() && !ops::dragged_onto_itself(drop, &f))
+            });
+        }
+        {
+            let folder_of = folder_of.clone();
+            drop.connect_drop(move |target, value, _, _| {
+                let (Ok(list), Some(folder)) = (value.get::<gdk::FileList>(), folder_of()) else {
+                    return false;
+                };
+                ops::drop_into(&list.files(), &folder, target);
+                true
+            });
+        }
+        self.spring(&drop, widget, move || folder_of().map(Where::Folder));
+        widget.add_controller(drop);
+    }
+
+    /// An item dragged: what is chosen goes, with it under the pointer and how many in a badge when there are several.
+    fn set_up_drag(self: &Rc<Self>, widget: &gtk::Widget, item: &glib::WeakRef<gtk::ListItem>) {
         let drag = gtk::DragSource::builder()
             .actions(gdk::DragAction::COPY | gdk::DragAction::MOVE)
             .build();
@@ -1049,41 +1143,6 @@ impl Pane {
             });
         }
         widget.add_controller(drag);
-
-        let drop = gtk::DropTarget::new(
-            gdk::FileList::static_type(),
-            gdk::DragAction::COPY | gdk::DragAction::MOVE,
-        );
-        ops::prefer_move(&drop);
-        let folder_of = {
-            let item = item.clone();
-            move || {
-                let item = item.upgrade()?;
-                let info = list_item_info(&item)?;
-                is_dir(&info).then(|| info_file(&info)).flatten()
-            }
-        };
-        let folder_of = Rc::new(folder_of);
-        {
-            let folder_of = folder_of.clone();
-            // Replaces GTK's own check of what is dragged, so it is made here too.
-            drop.connect_accept(move |_, drop| {
-                drop.formats().contains_type(gdk::FileList::static_type())
-                    && folder_of().is_some_and(|f| f.path().is_some() && !ops::dragged_onto_itself(drop, &f))
-            });
-        }
-        {
-            let folder_of = folder_of.clone();
-            drop.connect_drop(move |target, value, _, _| {
-                let (Ok(list), Some(folder)) = (value.get::<gdk::FileList>(), folder_of()) else {
-                    return false;
-                };
-                ops::drop_into(&list.files(), &folder, target);
-                true
-            });
-        }
-        self.spring(&drop, widget, move || folder_of().map(Where::Folder));
-        widget.add_controller(drop);
     }
 
     /// Opens a folder a drag waits over in this tab.
@@ -1102,34 +1161,7 @@ impl Pane {
     }
 
     fn connect(self: &Rc<Self>) {
-        // A press on the path bar that no crumb takes shows the real path; the crumbs come
-        // back once it is gone to, given up with Escape, or left.
-        let press = gtk::GestureClick::new();
-        press.connect_released(on!(self, |p, _g, _n, _x, _y| p.edit_path()));
-        self.path_stack.add_controller(press);
-        self.path_entry.connect_activate(on!(self, |p, entry| {
-            if !p.go_typed(&entry.text()) {
-                entry.add_css_class("error");
-            }
-        }));
-        self.path_entry.connect_changed(|entry| entry.remove_css_class("error"));
-        {
-            let weak = Rc::downgrade(self);
-            let keys = gtk::EventControllerKey::new();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                if key != gdk::Key::Escape {
-                    return glib::Propagation::Proceed;
-                }
-                if let Some(pane) = weak.upgrade() {
-                    pane.path_stack.set_visible_child_name("crumbs");
-                }
-                glib::Propagation::Stop
-            });
-            self.path_entry.add_controller(keys);
-        }
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(on!(self, |p, _f| p.path_stack.set_visible_child_name("crumbs")));
-        self.path_entry.add_controller(focus);
+        self.connect_path_bar();
         {
             let weak = Rc::downgrade(self);
             self.shown.set_filter_func(move |item| {
@@ -1195,23 +1227,62 @@ impl Pane {
             .connect_toggled(on!(self, |p, b| if b.is_active() {
                 p.restart_search(|s| s.everywhere = false)
             }));
+        self.connect_conditions();
+        self.connect_backgrounds();
+    }
 
-        // The search's conditions, as the menu at the scope bar sets them.
+    /// The path bar: a press where no crumb is shows the real path, and the crumbs come back once it is left.
+    fn connect_path_bar(self: &Rc<Self>) {
+        // A press on the path bar that no crumb takes shows the real path; the crumbs come
+        // back once it is gone to, given up with Escape, or left.
+        let press = gtk::GestureClick::new();
+        press.connect_released(on!(self, |p, _g, _n, _x, _y| p.edit_path()));
+        self.path_stack.add_controller(press);
+        self.path_entry.connect_activate(on!(self, |p, entry| {
+            if !p.go_typed(&entry.text()) {
+                entry.add_css_class("error");
+            }
+        }));
+        self.path_entry.connect_changed(|entry| entry.remove_css_class("error"));
+        {
+            let weak = Rc::downgrade(self);
+            let keys = gtk::EventControllerKey::new();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key != gdk::Key::Escape {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(pane) = weak.upgrade() {
+                    pane.path_stack.set_visible_child_name("crumbs");
+                }
+                glib::Propagation::Stop
+            });
+            self.path_entry.add_controller(keys);
+        }
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(on!(self, |p, _f| p.path_stack.set_visible_child_name("crumbs")));
+        self.path_entry.add_controller(focus);
+    }
+
+    /// The search's conditions, as the menu at the scope bar sets them.
+    fn connect_conditions(self: &Rc<Self>) {
         let actions = gio::SimpleActionGroup::new();
         let kind = gio::SimpleAction::new("kind", Some(glib::VariantTy::INT32));
         kind.connect_activate(on!(self, |p, _a, value| {
-            let kind = value.and_then(|v| v.get::<i32>()).map(|k| k as usize);
+            let kind = value.and_then(glib::Variant::get::<i32>).map(|k| k as usize);
             p.restart_search(|s| s.kind = kind);
         }));
         let since = gio::SimpleAction::new("since", Some(glib::VariantTy::INT32));
         since.connect_activate(on!(self, |p, _a, value| {
-            let since = value.and_then(|v| v.get::<i32>()).map(|k| k as usize);
+            let since = value.and_then(glib::Variant::get::<i32>).map(|k| k as usize);
             p.restart_search(|s| s.since = since);
         }));
         actions.add_action(&kind);
         actions.add_action(&since);
         self.root.insert_action_group("pane", Some(&actions));
+    }
 
+    /// The space around the items: a right click there opens the folder's own menu, and what is dropped there goes into the folder.
+    fn connect_backgrounds(self: &Rc<Self>) {
         // A right click on nothing: the folder's own menu.
         for view in [
             self.grid.clone().upcast::<gtk::Widget>(),
@@ -1279,18 +1350,18 @@ impl Pane {
             return;
         }
         if remember {
-            let from = self.here.replace(to.clone());
+            let from = self.here.replace(to);
             self.back.borrow_mut().push(from);
             self.forward.borrow_mut().clear();
         } else {
-            self.here.replace(to.clone());
+            self.here.replace(to);
         }
         self.search.replace(None);
         self.tag_walk.replace(None);
         self.scope.set_reveal_child(false);
         self.expandable.set(true);
-        match &to {
-            Where::Folder(file) => self.set_directory(listing(file, ATTRIBUTES)),
+        match &self.here() {
+            Where::Folder(file) => self.set_directory(&listing(file, ATTRIBUTES)),
             Where::Recent => {
                 self.crossfade();
                 self.fill_recent();
@@ -1330,7 +1401,7 @@ impl Pane {
 
     /// Lists a folder's files here. Until the first of them are read, the folder before
     /// stays in view, not a frame of nothing, unless the reading takes a while.
-    fn set_directory(self: &Rc<Self>, list: gtk::DirectoryList) {
+    fn set_directory(self: &Rc<Self>, list: &gtk::DirectoryList) {
         let old = self.directory.replace(list.clone());
         for id in self.watching.take() {
             old.disconnect(id);
@@ -1546,7 +1617,7 @@ impl Pane {
             }
             roots
         } else {
-            here.iter().filter_map(|f| f.path()).collect()
+            here.iter().filter_map(gio::prelude::FileExt::path).collect()
         };
         self.clear_results();
         let weak = Rc::downgrade(self);
@@ -2272,7 +2343,7 @@ impl Pane {
                 columns
                     .iter()
                     .find(|c| c.scroller.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN))
-                    .or(columns.last())
+                    .or_else(|| columns.last())
                     .map_or_else(|| self.flat.clone().upcast(), |c| c.selection.clone().upcast())
             }
             _ => self.flat.clone().upcast(),
@@ -2329,7 +2400,7 @@ impl Pane {
         }
         let model = self.active_selection();
         // One pass and one change, so choosing thousands of files is not quadratic.
-        let wanted: HashSet<glib::GString> = files.iter().map(|f| f.uri()).collect();
+        let wanted: HashSet<glib::GString> = files.iter().map(gio::prelude::FileExt::uri).collect();
         let all = gtk::Bitset::new_range(0, model.n_items());
         let chosen = gtk::Bitset::new_empty();
         for position in 0..model.n_items() {
@@ -2383,7 +2454,7 @@ impl Pane {
         }
         let first = (0..n)
             .find(|&i| model.is_selected(i as u32))
-            .unwrap_or(-by.signum());
+            .unwrap_or_else(|| -by.signum());
         let next = (first + by).clamp(0, n - 1);
         model.select_item(next as u32, true);
         match self.view.get() {
@@ -2405,7 +2476,7 @@ impl Pane {
         if removed == 0 || added == 0 {
             return;
         }
-        let chosen: HashSet<glib::GString> = self.chosen_files.borrow().iter().map(|f| f.uri()).collect();
+        let chosen: HashSet<glib::GString> = self.chosen_files.borrow().iter().map(gio::prelude::FileExt::uri).collect();
         if chosen.is_empty() {
             return;
         }
@@ -2597,7 +2668,7 @@ impl Pane {
             }
         }
         self.bars.borrow_mut().retain(|bar| bar.upgrade().is_some());
-        for bar in self.bars.borrow().iter().filter_map(|b| b.upgrade()) {
+        for bar in self.bars.borrow().iter().filter_map(glib::WeakRef::upgrade) {
             if bar.widget_name() == uri {
                 self.show_job(&bar);
             }
@@ -2622,7 +2693,7 @@ impl Pane {
 /// Whether (`x`, `y`) of a view is on one of its items rather than the space around them.
 fn on_item(view: &gtk::Widget, x: f64, y: f64) -> bool {
     view.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|picked| {
-        std::iter::successors(Some(picked), |w| w.parent())
+        std::iter::successors(Some(picked), gtk::prelude::WidgetExt::parent)
             .take_while(|w| w != view)
             .any(|w| matches!(w.css_name().as_str(), "child" | "row"))
     })
@@ -2747,7 +2818,7 @@ fn item_info(item: glib::Object) -> Option<gio::FileInfo> {
 /// Chooses these files in a column, and nothing else there, once its folder has been read.
 fn choose_when_read(list: &gtk::DirectoryList, selection: &gtk::MultiSelection, files: &[gio::File]) {
     let choose = {
-        let files: HashSet<glib::GString> = files.iter().map(|f| f.uri()).collect();
+        let files: HashSet<glib::GString> = files.iter().map(gio::prelude::FileExt::uri).collect();
         let selection = selection.downgrade();
         move || {
             let Some(selection) = selection.upgrade() else {
@@ -2799,7 +2870,7 @@ thread_local! {
 pub fn file_at(window: &gtk::Window, x: f64, y: f64) -> Option<(PathBuf, gtk::graphene::Rect)> {
     let picked = window.pick(x, y, gtk::PickFlags::DEFAULT)?;
     let (widget, item) =
-        std::iter::successors(Some(picked), |widget| widget.parent()).find_map(|widget| {
+        std::iter::successors(Some(picked), gtk::prelude::WidgetExt::parent).find_map(|widget| {
             let item = ITEM_WIDGETS.with_borrow(|all| {
                 all.iter()
                     .find(|(shown, _)| shown.upgrade().as_ref() == Some(&widget))
@@ -2808,7 +2879,7 @@ pub fn file_at(window: &gtk::Window, x: f64, y: f64) -> Option<(PathBuf, gtk::gr
             Some((widget, item))
         })?;
     let path = info_file(&list_item_info(&item)?)?.path()?;
-    let row = std::iter::successors(Some(widget), |widget| widget.parent())
+    let row = std::iter::successors(Some(widget), gtk::prelude::WidgetExt::parent)
         .find(|widget| widget.parent().is_some_and(|parent| parent.is::<gtk::ListBase>()))?;
     Some((path, row.compute_bounds(window)?))
 }
@@ -2897,7 +2968,7 @@ pub fn group_of(info: &gio::FileInfo, group: Group, now: &glib::DateTime) -> (u3
     let titled = |rank: u32, title: &str| (rank, title.to_owned());
     match group {
         Group::None => titled(0, ""),
-        Group::Kind if is_dir(info) => titled(0, "檔案夾"),
+        Group::Kind | Group::Size if is_dir(info) => titled(0, "檔案夾"),
         Group::Kind => (1, kind_label(info)),
         Group::Modified => {
             let Some(when) = info.modification_date_time() else {
@@ -2926,7 +2997,6 @@ pub fn group_of(info: &gio::FileInfo, group: Group, now: &glib::DateTime) -> (u3
                     |(rank, (_, title))| titled(rank as u32, title),
                 )
         }
-        Group::Size if is_dir(info) => titled(0, "檔案夾"),
         Group::Size => {
             const KB: i64 = 1024;
             let size = info.size();

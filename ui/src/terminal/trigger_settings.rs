@@ -34,11 +34,11 @@ type Open = Rc<Cell<Option<usize>>>;
 
 /// The colours of the highlight swatches, for the page's style.
 pub fn css() -> String {
-    HIGHLIGHTS
-        .iter()
-        .enumerate()
-        .map(|(index, colour)| format!(".term-highlight-{index} {{ background: {colour}; }}\n"))
-        .collect()
+    use std::fmt::Write as _;
+    HIGHLIGHTS.iter().enumerate().fold(String::new(), |mut css, (index, colour)| {
+        let _ = writeln!(css, ".term-highlight-{index} {{ background: {colour}; }}");
+        css
+    })
 }
 
 /// The button at the right of the title that opens a new rule.
@@ -220,7 +220,7 @@ fn form(index: usize, rule: &Trigger, saved: bool, open: &Open, rerender: &Reren
     attach(&grid, line, tr("名稱"), &name);
     line += 1;
     let sample = sample_label(rule);
-    attach(&grid, line, tr("符合的文字"), &pattern_line(index, rule, saved, &sample, open, rerender));
+    attach(&grid, line, tr("符合的文字"), &pattern_line(index, rule, saved, sample.as_ref(), open, rerender));
     line += 1;
     if let Some(sample) = sample {
         grid.attach(&sample, 1, line, 1, 1);
@@ -256,7 +256,7 @@ fn pattern_line(
     index: usize,
     rule: &Trigger,
     saved: bool,
-    sample: &Option<gtk::Label>,
+    sample: Option<&gtk::Label>,
     open: &Open,
     rerender: &Rerender,
 ) -> gtk::Box {
@@ -328,7 +328,7 @@ fn commit_pattern(index: usize, saved: bool, field: &gtk::Entry, pattern: String
         match config.triggers.get_mut(index) {
             Some(rule) => {
                 if rule.name.is_empty() || rule.name == rule.pattern {
-                    rule.name = pattern.clone();
+                    rule.name.clone_from(&pattern);
                 }
                 rule.pattern = pattern;
             }

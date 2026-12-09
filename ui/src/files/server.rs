@@ -37,7 +37,7 @@ fn remember(used: &str) {
     let path = recent_path();
     let text: String = remembered(&recent(), used)
         .iter()
-        .map(|s| format!("{s}\n"))
+        .flat_map(|s| [s.as_str(), "\n"])
         .collect();
     if let Err(err) = crate::atomic_write::write_atomic(&path, text) {
         eprintln!("nekoland-files: cannot save {}: {err}", path.display());

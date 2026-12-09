@@ -228,7 +228,7 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
 
     // Set while the switch is made to show xrdp as it is, not turned by the person.
     let showing = Rc::new(Cell::new(false));
-    let show = Rc::new(glib::clone!(
+    let show: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[weak]
         missing,
         #[weak]
@@ -273,6 +273,25 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
         show,
         move |_| show()
     ));
+    connect_xrdp_buttons(&install, &remove, &missing, &service, &show);
+    connect_xrdp_switch(&service, showing, show);
+    session.connect_selected_notify(|row| {
+        if let Err(err) = set_xsession(row.selected() == 0) {
+            eprintln!("~/.xsession: {err}");
+        }
+    });
+    let login = group("遠端登入");
+    if let Some(ssh) = ssh_units() {
+        login.add(&ssh_row(ssh));
+    }
+    sunshine::add_sunshine_rows(&page, &login);
+    page.add(&login);
+    page.add(&file_sharing_group(&page));
+    page
+}
+
+/// Installs xrdp, off until its switch is turned, or removes it.
+fn connect_xrdp_buttons(install: &gtk::Button, remove: &gtk::Button, missing: &adw::ActionRow, service: &adw::SwitchRow, show: &Rc<dyn Fn()>) {
     install.connect_clicked(glib::clone!(
         #[weak]
         missing,
@@ -325,6 +344,10 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
             });
         }
     ));
+}
+
+/// Starts or stops xrdp as its switch is turned, unless the switch is only `showing` it as it is.
+fn connect_xrdp_switch(service: &adw::SwitchRow, showing: Rc<Cell<bool>>, show: Rc<dyn Fn()>) {
     service.connect_active_notify(move |row| {
         if showing.get() {
             return;
@@ -354,19 +377,6 @@ pub(crate) fn sharing_page() -> adw::PreferencesPage {
             }
         }
     });
-    session.connect_selected_notify(|row| {
-        if let Err(err) = set_xsession(row.selected() == 0) {
-            eprintln!("~/.xsession: {err}");
-        }
-    });
-    let login = group("遠端登入");
-    if let Some(ssh) = ssh_units() {
-        login.add(&ssh_row(ssh));
-    }
-    sunshine::add_sunshine_rows(&page, &login);
-    page.add(&login);
-    page.add(&file_sharing_group(&page));
-    page
 }
 
 /// Turns on Samba and shares the Public folder as `$3`, with the account's own
@@ -429,7 +439,7 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
     sharing.add(&shared);
     // Set while the switch is put back to what Samba is.
     let showing = Rc::new(Cell::new(false));
-    let show = Rc::new(glib::clone!(
+    let show: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[weak]
         missing,
         #[weak]
@@ -460,6 +470,44 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
         }
     ));
     show();
+    connect_samba_buttons(&install, &remove, &missing, &service, &show, &user, &share);
+    let page = page.clone();
+    service.connect_active_notify(move |row| {
+        if showing.get() {
+            return;
+        }
+        row.set_sensitive(false);
+        let show = show.clone();
+        if !row.is_active() {
+            let script = format!("set -e\nsystemctl disable --now smbd\n{}", firewall_sync());
+            return as_root("關閉檔案共享", &["sh", "-c", &script], None, move |_| show());
+        }
+        if let Err(err) = std::fs::create_dir_all(&folder) {
+            eprintln!("{}: {err}", folder.display());
+            return show();
+        }
+        let (user, folder, share, page) = (user.clone(), folder.display().to_string(), share.clone(), page.clone());
+        let cancelled: Rc<dyn Fn()> = show.clone();
+        users::ask_password(&page.clone(), "檔案共享密碼", "開啟", cancelled, move |typed| {
+            let script = format!("{SHARE_FOLDER}{}", firewall_sync());
+            let args = ["sh", "-c", script.as_str(), "sh", user.as_str(), folder.as_str(), share.as_str()];
+            as_root("開啟檔案共享", &args, Some(format!("{typed}\n{typed}\n")), move |worked| {
+                if worked {
+                    tell_firewall_unwatched(&page);
+                } else {
+                    alert::notice(&page, "無法開啟檔案共享", None);
+                }
+                show();
+            });
+        });
+    });
+    sharing
+}
+
+/// Installs Samba, off until sharing is turned on, or removes it, with `user`'s `share` first
+/// when it is purged.
+fn connect_samba_buttons(install: &gtk::Button, remove: &gtk::Button, missing: &adw::ActionRow, service: &adw::SwitchRow, show: &Rc<dyn Fn()>, user: &str, share: &str) {
+    let (user, share) = (user.to_string(), share.to_string());
     install.connect_clicked(glib::clone!(
         #[weak]
         missing,
@@ -512,37 +560,6 @@ pub(crate) fn file_sharing_group(page: &adw::PreferencesPage) -> adw::Preference
             });
         }
     ));
-    let page = page.clone();
-    service.connect_active_notify(move |row| {
-        if showing.get() {
-            return;
-        }
-        row.set_sensitive(false);
-        let show = show.clone();
-        if !row.is_active() {
-            let script = format!("set -e\nsystemctl disable --now smbd\n{}", firewall_sync());
-            return as_root("關閉檔案共享", &["sh", "-c", &script], None, move |_| show());
-        }
-        if let Err(err) = std::fs::create_dir_all(&folder) {
-            eprintln!("{}: {err}", folder.display());
-            return show();
-        }
-        let (user, folder, share, page) = (user.clone(), folder.display().to_string(), share.clone(), page.clone());
-        let cancelled: Rc<dyn Fn()> = show.clone();
-        users::ask_password(&page.clone(), "檔案共享密碼", "開啟", cancelled, move |typed| {
-            let script = format!("{SHARE_FOLDER}{}", firewall_sync());
-            let args = ["sh", "-c", script.as_str(), "sh", user.as_str(), folder.as_str(), share.as_str()];
-            as_root("開啟檔案共享", &args, Some(format!("{typed}\n{typed}\n")), move |worked| {
-                if worked {
-                    tell_firewall_unwatched(&page);
-                } else {
-                    alert::notice(&page, "無法開啟檔案共享", None);
-                }
-                show();
-            });
-        });
-    });
-    sharing
 }
 
 /// The units that start OpenSSH's server: a socket where it is started on demand, as Ubuntu

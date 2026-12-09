@@ -28,6 +28,52 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
     });
     style.add(&scheme);
 
+    let glass_look = provider.clone();
+    style.add(&look_row(provider));
+    let scroll_bars = adw::SwitchRow::builder()
+        .title("一律顯示捲軸")
+        .active(interface_setting("overlay-scrolling") == "false")
+        .build();
+    scroll_bars.connect_active_notify(|row| set_interface("overlay-scrolling", &(!row.is_active()).to_string()));
+    style.add(&scroll_bars);
+    page.add(&style);
+
+    page.add(&window_buttons_group(config, provider.clone()));
+
+    let themes = group("");
+    themes.add(&theme_row(config, "圖示主題", "icon_theme", "icon-theme", false));
+    themes.add(&converted_icons_row());
+    themes.add(&own_icons_row());
+    themes.add(&theme_row(config, "游標主題", "cursor_theme", "cursor-theme", true));
+    page.add(&themes);
+
+    let fonts = fonts_page(&glass_look);
+    let bars = glass_group(config, "選單列與 Dock", ("bar", 0.5), |_| {});
+    bars.add(&switch_row(config, "選單列背景", "menu_bar_background"));
+    // GTK's menus and sidebars take their tint from the look, written again as it changes.
+    let glass = glass_group(config, "選單、通知與視窗", ("glass", 0.8), move |opacity| {
+        GLASS_OPACITY.set(opacity);
+        if gtk_look_on() {
+            if let Err(err) = set_gtk_look(true) {
+                eprintln!("GTK look: {err}");
+            }
+            glass_look.load_from_string(&look_for(adw::StyleManager::default().is_dark()));
+        }
+    });
+    let more = group("");
+    more.add(&subpage_row("字型", || UI_FONT.with_borrow(Clone::clone), fonts));
+    more.add(&subpage_row(
+        "毛玻璃",
+        || format!("不透明度 {:.0}%", GLASS_OPACITY.get() * 100.0),
+        page_of_groups(&[bars, glass]),
+    ));
+    page.add(&more);
+    page
+}
+
+/// The switch for Nekoland's look in GTK applications, which Settings takes at once through
+/// `provider`.
+fn look_row(provider: &gtk::CssProvider) -> adw::SwitchRow {
     let look = adw::SwitchRow::builder()
         .title("Nekoland 外觀")
         .subtitle("GTK app 重新開啟後套用")
@@ -39,8 +85,6 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
     }
     let provider = provider.clone();
     let read_at_start = look_read_at_start();
-    let glass_look = provider.clone();
-    let button_look = provider.clone();
     look.connect_active_notify(move |row| {
         let on = row.is_active();
         if let Err(err) = set_gtk_look(on) {
@@ -77,15 +121,11 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
             }
         }
     });
-    style.add(&look);
-    let scroll_bars = adw::SwitchRow::builder()
-        .title("一律顯示捲軸")
-        .active(interface_setting("overlay-scrolling") == "false")
-        .build();
-    scroll_bars.connect_active_notify(|row| set_interface("overlay-scrolling", &(!row.is_active()).to_string()));
-    style.add(&scroll_bars);
-    page.add(&style);
+    look
+}
 
+/// 視窗按鈕: their style, which the look in `button_look` takes at once, and their side.
+fn window_buttons_group(config: &Config, button_look: gtk::CssProvider) -> adw::PreferencesGroup {
     let buttons = group("視窗按鈕");
     let button_style = adw::ComboRow::builder()
         .title("樣式")
@@ -117,37 +157,7 @@ pub(crate) fn appearance_page(config: &Config, provider: &gtk::CssProvider) -> a
         run("gsettings", &["set", WM_PREFERENCES, "button-layout", layout]);
     });
     buttons.add(&side);
-    page.add(&buttons);
-
-    let themes = group("");
-    themes.add(&theme_row(config, "圖示主題", "icon_theme", "icon-theme", false));
-    themes.add(&converted_icons_row());
-    themes.add(&own_icons_row());
-    themes.add(&theme_row(config, "游標主題", "cursor_theme", "cursor-theme", true));
-    page.add(&themes);
-
-    let fonts = fonts_page(&glass_look);
-    let bars = glass_group(config, "選單列與 Dock", ("bar", 0.5), |_| {});
-    bars.add(&switch_row(config, "選單列背景", "menu_bar_background"));
-    // GTK's menus and sidebars take their tint from the look, written again as it changes.
-    let glass = glass_group(config, "選單、通知與視窗", ("glass", 0.8), move |opacity| {
-        GLASS_OPACITY.set(opacity);
-        if gtk_look_on() {
-            if let Err(err) = set_gtk_look(true) {
-                eprintln!("GTK look: {err}");
-            }
-            glass_look.load_from_string(&look_for(adw::StyleManager::default().is_dark()));
-        }
-    });
-    let more = group("");
-    more.add(&subpage_row("字型", || UI_FONT.with_borrow(Clone::clone), fonts));
-    more.add(&subpage_row(
-        "毛玻璃",
-        || format!("不透明度 {:.0}%", GLASS_OPACITY.get() * 100.0),
-        page_of_groups(&[bars, glass]),
-    ));
-    page.add(&more);
-    page
+    buttons
 }
 
 /// A row choosing a theme for Nekoland's `key` and GNOME's `gsetting` together; 預設 leaves

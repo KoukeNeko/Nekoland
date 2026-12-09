@@ -701,9 +701,8 @@ impl Nekoland {
             },
             // Pressing on what is already chosen keeps the rest chosen with it, to drag.
             Some(item) if !selected.contains(&item.path) => *selected = vec![item.path.clone()],
-            Some(_) => {}
             None if !adding => selected.clear(),
-            None => {}
+            Some(_) | None => {}
         }
         if right {
             let entries = match &item {
@@ -840,7 +839,7 @@ impl Nekoland {
             button: BUTTON_LEFT,
             location: from,
         };
-        self.desktop.dragged = paths.clone();
+        self.desktop.dragged.clone_from(&paths);
         self.desktop.drag_from = None;
         self.desktop.drag_start = from;
         self.desktop.flying_back = None;
@@ -1230,7 +1229,7 @@ impl Nekoland {
     }
 
     /// Files copied here, or copied or cut in a file manager, go into the Desktop folder.
-    fn paste_files(&mut self) {
+    fn paste_files(&self) {
         let Some(folder) = desktop_folder() else {
             return;
         };
@@ -1252,7 +1251,6 @@ impl Nekoland {
                 Err(_) => return,
                 Ok(()) => {}
             }
-            let folder = folder.clone();
             // The program writes it when it reads its socket, after this frame's events go out.
             std::thread::spawn(move || {
                 let mut text = String::new();
@@ -1592,52 +1590,66 @@ fn draw_quick_look(
         cr.move_to(16.0, top + 12.0);
         pangocairo::functions::show_layout(&cr, &layout);
     } else {
-        if let Some(icon) = thumbnail.or_else(|| stacks::kind_icon(item, LOOK_ICON, colors.ink)) {
-            let _ = cr.save();
-            cr.translate(20.0, top + 20.0);
-            stacks::paint_fitted(&cr, &icon, f64::from(LOOK_ICON), 1.0);
-            let _ = cr.restore();
-        }
-        let meta = std::fs::metadata(&item.path).ok();
-        let modified = meta
-            .as_ref()
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| gio::glib::DateTime::from_unix_local(since.as_secs() as i64).ok())
-            .and_then(|time| time.format("%Y/%m/%d %H:%M").ok());
-        let size_text = meta
-            .filter(|meta| !meta.is_dir())
-            .map(|meta| gio::glib::format_size(meta.len()));
-        let lines = [
-            Some(gio::content_type_get_description(&item.kind)),
-            size_text,
-            modified,
-        ];
-        let x = f64::from(20 + LOOK_ICON + 20);
-        let width = (size.w - 20 - LOOK_ICON - 40) * pango::SCALE;
-        let name = text::new_layout(&cr);
-        name.set_font_description(Some(&text::font("Semibold 13")));
-        name.set_text(&item.name);
-        name.set_width(width);
-        name.set_ellipsize(pango::EllipsizeMode::Middle);
-        ink(&cr, colors.ink);
-        cr.move_to(x, top + 40.0);
-        pangocairo::functions::show_layout(&cr, &name);
-        let mut y = top + 40.0 + f64::from(name.pixel_extents().1.height()) + 6.0;
-        ink(&cr, colors.ink_3);
-        for line in lines.into_iter().flatten() {
-            let layout = text::new_layout(&cr);
-            layout.set_font_description(Some(&text::font("11")));
-            layout.set_text(&line);
-            layout.set_width(width);
-            layout.set_ellipsize(pango::EllipsizeMode::End);
-            cr.move_to(x, y);
-            pangocairo::functions::show_layout(&cr, &layout);
-            y += f64::from(layout.pixel_extents().1.height()) + 2.0;
-        }
+        paint_look_details(&cr, item, thumbnail, &colors, size.w, top);
     }
     drop(cr);
     text::picture(surface)
+}
+
+/// Quick Look's panel for what is neither a picture nor text, under its title at `top`:
+/// its icon, and beside it its name, kind, size and date.
+fn paint_look_details(
+    cr: &cairo::Context,
+    item: &Item,
+    thumbnail: Option<ImageSurface>,
+    colors: &menubar::Colors,
+    width: i32,
+    top: f64,
+) {
+    let ink = |cr: &cairo::Context, (r, g, b): (f64, f64, f64)| cr.set_source_rgb(r, g, b);
+    if let Some(icon) = thumbnail.or_else(|| stacks::kind_icon(item, LOOK_ICON, colors.ink)) {
+        let _ = cr.save();
+        cr.translate(20.0, top + 20.0);
+        stacks::paint_fitted(cr, &icon, f64::from(LOOK_ICON), 1.0);
+        let _ = cr.restore();
+    }
+    let meta = std::fs::metadata(&item.path).ok();
+    let modified = meta
+        .as_ref()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| gio::glib::DateTime::from_unix_local(since.as_secs() as i64).ok())
+        .and_then(|time| time.format("%Y/%m/%d %H:%M").ok());
+    let size_text = meta
+        .filter(|meta| !meta.is_dir())
+        .map(|meta| gio::glib::format_size(meta.len()));
+    let lines = [
+        Some(gio::content_type_get_description(&item.kind)),
+        size_text,
+        modified,
+    ];
+    let x = f64::from(20 + LOOK_ICON + 20);
+    let width = (width - 20 - LOOK_ICON - 40) * pango::SCALE;
+    let name = text::new_layout(cr);
+    name.set_font_description(Some(&text::font("Semibold 13")));
+    name.set_text(&item.name);
+    name.set_width(width);
+    name.set_ellipsize(pango::EllipsizeMode::Middle);
+    ink(cr, colors.ink);
+    cr.move_to(x, top + 40.0);
+    pangocairo::functions::show_layout(cr, &name);
+    let mut y = top + 40.0 + f64::from(name.pixel_extents().1.height()) + 6.0;
+    ink(cr, colors.ink_3);
+    for line in lines.into_iter().flatten() {
+        let layout = text::new_layout(cr);
+        layout.set_font_description(Some(&text::font("11")));
+        layout.set_text(&line);
+        layout.set_width(width);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+        cr.move_to(x, y);
+        pangocairo::functions::show_layout(cr, &layout);
+        y += f64::from(layout.pixel_extents().1.height()) + 2.0;
+    }
 }
 
 /// Writes files copied or dragged off the desktop in the form `mime_type` asks for, on a
@@ -1679,7 +1691,7 @@ pub fn send_copied(mime_type: &str, paths: &[PathBuf], fd: OwnedFd) {
         .collect();
     let text = match mime_type {
         COPIED_FILES => format!("copy\n{}", uris.join("\n")),
-        URI_LIST => uris.iter().map(|uri| format!("{uri}\r\n")).collect(),
+        URI_LIST => uris.iter().flat_map(|uri| [uri.as_str(), "\r\n"]).collect(),
         _ => paths
             .iter()
             .map(|path| path.to_string_lossy())
@@ -1708,6 +1720,8 @@ fn copy_into(paths: &[PathBuf], folder: &Path) {
 }
 
 /// The first of `未命名檔案夾`, `未命名檔案夾 2`, … not taken in `folder`.
+// A folder holds finitely many names, so the search ends at a free one.
+#[allow(clippy::maybe_infinite_iter)]
 fn new_folder_path(folder: &Path) -> PathBuf {
     (1..)
         .map(|number| match number {
@@ -1784,7 +1798,7 @@ fn draw_items(
     let mut area = items
         .iter()
         .map(|(_, rect)| *rect)
-        .reduce(|area, rect| area.merge(rect))?;
+        .reduce(smithay::utils::Rectangle::merge)?;
     if renaming.is_some() {
         area.size.h += RENAME_ROOM;
     }

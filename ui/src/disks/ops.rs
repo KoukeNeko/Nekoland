@@ -51,7 +51,7 @@ pub struct Step {
 
 impl Step {
     pub fn user(argv: &[&str]) -> Step {
-        Step { argv: argv.iter().map(|arg| arg.to_string()).collect(), ..Step::default() }
+        Step { argv: argv.iter().map(ToString::to_string).collect(), ..Step::default() }
     }
 
     pub fn root(argv: &[&str]) -> Step {

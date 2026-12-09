@@ -341,9 +341,8 @@ impl Tile {
     fn name(&self) -> Option<&str> {
         match self {
             Tile::Apps => Some("應用程式"),
-            Tile::App { name, .. } => Some(name),
+            Tile::App { name, .. } | Tile::Stack { name, .. } => Some(name),
             Tile::Window { title, .. } => Some(title),
-            Tile::Stack { name, .. } => Some(name),
             Tile::Trash { .. } => Some("垃圾桶"),
             Tile::Separator(_) | Tile::Media(_) => None,
         }
@@ -902,6 +901,67 @@ fn draw_badge(cr: &Context, right: f64, top: f64, size: f64, text: &str, dark: b
     pangocairo::functions::show_layout(cr, &layout);
 }
 
+/// The button an open folder's tile becomes, in the icon's place `(x, y, size)`: a chevron
+/// toward the Dock's edge on the fan's pill.
+fn paint_close_chevron(cr: &Context, (ax, ay, size): (f64, f64, f64), alpha: f64, dark: bool) {
+    let (r, g, b) = ink(dark);
+    // Smaller than the icons around it, so it reads as a button rather than an icon.
+    let side = size * 0.6;
+    let (bx, by) = (ax + (size - side) / 2.0, ay + (size - side) / 2.0);
+    text::rounded_rectangle(cr, bx, by, side, side, side * 0.25);
+    let (fill, edge) = if dark {
+        ((0.13, 0.13, 0.15, 0.88), 0.14)
+    } else {
+        ((0.98, 0.98, 0.97, 0.92), 0.5)
+    };
+    cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3 * alpha);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, edge * alpha);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    let (mid, arm) = (bx + side / 2.0, side * 0.16);
+    let top = by + side / 2.0 - arm / 2.0;
+    cr.move_to(mid - arm, top);
+    cr.line_to(mid, top + arm);
+    cr.line_to(mid + arm, top);
+    cr.set_source_rgba(r, g, b, alpha);
+    cr.set_line_width((side * 0.06).max(1.5));
+    cr.set_line_cap(LineCap::Round);
+    cr.set_line_join(LineJoin::Round);
+    let _ = cr.stroke();
+}
+
+/// Rings the tile the keyboard is on and darkens the one dragged files would go to, its
+/// icon at `(x, y, size)` in the Dock's picture.
+fn mark_dock_tile(cr: &Context, (ax, ay, size): (f64, f64, f64), drawn: &Drawn, key: &Key) {
+    let (r, g, b) = ink(drawn.dark);
+    // Where dragged files would go darkens, as on the Mac: only the icon's own
+    // pixels, which are all this picture has there.
+    if drawn.focused.as_ref() == Some(key) {
+        let ring = 1.5;
+        let out = 3.0 + ring / 2.0;
+        text::rounded_rectangle(
+            cr,
+            ax - out,
+            ay - out,
+            size + 2.0 * out,
+            size + 2.0 * out,
+            size * 0.25,
+        );
+        cr.set_source_rgb(r, g, b);
+        cr.set_line_width(ring);
+        let _ = cr.stroke();
+    }
+    if drawn.target.as_ref() == Some(key) {
+        let _ = cr.save();
+        cr.set_operator(Operator::Atop);
+        cr.rectangle(ax, ay, size, size);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+        let _ = cr.fill();
+        let _ = cr.restore();
+    }
+}
+
 /// A name on a small pane of glass, as shown over a pointed-at icon.
 fn label_picture(name: &str, height: i32, radius: i32, points: f64, dark: bool) -> Option<Picture> {
     let font = text::font(&points.to_string());
@@ -929,6 +989,21 @@ fn label_picture(name: &str, height: i32, radius: i32, points: f64, dark: bool) 
     text::picture(surface)
 }
 
+/// The applications of `windows`, each once, in the order their windows come.
+fn window_apps(windows: &mut dyn Iterator<Item = &Window>) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for window in windows.filter(|window| is_managed(window)) {
+        let app_id = window_names(window).1;
+        // Nekoland's own launcher and dialogs are part of the desktop, not applications.
+        let own = [LAUNCHER_APP_ID, CONFIRM_APP_ID, KEYBOARD_APP_ID, SHOT_THUMBNAIL_APP_ID]
+            .contains(&app_id.as_str());
+        if !app_id.is_empty() && !own && !apps.contains(&app_id) {
+            apps.push(app_id);
+        }
+    }
+    apps
+}
+
 impl Nekoland {
     /// The Dock's tiles: all applications, the ones kept, the others running, and the
     /// minimized windows.
@@ -937,49 +1012,11 @@ impl Nekoland {
             .focused_window()
             .filter(is_managed)
             .map(|window| window_names(&window).1);
-        let apps_of = |windows: &mut dyn Iterator<Item = &Window>| {
-            let mut apps: Vec<String> = Vec::new();
-            for window in windows.filter(|window| is_managed(window)) {
-                let app_id = window_names(window).1;
-                // Nekoland's own launcher and dialogs are part of the desktop, not applications.
-                let own = [LAUNCHER_APP_ID, CONFIRM_APP_ID, KEYBOARD_APP_ID, SHOT_THUMBNAIL_APP_ID]
-                    .contains(&app_id.as_str());
-                if !app_id.is_empty() && !own && !apps.contains(&app_id) {
-                    apps.push(app_id);
-                }
-            }
-            apps
-        };
         // What runs at all, for what quit; and what the Dock shows as running.
-        let anywhere = apps_of(&mut self.all_windows());
-        let running = apps_of(&mut self.dock_windows().iter());
+        let anywhere = window_apps(&mut self.all_windows());
+        let running = window_apps(&mut self.dock_windows().iter());
         let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
-        // As the Mac's recent applications: those not kept that ran and were quit, the
-        // latest first, if launchers list them.
-        let mut recents_changed = false;
-        for app_id in std::mem::take(&mut self.dock.was_running) {
-            let quit = !anywhere.iter().any(|now| same(now, &app_id));
-            let kept = self.config.dock.iter().any(|kept| same(kept, &app_id));
-            // Read only for one that quit: this is every frame, and reading it is the disk.
-            let listed = || {
-                gio::DesktopAppInfo::new(&format!("{app_id}.desktop")).is_some_and(|info| info.should_show())
-            };
-            if quit && !kept && listed() {
-                self.dock.recents.retain(|recent| !same(recent, &app_id));
-                self.dock.recents.insert(0, app_id);
-                self.dock.recents.truncate(RECENTS);
-                recents_changed = true;
-            }
-        }
-        if recents_changed {
-            if let Some(path) = config::config_file(RECENTS_FILE) {
-                let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-                    .and_then(|_| std::fs::write(&path, self.dock.recents.join("\n")));
-                if let Err(err) = written {
-                    tracing::warn!("{}: {err}", path.display());
-                }
-            }
-        }
+        self.note_recents(&anywhere);
         self.dock.was_running = anywhere;
         // An application brought forward has been attended to.
         if let Some(launcher) = active
@@ -1051,7 +1088,48 @@ impl Nekoland {
             }
         }
 
-        // The right end: kept folders, minimized windows, and the Trash last.
+        self.push_right_tiles(&mut tiles);
+        // What plays, at the far end.
+        if let Some(face) = self.dock.media_face.clone() {
+            tiles.push(Tile::Separator("media"));
+            tiles.push(Tile::Media(face));
+        }
+        tiles
+    }
+
+    /// As the Mac's recent applications: those not kept that ran and were quit, the
+    /// latest first, if launchers list them. `anywhere` is what runs now; the list is
+    /// written again when it changed.
+    fn note_recents(&mut self, anywhere: &[String]) {
+        let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
+        let mut recents_changed = false;
+        for app_id in std::mem::take(&mut self.dock.was_running) {
+            let quit = !anywhere.iter().any(|now| same(now, &app_id));
+            let kept = self.config.dock.iter().any(|kept| same(kept, &app_id));
+            // Read only for one that quit: this is every frame, and reading it is the disk.
+            let listed = || {
+                gio::DesktopAppInfo::new(&format!("{app_id}.desktop")).is_some_and(|info| info.should_show())
+            };
+            if quit && !kept && listed() {
+                self.dock.recents.retain(|recent| !same(recent, &app_id));
+                self.dock.recents.insert(0, app_id);
+                self.dock.recents.truncate(RECENTS);
+                recents_changed = true;
+            }
+        }
+        if recents_changed {
+            if let Some(path) = config::config_file(RECENTS_FILE) {
+                let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+                    .and_then(|_| std::fs::write(&path, self.dock.recents.join("\n")));
+                if let Err(err) = written {
+                    tracing::warn!("{}: {err}", path.display());
+                }
+            }
+        }
+    }
+
+    /// The Dock's right end: kept folders, minimized windows, and the Trash last.
+    fn push_right_tiles(&mut self, tiles: &mut Vec<Tile>) {
         tiles.push(Tile::Separator("right"));
         for index in 0..self.config.stacks.len() {
             let stack = &self.config.stacks[index];
@@ -1091,12 +1169,6 @@ impl Nekoland {
         tiles.push(Tile::Trash {
             full: self.trash_full(),
         });
-        // What plays, at the far end.
-        if let Some(face) = self.dock.media_face.clone() {
-            tiles.push(Tile::Separator("media"));
-            tiles.push(Tile::Media(face));
-        }
-        tiles
     }
 
     /// What is in a kept folder, read again on a thread when it has changed since it was last
@@ -1365,7 +1437,7 @@ impl Nekoland {
     }
 
     /// Takes what an application said its icon is to show.
-    pub fn dock_launcher(&mut self, sender: String, app_id: String, update: LauncherUpdate) {
+    pub fn dock_launcher(&mut self, sender: String, app_id: &str, update: &LauncherUpdate) {
         let launcher = self.dock.launchers.entry(app_id.to_lowercase()).or_default();
         launcher.sender = sender;
         if let Some(count) = update.count {
@@ -1544,58 +1616,7 @@ impl Nekoland {
             .restoring
             .retain(|(window, _, at)| window.alive() && at.elapsed().as_secs_f64() < MINIMIZE_TIME);
 
-        // A dragged icon leaves its place, and the others of its kind make room where it
-        // would go: kept applications after the button for all of them, folders after the
-        // line at the right end.
-        // One dragged from the grid leaves its place only to take a new one.
-        let mut gap = None;
-        let dragged = match &self.dock.drag {
-            Some(drag) => Some((drag.what.key(), matches!(drag.what, Dragged::Stack { .. }), true)),
-            None => self
-                .dock
-                .incoming
-                .as_ref()
-                .filter(|_| self.apps_shown())
-                .map(|(app_id, _)| (Key::App(app_id.clone()), false, false)),
-        };
-        if let Some((key, stack, leaves)) = dragged {
-            let kept = tiles.clone();
-            tiles.retain(|tile| tile.key() != key);
-            let (start, alike): (usize, fn(&Tile) -> bool) = match stack {
-                false => (1, |tile| matches!(tile, Tile::App { kept: true, .. })),
-                true => (
-                    tiles
-                        .iter()
-                        .position(|tile| *tile == Tile::Separator("right"))
-                        .map_or(tiles.len(), |at| at + 1),
-                    |tile| matches!(tile, Tile::Stack { .. }),
-                ),
-            };
-            let count = tiles[start..].iter().take_while(|tile| alike(tile)).count();
-            let (spans, width) = Self::lay_out(&tiles, None, self.dock_sizes());
-            let slot = match (turned, self.dock_rect_of(width)) {
-                (Some(pos), Some(rect)) if pos.y >= f64::from(rect.loc.y) - REMOVE_DISTANCE => {
-                    let x = pos.x - f64::from(rect.loc.x);
-                    Some(
-                        spans[start..start + count]
-                            .iter()
-                            .filter(|(start, width)| f64::from(start + width / 2) < x)
-                            .count(),
-                    )
-                }
-                _ => None,
-            };
-            gap = slot.map(|slot| slot + start);
-            if let Some(drag) = self.dock.drag.as_mut() {
-                drag.slot = slot;
-            }
-            if let Some((_, incoming)) = self.dock.incoming.as_mut() {
-                *incoming = slot;
-            }
-            if !leaves && slot.is_none() {
-                tiles = kept;
-            }
-        }
+        let gap = self.make_room_for_drag(&mut tiles, turned);
         if self
             .dock
             .tiles
@@ -1623,6 +1644,95 @@ impl Nekoland {
         if (self.dock.shown_width - f64::from(width)).abs() < 0.5 {
             self.dock.shown_width = f64::from(width);
         }
+        self.move_tiles(&tiles, &spans, width, turned, menu_open, dt);
+        self.dock.tiles = tiles;
+        self.dock.spans = spans;
+        self.dock.width = width;
+
+        if menu_open || !self.dock_shown() {
+            self.close_dock_stack();
+            self.close_media_card();
+        }
+        self.refresh_card(dark, now, dt);
+        self.refresh_preview(pointer, dark, menu_open, now);
+        self.refresh_stack(pointer, dark, false);
+        self.refresh_stack(None, dark, true);
+        // A hidden Dock is drawn again as it comes back, against what it last showed.
+        if self.dock_shown() {
+            self.draw_dock(dark, now);
+        }
+        self.dock_badges();
+        self.refresh_dock_popups(dark, menu_open);
+    }
+
+    /// A dragged icon leaves its place, and the others of its kind make room where it
+    /// would go: kept applications after the button for all of them, folders after the
+    /// line at the right end. Returns where the room is among `tiles`.
+    fn make_room_for_drag(&mut self, tiles: &mut Vec<Tile>, turned: Option<Point<f64, Logical>>) -> Option<usize> {
+        // One dragged from the grid leaves its place only to take a new one.
+        let mut gap = None;
+        let dragged = match &self.dock.drag {
+            Some(drag) => Some((drag.what.key(), matches!(drag.what, Dragged::Stack { .. }), true)),
+            None => self
+                .dock
+                .incoming
+                .as_ref()
+                .filter(|_| self.apps_shown())
+                .map(|(app_id, _)| (Key::App(app_id.clone()), false, false)),
+        };
+        if let Some((key, stack, leaves)) = dragged {
+            let kept = tiles.clone();
+            tiles.retain(|tile| tile.key() != key);
+            let (start, alike): (usize, fn(&Tile) -> bool) = match stack {
+                false => (1, |tile| matches!(tile, Tile::App { kept: true, .. })),
+                true => (
+                    tiles
+                        .iter()
+                        .position(|tile| *tile == Tile::Separator("right"))
+                        .map_or(tiles.len(), |at| at + 1),
+                    |tile| matches!(tile, Tile::Stack { .. }),
+                ),
+            };
+            let count = tiles[start..].iter().take_while(|tile| alike(tile)).count();
+            let (spans, width) = Self::lay_out(tiles, None, self.dock_sizes());
+            let slot = match (turned, self.dock_rect_of(width)) {
+                (Some(pos), Some(rect)) if pos.y >= f64::from(rect.loc.y) - REMOVE_DISTANCE => {
+                    let x = pos.x - f64::from(rect.loc.x);
+                    Some(
+                        spans[start..start + count]
+                            .iter()
+                            .filter(|(start, width)| f64::from(start + width / 2) < x)
+                            .count(),
+                    )
+                }
+                _ => None,
+            };
+            gap = slot.map(|slot| slot + start);
+            if let Some(drag) = self.dock.drag.as_mut() {
+                drag.slot = slot;
+            }
+            if let Some((_, incoming)) = self.dock.incoming.as_mut() {
+                *incoming = slot;
+            }
+            if !leaves && slot.is_none() {
+                *tiles = kept;
+            }
+        }
+        gap
+    }
+
+    /// Moves each tile on its way: toward its place across the Dock, lifted or grown by
+    /// how near the pointer is, and its dot toward the size it has.
+    fn move_tiles(
+        &mut self,
+        tiles: &[Tile],
+        spans: &[(i32, i32)],
+        width: i32,
+        turned: Option<Point<f64, Logical>>,
+        menu_open: bool,
+        dt: f64,
+    ) {
+        let approach = 1.0 - (-dt / (MOVE_TIME / 3.0)).exp();
         let hovered_key = self
             .dock
             .hovered
@@ -1674,7 +1784,7 @@ impl Nekoland {
         let old = std::mem::take(&mut self.dock.motions);
         self.dock.motions = tiles
             .iter()
-            .zip(&spans)
+            .zip(spans)
             .map(|(tile, (target, tile_width))| {
                 let key = tile.key();
                 // Magnified icons grow instead of lifting.
@@ -1724,24 +1834,6 @@ impl Nekoland {
                 }
             })
             .collect();
-        self.dock.tiles = tiles;
-        self.dock.spans = spans;
-        self.dock.width = width;
-
-        if menu_open || !self.dock_shown() {
-            self.close_dock_stack();
-            self.close_media_card();
-        }
-        self.refresh_card(dark, now, dt);
-        self.refresh_preview(pointer, dark, menu_open, now);
-        self.refresh_stack(pointer, dark, false);
-        self.refresh_stack(None, dark, true);
-        // A hidden Dock is drawn again as it comes back, against what it last showed.
-        if self.dock_shown() {
-            self.draw_dock(dark, now);
-        }
-        self.dock_badges();
-        self.refresh_dock_popups(dark, menu_open);
     }
 
     /// How big a tile is drawn now, and how solid: smaller while pressed, coming back with
@@ -1825,6 +1917,83 @@ impl Nekoland {
         });
     }
 
+    /// Spring-loading: files held over a folder open it in the file manager, and over an
+    /// application bring its windows forward, where the drag goes on. `target` is the tile
+    /// they are held over.
+    fn spring_load(&mut self, target: Option<Key>) {
+        let held = target.filter(|key| matches!(key, Key::Stack(_) | Key::App(_)));
+        let mut sprung = None;
+        match (&mut self.dock.spring, held) {
+            (Some((was, at, opened)), Some(held)) if *was == held => {
+                if !*opened && at.elapsed().as_secs_f64() >= SPRING_TIME {
+                    *opened = true;
+                    sprung = Some(held);
+                }
+            }
+            (spring, held) => *spring = held.map(|held| (held, Instant::now(), false)),
+        }
+        match sprung {
+            Some(Key::Stack(folder)) => open_path(&folder),
+            Some(Key::App(app_id)) => self.bring_app(&app_id),
+            _ => {}
+        }
+    }
+
+    /// Where each tile is drawn, as `Drawn::placed` keeps it, `offsets` being how far
+    /// magnified icons push each aside.
+    fn placed_tiles(&self, offsets: &[f64]) -> Vec<(i32, u16, u8, u8, u16, u16)> {
+        self.dock
+            .tiles
+            .iter()
+            .zip(&self.dock.motions)
+            .zip(offsets)
+            .map(|((tile, motion), offset)| {
+                let (scale, alpha) = self.tile_scale(tile);
+                (
+                    ((motion.x + offset) * 2.0).round() as i32,
+                    ((motion.lift * LIFT + self.hop(tile)) * 4.0).round() as u16,
+                    (scale * 200.0).round() as u8,
+                    (alpha * 100.0).round() as u8,
+                    (motion.zoom * 1000.0).round() as u16,
+                    (motion.dot * 20.0).round() as u16,
+                )
+            })
+            .collect()
+    }
+
+    /// Draws the Dock's pane `width` long again when what it is drawn as changed. Returns
+    /// `None` when there was no picture to draw it in.
+    fn draw_dock_pane(&mut self, width: i32, dark: bool, s: Sizes) -> Option<()> {
+        let (glass, side) = (self.config.dock_glass, self.config.dock_position);
+        let turn = |long: i32, high: i32| match side {
+            DockPosition::Bottom => (long, high),
+            _ => (high, long),
+        };
+        let pane_drawn = (width, dark, glass, side, s.height, s.radius);
+        // Whatever forgot what was drawn, as a change of scale, forgets the pane too.
+        if self.dock.drawn.is_none()
+            || self.dock.pane_drawn != Some(pane_drawn)
+            || self.dock.picture.is_none()
+        {
+            let (pane_width, pane_height) = turn(width.max(1), s.height);
+            let pane = text::canvas(pane_width, pane_height).ok()?;
+            if let Ok(cr) = Context::new(&pane) {
+                // Without glass under it, its tint is the more solid one, to read on.
+                paint_pane(
+                    &cr,
+                    f64::from(pane_width),
+                    f64::from(pane_height),
+                    f64::from(s.radius),
+                    dark,
+                    if glass { Tier::Bar } else { Tier::Menu },
+                );
+            }
+            self.dock.picture = text::picture(pane);
+            self.dock.pane_drawn = Some(pane_drawn);
+        }
+        Some(())
+    }
+
     fn draw_dock(&mut self, dark: bool, now: Instant) {
         if self
             .dock
@@ -1848,26 +2017,7 @@ impl Nekoland {
             .and_then(|index| self.dock.tiles.get(index))
             .filter(|tile| matches!(tile, Tile::App { .. } | Tile::Stack { .. } | Tile::Trash { .. }))
             .map(Tile::key);
-        // Spring-loading: files held over a folder open it in the file manager, and over an
-        // application bring its windows forward, where the drag goes on.
-        let held = target
-            .clone()
-            .filter(|key| matches!(key, Key::Stack(_) | Key::App(_)));
-        let mut sprung = None;
-        match (&mut self.dock.spring, held) {
-            (Some((was, at, opened)), Some(held)) if *was == held => {
-                if !*opened && at.elapsed().as_secs_f64() >= SPRING_TIME {
-                    *opened = true;
-                    sprung = Some(held);
-                }
-            }
-            (spring, held) => *spring = held.map(|held| (held, Instant::now(), false)),
-        }
-        match sprung {
-            Some(Key::Stack(folder)) => open_path(&folder),
-            Some(Key::App(app_id)) => self.bring_app(&app_id),
-            _ => {}
-        }
+        self.spring_load(target.clone());
         let drawn = Drawn {
             target,
             focused: self.dock_keyboard_index().map(|index| self.dock.tiles[index].key()),
@@ -1882,24 +2032,7 @@ impl Nekoland {
             art: s.art,
             width,
             rise,
-            placed: self
-                .dock
-                .tiles
-                .iter()
-                .zip(&self.dock.motions)
-                .zip(&offsets)
-                .map(|((tile, motion), offset)| {
-                    let (scale, alpha) = self.tile_scale(tile);
-                    (
-                        ((motion.x + offset) * 2.0).round() as i32,
-                        ((motion.lift * LIFT + self.hop(tile)) * 4.0).round() as u16,
-                        (scale * 200.0).round() as u8,
-                        (alpha * 100.0).round() as u8,
-                        (motion.zoom * 1000.0).round() as u16,
-                        (motion.dot * 20.0).round() as u16,
-                    )
-                })
-                .collect(),
+            placed: self.placed_tiles(&offsets),
         };
         self.draw_media(dark);
         if self.dock.drawn.as_ref() == Some(&drawn)
@@ -1914,29 +2047,8 @@ impl Nekoland {
             DockPosition::Bottom => (long, high),
             _ => (high, long),
         };
-        let pane_drawn = (width, dark, glass, side, s.height, s.radius);
-        // Whatever forgot what was drawn, as a change of scale, forgets the pane too.
-        if self.dock.drawn.is_none()
-            || self.dock.pane_drawn != Some(pane_drawn)
-            || self.dock.picture.is_none()
-        {
-            let (pane_width, pane_height) = turn(width.max(1), s.height);
-            let Ok(pane) = text::canvas(pane_width, pane_height) else {
-                return;
-            };
-            if let Ok(cr) = Context::new(&pane) {
-                // Without glass under it, its tint is the more solid one, to read on.
-                paint_pane(
-                    &cr,
-                    f64::from(pane_width),
-                    f64::from(pane_height),
-                    f64::from(s.radius),
-                    dark,
-                    if glass { Tier::Bar } else { Tier::Menu },
-                );
-            }
-            self.dock.picture = text::picture(pane);
-            self.dock.pane_drawn = Some(pane_drawn);
+        if self.draw_dock_pane(width, dark, s).is_none() {
+            return;
         }
         // Icons are read at the biggest they grow to, and drawn down to the size they are.
         // While the Dock is resized its icons are scaled from the size it started at, rather
@@ -1961,185 +2073,161 @@ impl Nekoland {
                 }
                 DockPosition::Right => cr.transform(Matrix::new(0.0, 1.0, 1.0, 0.0, 0.0, 0.0)),
             }
-            let (r, g, b) = ink(dark);
-            for (tile, (x, lift, scale, alpha, zoom, dot)) in tiles.iter().zip(&drawn.placed) {
-                let x = f64::from(*x) / 2.0;
-                let zoom = f64::from(*zoom) / 1000.0;
-                let art = f64::from(s.art) * zoom;
-                let y = f64::from(rise + s.pad + s.art) - art - f64::from(*lift) / 4.0;
-                let (scale, alpha) = (f64::from(*scale) / 200.0, f64::from(*alpha) / 100.0);
-                // Pressed and breathing icons shrink around their middle.
-                let inset = art * (1.0 - scale) / 2.0;
-                let (ax, ay, size) = (x + inset, y + inset, art * scale);
-                match tile {
-                    Tile::Apps => {
-                        cr.set_source_rgba(r, g, b, alpha);
-                        for row in -1..=1 {
-                            for column in -1..=1 {
-                                cr.arc(
-                                    x + art / 2.0 + f64::from(column) * art * 0.3 * scale,
-                                    y + art / 2.0 + f64::from(row) * art * 0.3 * scale,
-                                    art * 0.075 * scale,
-                                    0.0,
-                                    std::f64::consts::TAU,
-                                );
-                                let _ = cr.fill();
-                            }
-                        }
-                    }
-                    Tile::Separator(_) => {
-                        let line = f64::from(s.art) * 0.8;
-                        cr.set_source_rgba(r, g, b, 0.18);
-                        cr.rectangle(
-                            x,
-                            f64::from(rise + s.pad) + (f64::from(s.art) - line) / 2.0,
-                            1.0,
-                            line,
-                        );
-                        let _ = cr.fill();
-                    }
-                    Tile::App {
-                        name,
-                        icon,
-                        running,
-                        badge,
-                        progress,
-                        ..
-                    } => {
-                        let image = icon.as_deref().and_then(|icon| self.dock_icon(icon, big, dark));
-                        let _ = cr.save();
-                        stand_upright(&cr, side, ax + size / 2.0, ay + size / 2.0);
-                        match image {
-                            Some(image) => paint_scaled(&cr, &image, ax, ay, size / f64::from(big), alpha),
-                            None => draw_initial(&cr, ax, ay, size, name, dark),
-                        }
-                        if let Some(progress) = progress {
-                            draw_progress(&cr, ax, ay, size, f64::from(*progress) / 1000.0, dark);
-                        }
-                        if let Some(badge) = badge {
-                            draw_badge(&cr, ax + size, ay, size, badge, dark);
-                        }
-                        let _ = cr.restore();
-                        if *running && self.config.dock_indicators {
-                            let dot = f64::from(*dot) / 20.0;
-                            text::rounded_rectangle(
-                                &cr,
-                                x + art / 2.0 - dot / 2.0,
-                                f64::from(rise + s.height) - 4.0 - DOT,
-                                dot,
-                                DOT,
-                                DOT / 2.0,
-                            );
-                            cr.set_source_rgb(r, g, b);
-                            let _ = cr.fill();
-                        }
-                    }
-                    // Its picture is drawn over the Dock on its own, with nothing behind it.
-                    Tile::Window { .. } => {}
-                    // An open folder's tile closes it, as the Mac's does: a chevron toward the
-                    // Dock's edge, on the fan's pill.
-                    Tile::Stack { path, .. } if drawn.opened.as_ref() == Some(path) => {
-                        // Smaller than the icons around it, so it reads as a button rather than an icon.
-                        let side = size * 0.6;
-                        let (bx, by) = (ax + (size - side) / 2.0, ay + (size - side) / 2.0);
-                        text::rounded_rectangle(&cr, bx, by, side, side, side * 0.25);
-                        let (fill, edge) = if dark {
-                            ((0.13, 0.13, 0.15, 0.88), 0.14)
-                        } else {
-                            ((0.98, 0.98, 0.97, 0.92), 0.5)
-                        };
-                        cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3 * alpha);
-                        let _ = cr.fill_preserve();
-                        cr.set_source_rgba(1.0, 1.0, 1.0, edge * alpha);
-                        cr.set_line_width(1.0);
-                        let _ = cr.stroke();
-                        let (mid, arm) = (bx + side / 2.0, side * 0.16);
-                        let top = by + side / 2.0 - arm / 2.0;
-                        cr.move_to(mid - arm, top);
-                        cr.line_to(mid, top + arm);
-                        cr.line_to(mid + arm, top);
-                        cr.set_source_rgba(r, g, b, alpha);
-                        cr.set_line_width((side * 0.06).max(1.5));
-                        cr.set_line_cap(LineCap::Round);
-                        cr.set_line_join(LineJoin::Round);
-                        let _ = cr.stroke();
-                    }
-                    Tile::Stack {
-                        path, show, covers, ..
-                    } => {
-                        let _ = cr.save();
-                        stand_upright(&cr, side, ax + size / 2.0, ay + size / 2.0);
-                        // As a stack, its newest items piled up, the newest on top.
-                        let images: Vec<ImageSurface> = if *show == Show::Stack {
-                            covers
-                                .iter()
-                                .filter_map(|item| self.file_icon(item, dark))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        if images.is_empty() {
-                            if let Some(icon) = self.folder_icon(path, big, dark) {
-                                let _ = cr.save();
-                                cr.translate(ax, ay);
-                                stacks::paint_fitted(&cr, &icon, size, alpha);
-                                let _ = cr.restore();
-                            }
-                        }
-                        for (index, image) in images.iter().enumerate().rev() {
-                            let (turn, shrink) = [(0.0, 1.0), (-0.08, 0.9), (0.08, 0.82)][index];
-                            let piece = size * shrink;
-                            let _ = cr.save();
-                            cr.translate(ax + size / 2.0, ay + size / 2.0 - index as f64 * 2.0 * zoom);
-                            cr.rotate(turn);
-                            cr.translate(-piece / 2.0, -piece / 2.0);
-                            stacks::paint_fitted(&cr, image, piece, alpha);
-                            let _ = cr.restore();
-                        }
-                        let _ = cr.restore();
-                    }
-                    // Drawn apart, in its own picture.
-                    Tile::Media(_) => {}
-                    Tile::Trash { full } => {
-                        let name = if *full { "user-trash-full" } else { "user-trash" };
-                        if let Some(icon) = self.dock_icon(name, big, dark) {
-                            let _ = cr.save();
-                            stand_upright(&cr, side, ax + size / 2.0, ay + size / 2.0);
-                            paint_scaled(&cr, &icon, ax, ay, size / f64::from(big), alpha);
-                            let _ = cr.restore();
-                        }
-                    }
-                }
-                // Where dragged files would go darkens, as on the Mac: only the icon's own
-                // pixels, which are all this picture has there.
-                if drawn.focused.as_ref() == Some(&tile.key()) {
-                    let ring = 1.5;
-                    let out = 3.0 + ring / 2.0;
-                    text::rounded_rectangle(
-                        &cr,
-                        ax - out,
-                        ay - out,
-                        size + 2.0 * out,
-                        size + 2.0 * out,
-                        size * 0.25,
-                    );
-                    cr.set_source_rgb(r, g, b);
-                    cr.set_line_width(ring);
-                    let _ = cr.stroke();
-                }
-                if drawn.target.as_ref() == Some(&tile.key()) {
-                    let _ = cr.save();
-                    cr.set_operator(Operator::Atop);
-                    cr.rectangle(ax, ay, size, size);
-                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-                    let _ = cr.fill();
-                    let _ = cr.restore();
-                }
+            for (tile, placed) in tiles.iter().zip(&drawn.placed) {
+                let (ax, ay, size) = self.paint_dock_tile(&cr, tile, placed, &drawn, s, big);
+                mark_dock_tile(&cr, (ax, ay, size), &drawn, &tile.key());
             }
         }
         self.dock.icons_picture = text::picture(surface);
         self.dock.drawn = (text::icon_waits() == waits).then_some(drawn);
         self.dock.drawn_tiles = tiles;
+    }
+
+    /// Paints a tile of the Dock where `placed` has it, as at the bottom, and returns
+    /// where its icon is and how large, in the Dock's own picture.
+    fn paint_dock_tile(
+        &mut self,
+        cr: &Context,
+        tile: &Tile,
+        &(x, lift, scale, alpha, zoom, dot): &(i32, u16, u8, u8, u16, u16),
+        drawn: &Drawn,
+        s: Sizes,
+        big: i32,
+    ) -> (f64, f64, f64) {
+        let (side, dark, rise) = (self.config.dock_position, drawn.dark, drawn.rise);
+        let (r, g, b) = ink(dark);
+        let x = f64::from(x) / 2.0;
+        let zoom = f64::from(zoom) / 1000.0;
+        let art = f64::from(s.art) * zoom;
+        let y = f64::from(rise + s.pad + s.art) - art - f64::from(lift) / 4.0;
+        let (scale, alpha) = (f64::from(scale) / 200.0, f64::from(alpha) / 100.0);
+        // Pressed and breathing icons shrink around their middle.
+        let inset = art * (1.0 - scale) / 2.0;
+        let (ax, ay, size) = (x + inset, y + inset, art * scale);
+        match tile {
+            Tile::Apps => {
+                cr.set_source_rgba(r, g, b, alpha);
+                for row in -1..=1 {
+                    for column in -1..=1 {
+                        cr.arc(
+                            x + art / 2.0 + f64::from(column) * art * 0.3 * scale,
+                            y + art / 2.0 + f64::from(row) * art * 0.3 * scale,
+                            art * 0.075 * scale,
+                            0.0,
+                            std::f64::consts::TAU,
+                        );
+                        let _ = cr.fill();
+                    }
+                }
+            }
+            Tile::Separator(_) => {
+                let line = f64::from(s.art) * 0.8;
+                cr.set_source_rgba(r, g, b, 0.18);
+                cr.rectangle(
+                    x,
+                    f64::from(rise + s.pad) + (f64::from(s.art) - line) / 2.0,
+                    1.0,
+                    line,
+                );
+                let _ = cr.fill();
+            }
+            Tile::App {
+                name,
+                icon,
+                running,
+                badge,
+                progress,
+                ..
+            } => {
+                let image = icon.as_deref().and_then(|icon| self.dock_icon(icon, big, dark));
+                let _ = cr.save();
+                stand_upright(cr, side, ax + size / 2.0, ay + size / 2.0);
+                match image {
+                    Some(image) => paint_scaled(cr, &image, ax, ay, size / f64::from(big), alpha),
+                    None => draw_initial(cr, ax, ay, size, name, dark),
+                }
+                if let Some(progress) = progress {
+                    draw_progress(cr, ax, ay, size, f64::from(*progress) / 1000.0, dark);
+                }
+                if let Some(badge) = badge {
+                    draw_badge(cr, ax + size, ay, size, badge, dark);
+                }
+                let _ = cr.restore();
+                if *running && self.config.dock_indicators {
+                    let dot = f64::from(dot) / 20.0;
+                    text::rounded_rectangle(
+                        cr,
+                        x + art / 2.0 - dot / 2.0,
+                        f64::from(rise + s.height) - 4.0 - DOT,
+                        dot,
+                        DOT,
+                        DOT / 2.0,
+                    );
+                    cr.set_source_rgb(r, g, b);
+                    let _ = cr.fill();
+                }
+            }
+            // A window's picture is drawn over the Dock on its own, with nothing behind it;
+            // what plays is drawn apart, in its own picture.
+            Tile::Window { .. } | Tile::Media(_) => {}
+            // An open folder's tile closes it, as the Mac's does: a chevron toward the
+            // Dock's edge, on the fan's pill.
+            Tile::Stack { path, .. } if drawn.opened.as_ref() == Some(path) => {
+                paint_close_chevron(cr, (ax, ay, size), alpha, dark);
+            }
+            Tile::Stack {
+                path, show, covers, ..
+            } => {
+                // As a stack, its newest items piled up, the newest on top.
+                let piled: &[Item] = if *show == Show::Stack { covers } else { &[] };
+                self.paint_stack_tile(cr, (path, piled), (ax, ay, size), (zoom, alpha), big, dark);
+            }
+            Tile::Trash { full } => {
+                let name = if *full { "user-trash-full" } else { "user-trash" };
+                if let Some(icon) = self.dock_icon(name, big, dark) {
+                    let _ = cr.save();
+                    stand_upright(cr, side, ax + size / 2.0, ay + size / 2.0);
+                    paint_scaled(cr, &icon, ax, ay, size / f64::from(big), alpha);
+                    let _ = cr.restore();
+                }
+            }
+        }
+        (ax, ay, size)
+    }
+
+    /// A kept folder's tile at `(x, y, size)`: the items `piled` up, the newest on top, or
+    /// the folder's own icon when there are none to pile.
+    fn paint_stack_tile(
+        &mut self,
+        cr: &Context,
+        (path, piled): (&Path, &[Item]),
+        (ax, ay, size): (f64, f64, f64),
+        (zoom, alpha): (f64, f64),
+        big: i32,
+        dark: bool,
+    ) {
+        let _ = cr.save();
+        stand_upright(cr, self.config.dock_position, ax + size / 2.0, ay + size / 2.0);
+        let images: Vec<ImageSurface> = piled.iter().filter_map(|item| self.file_icon(item, dark)).collect();
+        if images.is_empty() {
+            if let Some(icon) = self.folder_icon(path, big, dark) {
+                let _ = cr.save();
+                cr.translate(ax, ay);
+                stacks::paint_fitted(cr, &icon, size, alpha);
+                let _ = cr.restore();
+            }
+        }
+        for (index, image) in images.iter().enumerate().rev() {
+            let (turn, shrink) = [(0.0, 1.0), (-0.08, 0.9), (0.08, 0.82)][index];
+            let piece = size * shrink;
+            let _ = cr.save();
+            cr.translate(ax + size / 2.0, ay + size / 2.0 - index as f64 * 2.0 * zoom);
+            cr.rotate(turn);
+            cr.translate(-piece / 2.0, -piece / 2.0);
+            stacks::paint_fitted(cr, image, piece, alpha);
+            let _ = cr.restore();
+        }
+        let _ = cr.restore();
     }
 
     /// Opens, keeps or closes the pictures of the pointed-at application's windows.
@@ -2220,7 +2308,20 @@ impl Nekoland {
         {
             self.dock.preview = None;
         }
+        self.show_preview(app_id, pointer, dark, opened, candidate.is_some());
+    }
 
+    /// Shows the pictures of `app_id`'s windows over its icon, drawn again where they
+    /// changed; `opened` is when they first showed, and `pointed` whether its icon is
+    /// pointed at, which keeps them from going away.
+    fn show_preview(
+        &mut self,
+        app_id: String,
+        pointer: Option<Point<f64, Logical>>,
+        dark: bool,
+        opened: Instant,
+        pointed: bool,
+    ) {
         let windows: Vec<Window> = self
             .dock_windows()
             .into_iter()
@@ -2301,7 +2402,7 @@ impl Nekoland {
             windows,
             rect,
             cards,
-            away: if candidate.is_some() { None } else { away },
+            away: if pointed { None } else { away },
             opened,
             picture,
             drawn: (text::icon_waits() == waits).then_some(key),
@@ -2430,6 +2531,34 @@ impl Nekoland {
                 picture,
             });
         }
+        self.dock_drag_overlays(ids, &mut overlays);
+        self.dock_popup_overlays(ids, &mut overlays);
+        if let Some(icons) = &self.dock.icons_picture {
+            overlays.push(Overlay {
+                fade: 1.0,
+                id: &ids.icons,
+                rect: Rectangle::new(frame.rect_i32(area).loc, icons.size),
+                glass: None,
+                alpha: 1.0,
+                picture: icons,
+            });
+        }
+        overlays.push(Overlay {
+            fade: 1.0,
+            id: &ids.dock,
+            rect,
+            glass: self
+                .config
+                .dock_glass
+                .then_some((Tier::Bar, self.dock_sizes().radius)),
+            alpha: 1.0,
+            picture,
+        });
+        overlays
+    }
+
+    /// The icon being dragged off the Dock with its tag, and the puff of one let go off it.
+    fn dock_drag_overlays<'a>(&'a self, ids: &'a Ids, overlays: &mut Vec<Overlay<'a>>) {
         let pointer = self.seat.get_pointer().map(|pointer| pointer.current_location());
         if let (Some(drag), Some(held), Some(pos)) = (&self.dock.drag, &self.dock.held, pointer) {
             let at = Point::from((
@@ -2458,7 +2587,6 @@ impl Nekoland {
                 picture: held,
             });
         }
-        let fade_in = |opened: &Instant| ease_out(opened.elapsed().as_secs_f64() / FADE_IN_TIME) as f32;
         if let Some((picture, at, gone)) = &self.dock.poof {
             overlays.push(Overlay {
                 fade: (1.0 - gone.elapsed().as_secs_f64() / FADE_OUT_TIME).max(0.0) as f32,
@@ -2469,6 +2597,12 @@ impl Nekoland {
                 picture,
             });
         }
+    }
+
+    /// The name over the pointed-at icon, the pictures of its application's windows, and
+    /// what plays in its tile.
+    fn dock_popup_overlays<'a>(&'a self, ids: &'a Ids, overlays: &mut Vec<Overlay<'a>>) {
+        let fade_in = |opened: &Instant| ease_out(opened.elapsed().as_secs_f64() / FADE_IN_TIME) as f32;
         if let Some((key, _, label, opened)) = &self.dock.label {
             if let Some(loc) = self
                 .dock
@@ -2521,28 +2655,6 @@ impl Nekoland {
                 });
             }
         }
-        if let Some(icons) = &self.dock.icons_picture {
-            overlays.push(Overlay {
-                fade: 1.0,
-                id: &ids.icons,
-                rect: Rectangle::new(frame.rect_i32(area).loc, icons.size),
-                glass: None,
-                alpha: 1.0,
-                picture: icons,
-            });
-        }
-        overlays.push(Overlay {
-            fade: 1.0,
-            id: &ids.dock,
-            rect,
-            glass: self
-                .config
-                .dock_glass
-                .then_some((Tier::Bar, self.dock_sizes().radius)),
-            alpha: 1.0,
-            picture,
-        });
-        overlays
     }
 
     /// The windows pictured on the Dock, live: each minimized one in its tile and, while
@@ -2842,11 +2954,13 @@ impl Nekoland {
                 .iter()
                 .position(|tile| tile.key() == press.key)
                 .and_then(|index| self.tile_rect(index))
-                .map_or(
-                    Point::from((
-                        f64::from(self.dock_sizes().art) / 2.0,
-                        f64::from(self.dock_sizes().art) / 2.0,
-                    )),
+                .map_or_else(
+                    || {
+                        Point::from((
+                            f64::from(self.dock_sizes().art) / 2.0,
+                            f64::from(self.dock_sizes().art) / 2.0,
+                        ))
+                    },
                     |rect| press.start - rect.loc.to_f64(),
                 );
             self.dock.drag = Some(Drag {
@@ -2888,8 +3002,76 @@ impl Nekoland {
                 return true;
             }
         }
-        // An open folder: an item opens, or is dragged out, and the folder closes; anywhere
-        // else only closes it.
+        if self.press_open_stack(pos, right, serial) {
+            return true;
+        }
+        // On the pictures of the windows: the close button, or a picture to go to it.
+        if let Some(preview) = self
+            .dock
+            .preview
+            .as_ref()
+            .filter(|preview| preview.rect.to_f64().contains(pos))
+        {
+            let picked = preview
+                .cards
+                .iter()
+                .position(|card| card.to_f64().contains(pos))
+                .map(|index| {
+                    let on_close = Preview::close_button(preview.cards[index]).to_f64().contains(pos);
+                    (preview.windows[index].clone(), on_close)
+                });
+            match picked {
+                Some((window, true)) => close(&window),
+                Some((window, false)) if !right => {
+                    self.dock.preview = None;
+                    self.reveal_window(&window);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if !self.dock_covers(pos) {
+            return false;
+        }
+        if self.dock_divider_at(pos) {
+            if right {
+                let entries = self.dock_divider_menu();
+                if let Some(index) = self.dock_hit(pos) {
+                    self.open_tile_menu(index, entries);
+                }
+            } else if let Some(frame) = self.dock_frame() {
+                self.dock.resizing = Some((frame.point(pos).y, self.dock_sizes().art));
+            }
+            return true;
+        }
+        let Some(index) = self.dock_tile_at(pos) else {
+            return true;
+        };
+        let tile = self.dock.tiles[index].clone();
+        self.dock.preview = None;
+        if right {
+            self.open_menu_of_tile(index);
+            return true;
+        }
+        if matches!(tile, Tile::Media(_)) {
+            let part = self.media_part_at(pos);
+            if let Some(media) = self.dock.media.as_mut() {
+                media.press = part.map(|part| (part, Instant::now()));
+            }
+        }
+        self.dock.press = Some(Press {
+            key: tile.key(),
+            tile,
+            start: pos,
+            at: Instant::now(),
+        });
+        true
+    }
+
+    /// A press while a folder is open from the Dock: an item opens, or is dragged out, and
+    /// the folder closes; anywhere else only closes it. Returns whether the press was taken
+    /// with that, and goes no further.
+    fn press_open_stack(&mut self, pos: Point<f64, Logical>, right: bool, serial: Serial) -> bool {
         if let Some(stack) = self.dock.stack.take() {
             if stack.rect.to_f64().contains(pos) && !right {
                 // What is there, and, for one of the folder's items, the middle of its icon.
@@ -2900,9 +3082,10 @@ impl Nekoland {
                             .items
                             .get(index)
                             .filter(|_| index < stacks::FAN_MAX)
-                            .map_or((stack.folder.clone(), None), |item| {
-                                (item.path.clone(), Some(*anchor + Point::from((x, y))))
-                            })
+                            .map_or_else(
+                                || (stack.folder.clone(), None),
+                                |item| (item.path.clone(), Some(*anchor + Point::from((x, y)))),
+                            )
                     }),
                     Opened::Grid { grid, scroll } => {
                         let local = (pos - stack.rect.loc.to_f64()).to_i32_round();
@@ -2945,98 +3128,43 @@ impl Nekoland {
                 return true;
             }
         }
-        // On the pictures of the windows: the close button, or a picture to go to it.
-        if let Some(preview) = self
-            .dock
-            .preview
-            .as_ref()
-            .filter(|preview| preview.rect.to_f64().contains(pos))
-        {
-            let picked = preview
-                .cards
-                .iter()
-                .position(|card| card.to_f64().contains(pos))
-                .map(|index| {
-                    let on_close = Preview::close_button(preview.cards[index]).to_f64().contains(pos);
-                    (preview.windows[index].clone(), on_close)
-                });
-            match picked {
-                Some((window, true)) => close(&window),
-                Some((window, false)) if !right => {
-                    self.dock.preview = None;
-                    self.reveal_window(&window);
-                }
-                _ => {}
-            }
-            return true;
-        }
-        if !self.dock_covers(pos) {
-            return false;
-        }
-        if self.dock_divider_at(pos) {
-            if right {
-                let entries = vec![
-                    Entry::item("放大", Command::Dock(DockCommand::ToggleMagnify))
-                        .checked(self.config.dock_magnify),
-                    Entry::item("自動隱藏", Command::Dock(DockCommand::ToggleAutohide))
-                        .checked(self.config.dock_autohide),
-                    Entry::submenu(
-                        "位置",
-                        [
-                            ("左", DockPosition::Left),
-                            ("下", DockPosition::Bottom),
-                            ("右", DockPosition::Right),
-                        ]
-                        .into_iter()
-                        .map(|(label, side)| {
-                            Entry::item(label, Command::Dock(DockCommand::Position(side)))
-                                .checked(self.config.dock_position == side)
-                        })
-                        .collect(),
-                    ),
-                    Entry::submenu(
-                        "最小化效果",
-                        [("精靈效果", MinimizeEffect::Genie), ("縮放效果", MinimizeEffect::Scale)]
-                            .into_iter()
-                            .map(|(label, effect)| {
-                                Entry::item(label, Command::Dock(DockCommand::MinimizeEffect(effect)))
-                                    .checked(self.config.dock_minimize_effect == effect)
-                            })
-                            .collect(),
-                    ),
-                    Entry::separator(),
-                    Entry::item("Dock 設定⋯", Command::Settings),
-                ];
-                if let Some(index) = self.dock_hit(pos) {
-                    self.open_tile_menu(index, entries);
-                }
-            } else if let Some(frame) = self.dock_frame() {
-                self.dock.resizing = Some((frame.point(pos).y, self.dock_sizes().art));
-            }
-            return true;
-        }
-        let Some(index) = self.dock_tile_at(pos) else {
-            return true;
-        };
-        let tile = self.dock.tiles[index].clone();
-        self.dock.preview = None;
-        if right {
-            self.open_menu_of_tile(index);
-            return true;
-        }
-        if matches!(tile, Tile::Media(_)) {
-            let part = self.media_part_at(pos);
-            if let Some(media) = self.dock.media.as_mut() {
-                media.press = part.map(|part| (part, Instant::now()));
-            }
-        }
-        self.dock.press = Some(Press {
-            key: tile.key(),
-            tile,
-            start: pos,
-            at: Instant::now(),
-        });
-        true
+        false
+    }
+
+    /// The menu a right click on the Dock's divider opens: how it magnifies, hides, where
+    /// it is and how windows go into it.
+    fn dock_divider_menu(&self) -> Vec<Entry> {
+        vec![
+            Entry::item("放大", Command::Dock(DockCommand::ToggleMagnify)).checked(self.config.dock_magnify),
+            Entry::item("自動隱藏", Command::Dock(DockCommand::ToggleAutohide))
+                .checked(self.config.dock_autohide),
+            Entry::submenu(
+                "位置",
+                [
+                    ("左", DockPosition::Left),
+                    ("下", DockPosition::Bottom),
+                    ("右", DockPosition::Right),
+                ]
+                .into_iter()
+                .map(|(label, side)| {
+                    Entry::item(label, Command::Dock(DockCommand::Position(side)))
+                        .checked(self.config.dock_position == side)
+                })
+                .collect(),
+            ),
+            Entry::submenu(
+                "最小化效果",
+                [("精靈效果", MinimizeEffect::Genie), ("縮放效果", MinimizeEffect::Scale)]
+                    .into_iter()
+                    .map(|(label, effect)| {
+                        Entry::item(label, Command::Dock(DockCommand::MinimizeEffect(effect)))
+                            .checked(self.config.dock_minimize_effect == effect)
+                    })
+                    .collect(),
+            ),
+            Entry::separator(),
+            Entry::item("Dock 設定⋯", Command::Settings),
+        ]
     }
 
     /// Where the keyboard is on the Dock, unless the overview came over it.
@@ -3085,8 +3213,8 @@ impl Nekoland {
         };
         match sym {
             Keysym::Escape => self.dock.keyboard = None,
-            _ if sym == back => self.dock.keyboard = along(-1).or(self.dock.keyboard.take()),
-            _ if sym == forward => self.dock.keyboard = along(1).or(self.dock.keyboard.take()),
+            _ if sym == back => self.dock.keyboard = along(-1).or_else(|| self.dock.keyboard.take()),
+            _ if sym == forward => self.dock.keyboard = along(1).or_else(|| self.dock.keyboard.take()),
             _ if sym == outward => self.open_menu_of_tile(index),
             Keysym::Return | Keysym::KP_Enter | Keysym::space => {
                 self.dock.keyboard = None;
@@ -3138,48 +3266,7 @@ impl Nekoland {
             return;
         }
         if let Some(drag) = self.dock.drag.take() {
-            // Let go away from the Dock: a kept one comes off it, fading where it was let go;
-            // another stays as it was.
-            if drag.slot.is_none() {
-                if !drag.kept {
-                    return;
-                }
-                let at = Point::from((
-                    (pos.x - drag.grab.x * HELD_SCALE).round() as i32,
-                    (pos.y - drag.grab.y * HELD_SCALE).round() as i32,
-                ));
-                self.dock.poof = self.dock.held.take().map(|held| (held, at, Instant::now()));
-            }
-            match drag.what {
-                Dragged::App { app_id, .. } => {
-                    let mut kept: Vec<String> = self
-                        .config
-                        .dock
-                        .iter()
-                        .filter(|kept| !kept.eq_ignore_ascii_case(&app_id))
-                        .cloned()
-                        .collect();
-                    if let Some(slot) = drag.slot {
-                        kept.insert(slot.min(kept.len()), app_id);
-                    }
-                    if kept != self.config.dock {
-                        self.config.dock = kept;
-                        config::save_dock(&self.config.dock);
-                    }
-                }
-                Dragged::Stack { index, .. } if index < self.config.stacks.len() => {
-                    let mut stacks = self.config.stacks.clone();
-                    let stack = stacks.remove(index);
-                    if let Some(slot) = drag.slot {
-                        stacks.insert(slot.min(stacks.len()), stack);
-                    }
-                    if stacks != self.config.stacks {
-                        self.config.stacks = stacks;
-                        config::save_stacks(&self.config.stacks);
-                    }
-                }
-                Dragged::Stack { .. } => {}
-            }
+            self.drop_dock_drag(drag, pos);
             return;
         }
         if let Some(part) = self.dock.card_press.take() {
@@ -3237,6 +3324,52 @@ impl Nekoland {
             self.dock.bounce = Some((press.key, Instant::now()));
         }
         self.open_tile(press.tile);
+    }
+
+    /// A dragged icon let go at `pos`: put where the Dock made room for it, or, let go away
+    /// from the Dock, a kept one comes off it, fading where it was let go, and another stays
+    /// as it was.
+    fn drop_dock_drag(&mut self, drag: Drag, pos: Point<f64, Logical>) {
+        if drag.slot.is_none() {
+            if !drag.kept {
+                return;
+            }
+            let at = Point::from((
+                (pos.x - drag.grab.x * HELD_SCALE).round() as i32,
+                (pos.y - drag.grab.y * HELD_SCALE).round() as i32,
+            ));
+            self.dock.poof = self.dock.held.take().map(|held| (held, at, Instant::now()));
+        }
+        match drag.what {
+            Dragged::App { app_id, .. } => {
+                let mut kept: Vec<String> = self
+                    .config
+                    .dock
+                    .iter()
+                    .filter(|kept| !kept.eq_ignore_ascii_case(&app_id))
+                    .cloned()
+                    .collect();
+                if let Some(slot) = drag.slot {
+                    kept.insert(slot.min(kept.len()), app_id);
+                }
+                if kept != self.config.dock {
+                    self.config.dock = kept;
+                    config::save_dock(&self.config.dock);
+                }
+            }
+            Dragged::Stack { index, .. } if index < self.config.stacks.len() => {
+                let mut stacks = self.config.stacks.clone();
+                let stack = stacks.remove(index);
+                if let Some(slot) = drag.slot {
+                    stacks.insert(slot.min(stacks.len()), stack);
+                }
+                if stacks != self.config.stacks {
+                    self.config.stacks = stacks;
+                    config::save_stacks(&self.config.stacks);
+                }
+            }
+            Dragged::Stack { .. } => {}
+        }
     }
 
     /// Does what a click on the `number`th application in the Dock does, counted from 1 as
@@ -3320,6 +3453,8 @@ impl Nekoland {
     }
 
     /// Does what a click on `tile` does.
+    // The windows to minimize are gathered first: minimizing one changes the space listing them.
+    #[allow(clippy::needless_collect)]
     fn open_tile(&mut self, tile: Tile) {
         match tile {
             Tile::Apps => self.show_apps(""),
@@ -3591,7 +3726,7 @@ impl Nekoland {
 
     /// The menu of a kept folder: how its items are sorted, how it shows in the Dock and
     /// how it opens, and the way to open it.
-    fn stack_menu(&mut self, index: usize) -> Vec<Entry> {
+    fn stack_menu(&self, index: usize) -> Vec<Entry> {
         let Some(stack) = self.config.stacks.get(index).cloned() else {
             return Vec::new();
         };
@@ -3683,7 +3818,7 @@ impl Nekoland {
         };
         let (opened, rect) = match view {
             View::List => {
-                let entries = self.list_entries(&items, &folder, &name, stack.sort);
+                let entries = Self::list_entries(&items, &folder, &name, stack.sort);
                 self.open_tile_menu(tile, entries);
                 return;
             }
@@ -3736,7 +3871,7 @@ impl Nekoland {
     }
 
     /// A folder's items as menu entries with their icons, a subfolder's as its submenu.
-    fn list_entries(&mut self, items: &[Item], folder: &Path, name: &str, sort: Sort) -> Vec<Entry> {
+    fn list_entries(items: &[Item], folder: &Path, name: &str, sort: Sort) -> Vec<Entry> {
         let mut entries: Vec<Entry> = items
             .iter()
             .take(LIST_MAX)
@@ -4278,14 +4413,15 @@ impl Nekoland {
         let into = found.clone();
         // The program writes them when it reads its socket, after this frame's events go out.
         std::thread::spawn(move || {
-            let mut paths = Vec::new();
-            if let Some(read) = uris {
+            let mut paths = if let Some(read) = uris {
                 let mut text = String::new();
                 if let Err(err) = std::fs::File::from(read).read_to_string(&mut text) {
                     tracing::warn!("reading a drag's files: {err}");
                 }
-                paths = uri_paths(&text);
-            }
+                uri_paths(&text)
+            } else {
+                Vec::new()
+            };
             if let Some((read, name)) = data.filter(|_| paths.is_empty()) {
                 match save_dragged_data(read, &name) {
                     Ok(path) => paths.push(path),

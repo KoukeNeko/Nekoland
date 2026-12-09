@@ -307,7 +307,7 @@ fn is_beside(piece: Rectangle<i32, Logical>, body: Rectangle<i32, Logical>) -> b
 pub fn is_managed(window: &Window) -> bool {
     !window
         .x11_surface()
-        .is_some_and(|surface| surface.is_override_redirect())
+        .is_some_and(smithay::xwayland::X11Surface::is_override_redirect)
 }
 
 impl Nekoland {
@@ -717,12 +717,12 @@ impl Nekoland {
         match window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 toplevel.with_pending_state(|pending| {
-                    PLACEMENT_STATES.iter().for_each(|state| {
-                        pending.states.unset(*state);
-                    });
-                    states.iter().for_each(|state| {
+                    for state in PLACEMENT_STATES {
+                        pending.states.unset(state);
+                    }
+                    for state in states {
                         pending.states.set(*state);
-                    });
+                    }
                     pending.size = Some(rect.size);
                 });
                 toplevel.send_pending_configure();
@@ -902,11 +902,6 @@ impl Nekoland {
             .as_ref()
             .filter(|arranged| arranged.at == at)
             .map(|arranged| arranged.part)
-    }
-
-    /// Whether a window has one size only, and so is left out of halves and thirds.
-    pub(crate) fn is_fixed_size(&self, window: &Window) -> bool {
-        has_fixed_size(window)
     }
 
     /// The points left between windows put side by side, and around them.

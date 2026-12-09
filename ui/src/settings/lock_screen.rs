@@ -1,6 +1,7 @@
 //! The lock screen page and the pages under it.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// How nekoland-lock looks, and when the screen locks by itself.
 pub(crate) const LOCK_STYLES: [&str; 3] = ["quiet", "poster", "dial"];
@@ -397,13 +398,15 @@ pub(crate) fn lock_preview(style: Option<&'static str>, height: i32) -> (gtk::Pi
         .content_fit(gtk::ContentFit::Contain)
         .height_request(height)
         .build();
-    let name = style.map_or_else(|| "lock-preview.png".to_string(), |style| format!("lock-preview-{style}.png"));
+    // One file each: two previews of the same style drawn into one would read each other's.
+    let name = format!("lock-preview-{}-{height}.png", style.unwrap_or("now"));
     let file = glib::user_cache_dir().join("nekoland").join(name);
     if let Some(dir) = file.parent() {
         if let Err(err) = std::fs::create_dir_all(dir) {
             eprintln!("{}: {err}", dir.display());
         }
     }
+    let shown = height;
     let refresh = Rc::new(glib::clone!(
         #[weak]
         picture,
@@ -422,9 +425,10 @@ pub(crate) fn lock_preview(style: Option<&'static str>, height: i32) -> (gtk::Pi
                 #[weak]
                 picture,
                 move |result| match result {
-                    // Read anew: the same file name would show what was drawn before.
-                    Ok(()) => match gdk::Texture::from_filename(&file) {
-                        Ok(texture) => picture.set_paintable(Some(&texture)),
+                    // Read anew: the same file name would show what was drawn before. Read
+                    // at the size it is shown, not the display's, which five of would hold.
+                    Ok(()) => match Pixbuf::from_file_at_scale(&file, -1, shown * picture.scale_factor(), true) {
+                        Ok(pixbuf) => picture.set_paintable(Some(&gdk::Texture::for_pixbuf(&pixbuf))),
                         Err(err) => eprintln!("{}: {err}", file.display()),
                     },
                     Err(err) => eprintln!("nekoland-lock --preview: {err}"),
@@ -457,10 +461,54 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
     let background_page = adw::PreferencesPage::new();
     let unlock_page = adw::PreferencesPage::new();
 
-    // Each style, drawn small as it would look picked: the way to pick one.
+    let mut refreshes = vec![refresh_preview, refresh_clock];
+    let (styles, buttons) = lock_style_buttons(&mut refreshes);
+    let refresh = lock_refresh(refreshes);
+
+    // A group shows its rows before anything else, so the pictures get one of their own.
+    let picker = group("");
+    picker.add(&styles);
+    page.add(&picker);
+    page.add(&lock_when_group(config));
+    let blur = lock_clock_groups(config, &refresh, &buttons, &clock_page);
+    widgets_page.add(&lock_widgets_group(config, &refresh));
+    widgets_page.add(&lock_shortcuts_group(config, &refresh));
+    locked_page.add(&lock_locked_group(config, &refresh));
+    always_page.add(&lock_always_group(config, &refresh));
+    unlock_page.add(&fingerprint_group(&lock_switch(config, &refresh, "以指紋解鎖", "lock_fingerprint", true)));
+    background_page.add(&lock_background_group(config, &refresh, &blur));
+    // Pictures placed anywhere on the lock, as LockStar's stickers are.
+    let sticker = group("貼圖");
+    fill_stickers(&sticker, &Stickers::read(config, &refresh));
+    background_page.add(&sticker);
+    unlock_page.add(&lock_unlock_group(config, &refresh));
+
+    let more = group("");
+    let clock = subpage_row("時鐘", lock_clock_summary, clock_page);
+    more.add(&clock);
+    more.add(&subpage_row("小工具與捷徑", lock_widgets_summary, widgets_page));
+    more.add(&subpage_row("背景", lock_background_summary, background_page));
+    more.add(&subpage_row("鎖定時", lock_notices_summary, locked_page));
+    more.add(&subpage_row("全天候顯示", || on_off(Config::load().flag("lock_always_on")), always_page));
+    more.add(&subpage_row("解鎖", lock_unlock_summary, unlock_page));
+    page.add(&more);
+    // The preview's clock leads to the clock's settings too.
+    let press = gtk::GestureClick::new();
+    press.connect_released(glib::clone!(
+        #[weak]
+        clock,
+        move |_, _, _, _| open_subpage(&clock)
+    ));
+    preview.add_controller(press);
+    preview.set_cursor_from_name(Some("pointer"));
+    page
+}
+
+/// Each style, drawn small as it would look picked: the way to pick one. The drawings' refreshes
+/// are added to `refreshes`.
+fn lock_style_buttons(refreshes: &mut Vec<Rc<dyn Fn()>>) -> (gtk::Box, Vec<gtk::ToggleButton>) {
     let styles = gtk::Box::builder().spacing(12).homogeneous(true).build();
     let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
-    let mut refreshes = vec![refresh_preview, refresh_clock];
     for (name, label) in LOCK_STYLES.into_iter().zip(["靜", "海報", "錶面"]) {
         let (thumbnail, refresh_thumbnail) = lock_preview(Some(name), 110);
         refreshes.push(refresh_thumbnail);
@@ -474,11 +522,16 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         styles.append(&button);
         buttons.push(button);
     }
+    (styles, buttons)
+}
+
+/// Draws every drawing of the lock again, a moment after the last change.
+fn lock_refresh(refreshes: Vec<Rc<dyn Fn()>>) -> Rc<dyn Fn()> {
     // One change can write several settings at once, as a style does; they are drawn once,
     // after the last, so no two drawings write the same file.
     let refreshes = Rc::new(refreshes);
     let waiting: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
-    let refresh: Rc<dyn Fn()> = Rc::new(move || {
+    Rc::new(move || {
         if let Some(source) = waiting.take() {
             source.remove();
         }
@@ -488,8 +541,11 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             refreshes.iter().for_each(|refresh| refresh());
         });
         *waiting.borrow_mut() = Some(source);
-    });
+    })
+}
 
+/// When the screen locks and goes dark.
+fn lock_when_group(config: &Config) -> adw::PreferencesGroup {
     let when = group("");
     when.add(&idle_row(config, "閒置後鎖定", "lock_after"));
     when.add(&idle_row(config, "閒置後關閉螢幕", "screen_off_after"));
@@ -505,65 +561,130 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         }
     });
     when.add(&screen_off);
+    when
+}
 
-    // Each change is drawn into the preview once it is written.
-    let changed = |line: String, refresh: &Rc<dyn Fn()>| {
-        set(&line);
-        refresh();
-    };
+/// Writes a change of the lock's; each is drawn into the preview once it is written.
+fn changed(line: &str, refresh: &Rc<dyn Fn()>) {
+    set(line);
+    refresh();
+}
 
-    // A group shows its rows before anything else, so the pictures get one of their own.
-    let picker = group("");
-    picker.add(&styles);
-    page.add(&picker);
-    page.add(&when);
+/// A choice of the lock's, drawn into the preview once written.
+fn lock_choice(
+    config: &Config,
+    refresh: &Rc<dyn Fn()>,
+    title: &str,
+    key: &'static str,
+    names: &'static [&'static str],
+    labels: &[&str],
+    default: u32,
+) -> adw::ComboRow {
+    let current = names.iter().position(|name| *name == config.word(key)).map_or(default, |at| at as u32);
+    let row = adw::ComboRow::builder()
+        .title(title)
+        .model(&gtk::StringList::new(labels))
+        .selected(current)
+        .build();
+    row.connect_selected_notify(glib::clone!(
+        #[strong]
+        refresh,
+        move |row| {
+            if let Some(name) = names.get(row.selected() as usize) {
+                changed(&format!("{key} = {name:?}"), &refresh);
+            }
+        }
+    ));
+    row
+}
+
+/// A switch of the lock's, drawn into the preview once written.
+fn lock_switch(config: &Config, refresh: &Rc<dyn Fn()>, title: &str, key: &'static str, default: bool) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(title)
+        .active(config.0.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
+        .build();
+    row.connect_active_notify(glib::clone!(
+        #[strong]
+        refresh,
+        move |row| changed(&format!("{key} = {}", row.is_active()), &refresh)
+    ));
+    row
+}
+
+/// Unset, the clock is as thick as its style sets it: thin, but the poster's bold.
+fn style_weight(style: u32) -> u32 {
+    if style == 1 { 2 } else { 0 }
+}
+
+/// The clock's page: how the clock looks and where it and the rest stand. Gives back the switch
+/// that blurs the wallpaper, which a style sets too and the background's page shows.
+fn lock_clock_groups(config: &Config, refresh: &Rc<dyn Fn()>, buttons: &[gtk::ToggleButton], clock_page: &adw::PreferencesPage) -> adw::SwitchRow {
     let look = group("");
     let selected = config.choice(&LOCK_STYLES, "lock_style");
     let weight = adw::ComboRow::builder()
         .title("時鐘粗細")
         .model(&gtk::StringList::new(&["細", "標準", "粗"]))
         .build();
-    // Unset, the clock is as thick as its style sets it: thin, but the poster's bold.
-    let style_weight = |style: u32| if style == 1 { 2 } else { 0 };
     let chosen_weight = LOCK_WEIGHTS.iter().position(|name| *name == config.word("lock_clock_weight"));
-    weight.set_selected(chosen_weight.map_or(style_weight(selected), |at| at as u32));
+    weight.set_selected(chosen_weight.map_or_else(|| style_weight(selected), |at| at as u32));
     // The dial has hands, not figures.
     weight.set_visible(selected != 2);
     let blur = adw::SwitchRow::builder()
         .title("模糊桌布")
         .active(config.0.get("lock_blur").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
-    // A choice or a switch of the lock's, drawn into the preview once written.
-    let lock_choice = |title: &str, key: &'static str, names: &'static [&'static str], labels: &[&str], default: u32| {
-        let current = names.iter().position(|name| *name == config.word(key)).map_or(default, |at| at as u32);
-        let row = adw::ComboRow::builder()
-            .title(title)
-            .model(&gtk::StringList::new(labels))
-            .selected(current)
-            .build();
-        row.connect_selected_notify(glib::clone!(
-            #[strong]
-            refresh,
-            move |row| {
-                if let Some(name) = names.get(row.selected() as usize) {
-                    changed(format!("{key} = {name:?}"), &refresh);
-                }
+    let font = lock_font_row(config, refresh);
+    let size = lock_choice(config, refresh, "時鐘大小", "lock_clock_size", &LOCK_CLOCK_SIZES, &["小", "中", "大"], 1);
+    let align = lock_choice(config, refresh, "時鐘位置", "lock_clock_align", &LOCK_CLOCK_ALIGNS, &["靠左", "置中", "靠右"], 1);
+    // The poster's time is always on the left.
+    align.set_visible(selected != 1);
+    let seconds = lock_switch(config, refresh, "顯示秒數", "lock_clock_seconds", false);
+    let date = lock_switch(config, refresh, "顯示日期", "lock_show_date", true);
+    // Words and a picture laid on the clock, and the dial's face, as ClockFace's.
+    let label = lock_text_row(config, refresh, "時鐘文字", "lock_clock_text");
+    let badge = lock_picture_row(config, "時鐘圖片", "lock_clock_image", refresh);
+    let numerals = lock_choice(config, refresh, "錶面數字", "lock_dial_numerals", &LOCK_NUMERALS, &["無", "阿拉伯數字", "羅馬數字"], 0);
+    let hands = lock_choice(config, refresh, "指針", "lock_dial_hands", &LOCK_HANDS, &["標準", "細", "粗"], 0);
+    numerals.set_visible(selected == 2);
+    hands.set_visible(selected == 2);
+
+    buttons[selected as usize].set_active(true);
+    connect_styles(buttons, [&weight, &align, &numerals, &hands], &blur, refresh);
+    weight.connect_selected_notify(glib::clone!(
+        #[strong]
+        refresh,
+        move |row| {
+            if let Some(name) = LOCK_WEIGHTS.get(row.selected() as usize) {
+                changed(&format!("lock_clock_weight = {name:?}"), &refresh);
             }
-        ));
-        row
-    };
-    let lock_switch = |title: &str, key: &'static str, default: bool| {
-        let row = adw::SwitchRow::builder()
-            .title(title)
-            .active(config.0.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
-            .build();
-        row.connect_active_notify(glib::clone!(
-            #[strong]
-            refresh,
-            move |row| changed(format!("{key} = {}", row.is_active()), &refresh)
-        ));
-        row
-    };
+        }
+    ));
+
+    look.add(&lock_clock_colours_row(config, refresh));
+    look.add(&weight);
+    look.add(&font);
+    look.add(&size);
+    look.add(&align);
+    look.add(&seconds);
+    look.add(&date);
+    look.add(&numerals);
+    look.add(&hands);
+    look.add(&label);
+    look.add(&badge);
+    clock_page.add(&look);
+
+    // Where the clock, the notices and the message stand, as LockStar lets them be moved.
+    let places = group("自訂位置");
+    places.add(&lock_place_row(config, "時鐘", "lock_clock_at", [0.5, 0.3], refresh));
+    places.add(&lock_place_row(config, "通知", "lock_notices_at", [0.5, 0.55], refresh));
+    places.add(&lock_place_row(config, "訊息", "lock_message_at", [0.5, 0.08], refresh));
+    clock_page.add(&places);
+    blur
+}
+
+/// The clock's font, by default the desktop's.
+fn lock_font_row(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::ActionRow {
     let font_button = gtk::FontDialogButton::builder()
         .dialog(&gtk::FontDialog::builder().title("時鐘字型").build())
         .level(gtk::FontLevel::Family)
@@ -572,7 +693,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         .build();
     let family = Some(config.word("lock_clock_font"))
         .filter(|family| !family.is_empty())
-        .or(Some(config.word("font")).filter(|family| !family.is_empty()))
+        .or_else(|| Some(config.word("font")).filter(|family| !family.is_empty()))
         .unwrap_or("Ubuntu Sans");
     font_button.set_font_desc(&gtk::pango::FontDescription::from_string(family));
     font_button.connect_font_desc_notify(glib::clone!(
@@ -580,22 +701,20 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         refresh,
         move |button| {
             if let Some(family) = button.font_desc().and_then(|font| font.family()) {
-                changed(format!("lock_clock_font = {}", toml::Value::String(family.to_string())), &refresh);
+                changed(&format!("lock_clock_font = {}", toml::Value::String(family.to_string())), &refresh);
             }
         }
     ));
     let font = adw::ActionRow::builder().title("時鐘字型").build();
     font.add_suffix(&font_button);
-    let size = lock_choice("時鐘大小", "lock_clock_size", &LOCK_CLOCK_SIZES, &["小", "中", "大"], 1);
-    let align = lock_choice("時鐘位置", "lock_clock_align", &LOCK_CLOCK_ALIGNS, &["靠左", "置中", "靠右"], 1);
-    // The poster's time is always on the left.
-    align.set_visible(selected != 1);
-    let seconds = lock_switch("顯示秒數", "lock_clock_seconds", false);
-    let date = lock_switch("顯示日期", "lock_show_date", true);
-    // Words and a picture laid on the clock, and the dial's face, as ClockFace's.
+    font
+}
+
+/// Words of the lock's, on one line; none when left empty.
+fn lock_text_row(config: &Config, refresh: &Rc<dyn Fn()>, title: &str, key: &'static str) -> adw::EntryRow {
     let label = adw::EntryRow::builder()
-        .title("時鐘文字")
-        .text(config.word("lock_clock_text"))
+        .title(title)
+        .text(config.word(key))
         .show_apply_button(true)
         .build();
     label.connect_apply(glib::clone!(
@@ -604,21 +723,19 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         move |row| {
             let words = row.text().replace(['\n', '\r'], " ");
             if words.trim().is_empty() {
-                unset("lock_clock_text");
+                unset(key);
                 refresh();
             } else {
-                changed(format!("lock_clock_text = {}", toml::Value::String(words.trim().to_string())), &refresh);
+                changed(&format!("{key} = {}", toml::Value::String(words.trim().to_string())), &refresh);
             }
         }
     ));
-    let badge = lock_picture_row(config, "時鐘圖片", "lock_clock_image", &refresh);
-    let numerals = lock_choice("錶面數字", "lock_dial_numerals", &LOCK_NUMERALS, &["無", "阿拉伯數字", "羅馬數字"], 0);
-    let hands = lock_choice("指針", "lock_dial_hands", &LOCK_HANDS, &["標準", "細", "粗"], 0);
-    numerals.set_visible(selected == 2);
-    hands.set_visible(selected == 2);
+    label
+}
 
-    buttons[selected as usize].set_active(true);
-    for (at, button) in (0..).zip(&buttons) {
+/// Sets the style picked as its button is pressed, with the rows only some styles have.
+fn connect_styles(buttons: &[gtk::ToggleButton], [weight, align, numerals, hands]: [&adw::ComboRow; 4], blur: &adw::SwitchRow, refresh: &Rc<dyn Fn()>) {
+    for (at, button) in (0..).zip(buttons) {
         button.connect_toggled(glib::clone!(
             #[weak]
             weight,
@@ -650,25 +767,17 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             }
         ));
     }
-    weight.connect_selected_notify(glib::clone!(
-        #[strong]
-        refresh,
-        move |row| {
-            if let Some(name) = LOCK_WEIGHTS.get(row.selected() as usize) {
-                changed(format!("lock_clock_weight = {name:?}"), &refresh);
-            }
-        }
-    ));
+}
 
+/// The clock's colour: the wallpaper's, one of the swatches, the rainbow or any other.
+fn lock_clock_colours_row(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::ActionRow {
     let colours = adw::ActionRow::builder().title("時鐘顏色").build();
     let css = gtk::CssProvider::new();
     css.load_from_string(
-        &(LOCK_CLOCK_COLOURS
-            .iter()
-            .enumerate()
-            .map(|(i, colour)| format!(".nk-clock-{i} {{ background: {colour}; min-width: 24px; min-height: 24px; padding: 0; }}"))
-            .collect::<String>()
-            + ".nk-clock-rainbow { background: linear-gradient(90deg, #f2a8a8, #f2d78a, #a8d8b9, #9cc4e6, #c3b1e1); \
+        &(LOCK_CLOCK_COLOURS.iter().enumerate().fold(String::new(), |mut css, (i, colour)| {
+            let _ = write!(css, ".nk-clock-{i} {{ background: {colour}; min-width: 24px; min-height: 24px; padding: 0; }}");
+            css
+        }) + ".nk-clock-rainbow { background: linear-gradient(90deg, #f2a8a8, #f2d78a, #a8d8b9, #9cc4e6, #c3b1e1); \
                min-width: 24px; min-height: 24px; padding: 0; }"),
     );
     if let Some(display) = gdk::Display::default() {
@@ -707,7 +816,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             refresh,
             move |button| {
                 if button.is_active() {
-                    changed(format!("lock_clock_color = {colour:?}"), &refresh);
+                    changed(&format!("lock_clock_color = {colour:?}"), &refresh);
                 }
             }
         ));
@@ -727,13 +836,19 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         refresh,
         move |button| {
             if button.is_active() {
-                changed("lock_clock_color = \"rainbow\"".to_string(), &refresh);
+                changed("lock_clock_color = \"rainbow\"", &refresh);
             }
         }
     ));
     swatches.append(&rainbow);
     toggles.push(rainbow);
-    // Any other colour, as One UI's palette has it.
+    swatches.append(&lock_custom_colour(&current, toggles, refresh));
+    colours.add_suffix(&swatches);
+    colours
+}
+
+/// Any other colour, as One UI's palette has it; once picked, none of the `toggles` is on.
+fn lock_custom_colour(current: &str, toggles: Vec<gtk::ToggleButton>, refresh: &Rc<dyn Fn()>) -> gtk::Button {
     let custom = gtk::Button::builder()
         .icon_name("color-select-symbolic")
         .valign(gtk::Align::Center)
@@ -741,7 +856,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         .css_classes(["circular", "flat"])
         .build();
     let picked = Rc::new(RefCell::new(
-        Some(current.as_str())
+        Some(current)
             .filter(|colour| !colour.is_empty() && *colour != "rainbow" && !LOCK_CLOCK_COLOURS.contains(colour))
             .and_then(|colour| gdk::RGBA::parse(colour).ok()),
     ));
@@ -763,33 +878,18 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                 let hex = format!("#{:02x}{:02x}{:02x}", channel(colour.red()), channel(colour.green()), channel(colour.blue()));
                 *picked.borrow_mut() = Some(colour);
                 // None of the others is the clock's colour now.
-                toggles.iter().for_each(|toggle| toggle.set_active(false));
-                changed(format!("lock_clock_color = {hex:?}"), &refresh);
+                for toggle in &toggles {
+                    toggle.set_active(false);
+                }
+                changed(&format!("lock_clock_color = {hex:?}"), &refresh);
             });
         }
     ));
-    swatches.append(&custom);
-    colours.add_suffix(&swatches);
-    look.add(&colours);
-    look.add(&weight);
-    look.add(&font);
-    look.add(&size);
-    look.add(&align);
-    look.add(&seconds);
-    look.add(&date);
-    look.add(&numerals);
-    look.add(&hands);
-    look.add(&label);
-    look.add(&badge);
-    clock_page.add(&look);
+    custom
+}
 
-    // Where the clock, the notices and the message stand, as LockStar lets them be moved.
-    let places = group("自訂位置");
-    places.add(&lock_place_row(config, "時鐘", "lock_clock_at", [0.5, 0.3], &refresh));
-    places.add(&lock_place_row(config, "通知", "lock_notices_at", [0.5, 0.55], &refresh));
-    places.add(&lock_place_row(config, "訊息", "lock_message_at", [0.5, 0.08], &refresh));
-    clock_page.add(&places);
-
+/// The widgets the lock shows, with the cities the world clock and the weather are for.
+fn lock_widgets_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let widgets = group("小工具");
     let listed = lock_widgets(config);
     let rows: Rc<Vec<(adw::SwitchRow, &str)>> = Rc::new(
@@ -860,17 +960,19 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                 if names.contains(&"weather") {
                     set_place(&place);
                 }
-                changed(format!("lock_widgets = {names:?}"), &refresh);
+                changed(&format!("lock_widgets = {names:?}"), &refresh);
             }
         ));
         widgets.add(row);
     }
     widgets.add(&zone);
     widgets.add(&place);
-    widgets_page.add(&widgets);
+    widgets
+}
 
-    // Two apps at the lock's foot, left and right, as One UI has them, or a row of them, as
-    // Good Lock's LockStar has.
+/// Two apps at the lock's foot, left and right, as One UI has them, or a row of them, as
+/// Good Lock's LockStar has.
+fn lock_shortcuts_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let shortcuts = group("捷徑");
     let mut apps: Vec<gio::AppInfo> = gio::AppInfo::all().into_iter().filter(gio::AppInfo::should_show).collect();
     apps.sort_by_key(|app| app.display_name().to_lowercase());
@@ -939,7 +1041,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                 unset("lock_shortcuts");
                 refresh();
             } else {
-                changed(format!("lock_shortcuts = {picked:?}"), &refresh);
+                changed(&format!("lock_shortcuts = {picked:?}"), &refresh);
             }
         }
     );
@@ -969,8 +1071,11 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         .build();
     unlocked.connect_active_notify(|row| set(&format!("lock_shortcuts_unlocked = {}", row.is_active())));
     shortcuts.add(&unlocked);
-    widgets_page.add(&shortcuts);
+    shortcuts
+}
 
+/// What the lock shows while locked: the notices, the name, the sign at the top and a message.
+fn lock_locked_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let locked = group("鎖定時");
     let notices = adw::ComboRow::builder()
         .title("通知")
@@ -982,7 +1087,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         refresh,
         move |row| {
             if let Some(name) = LOCK_NOTICES.get(row.selected() as usize) {
-                changed(format!("lock_notices = {name:?}"), &refresh);
+                changed(&format!("lock_notices = {name:?}"), &refresh);
             }
         }
     ));
@@ -993,26 +1098,9 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
     name.connect_active_notify(glib::clone!(
         #[strong]
         refresh,
-        move |row| changed(format!("lock_show_name = {}", row.is_active()), &refresh)
+        move |row| changed(&format!("lock_show_name = {}", row.is_active()), &refresh)
     ));
-    let message = adw::EntryRow::builder()
-        .title("鎖定時顯示的訊息")
-        .text(config.word("lock_message"))
-        .show_apply_button(true)
-        .build();
-    message.connect_apply(glib::clone!(
-        #[strong]
-        refresh,
-        move |row| {
-            let words = row.text().replace(['\n', '\r'], " ");
-            if words.trim().is_empty() {
-                unset("lock_message");
-                refresh();
-            } else {
-                changed(format!("lock_message = {}", toml::Value::String(words.trim().to_string())), &refresh);
-            }
-        }
-    ));
+    let message = lock_text_row(config, refresh, "鎖定時顯示的訊息", "lock_message");
     let power = adw::SwitchRow::builder()
         .title("顯示睡眠、重新開機和關機按鈕")
         .active(config.0.get("lock_power_buttons").and_then(toml::Value::as_bool).unwrap_or(true))
@@ -1020,13 +1108,13 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
     power.connect_active_notify(glib::clone!(
         #[strong]
         refresh,
-        move |row| changed(format!("lock_power_buttons = {}", row.is_active()), &refresh)
+        move |row| changed(&format!("lock_power_buttons = {}", row.is_active()), &refresh)
     ));
     // The sign at the top, as LockStar's lock icons; Settings' first switch showed the padlock.
     let padlock = u32::from(config.0.get("lock_show_lock_icon").and_then(toml::Value::as_bool).unwrap_or(false));
-    let icon = lock_choice("鎖定圖示", "lock_lock_icon", &LOCK_ICONS, &["不顯示", "鎖頭", "盾牌", "鑰匙", "愛心", "貓掌", "圖片"], padlock);
-    let icon_picture = lock_picture_row(config, "圖示圖片", "lock_lock_icon_file", &refresh);
-    let icon_colour = lock_colour_row(config, "圖示顏色", "lock_lock_icon_color", LOCK_CLOCK_COLOURS[0], &refresh);
+    let icon = lock_choice(config, refresh, "鎖定圖示", "lock_lock_icon", &LOCK_ICONS, &["不顯示", "鎖頭", "盾牌", "鑰匙", "愛心", "貓掌", "圖片"], padlock);
+    let icon_picture = lock_picture_row(config, "圖示圖片", "lock_lock_icon_file", refresh);
+    let icon_colour = lock_colour_row(config, "圖示顏色", "lock_lock_icon_color", LOCK_CLOCK_COLOURS[0], refresh);
     let show_icon = glib::clone!(
         #[weak]
         icon_picture,
@@ -1047,10 +1135,10 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         glib::clone!(
             #[strong]
             refresh,
-            move |points| changed(format!("lock_message_size = {}", points as i64), &refresh)
+            move |points| changed(&format!("lock_message_size = {}", points as i64), &refresh)
         ),
     );
-    let message_colour = lock_colour_row(config, "訊息顏色", "lock_message_color", LOCK_CLOCK_COLOURS[0], &refresh);
+    let message_colour = lock_colour_row(config, "訊息顏色", "lock_message_color", LOCK_CLOCK_COLOURS[0], refresh);
     let message_opacity = scale_row(
         "訊息不透明度",
         config.number("lock_message_opacity", 100.0) / 100.0,
@@ -1059,23 +1147,9 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         glib::clone!(
             #[strong]
             refresh,
-            move |share| changed(format!("lock_message_opacity = {}", (share * 100.0).round() as i64), &refresh)
+            move |share| changed(&format!("lock_message_opacity = {}", (share * 100.0).round() as i64), &refresh)
         ),
     );
-    // What the always-on display shows besides the time, as LockStar's AOD options.
-    let always_on = lock_switch("全天候顯示", "lock_always_on", false);
-    let always_widgets = lock_switch("全天候顯示小工具", "lock_always_on_widgets", false);
-    let always_stickers = lock_switch("全天候顯示貼圖", "lock_always_on_stickers", false);
-    let always_bright = scale_row(
-        "全天候顯示亮度",
-        config.number("lock_always_on_brightness", 100.0) / 100.0,
-        (0.2, 1.0, 0.05),
-        percent,
-        |share| set(&format!("lock_always_on_brightness = {}", (share * 100.0).round() as i64)),
-    );
-    for row in [always_widgets.upcast_ref::<gtk::Widget>(), always_stickers.upcast_ref(), always_bright.upcast_ref()] {
-        always_on.bind_property("active", row, "sensitive").sync_create().build();
-    }
     locked.add(&notices);
     locked.add(&name);
     locked.add(&icon);
@@ -1086,30 +1160,50 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
     locked.add(&message_size);
     locked.add(&message_colour);
     locked.add(&message_opacity);
-    locked_page.add(&locked);
+    locked
+}
+
+/// What the always-on display shows besides the time, as LockStar's AOD options.
+fn lock_always_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
+    let always_on = lock_switch(config, refresh, "全天候顯示", "lock_always_on", false);
+    let always_widgets = lock_switch(config, refresh, "全天候顯示小工具", "lock_always_on_widgets", false);
+    let always_stickers = lock_switch(config, refresh, "全天候顯示貼圖", "lock_always_on_stickers", false);
+    let always_bright = scale_row(
+        "全天候顯示亮度",
+        config.number("lock_always_on_brightness", 100.0) / 100.0,
+        (0.2, 1.0, 0.05),
+        percent,
+        |share| set(&format!("lock_always_on_brightness = {}", (share * 100.0).round() as i64)),
+    );
+    for row in [always_widgets.upcast_ref::<gtk::Widget>(), always_stickers.upcast_ref(), always_bright.upcast_ref()] {
+        always_on.bind_property("active", row, "sensitive").sync_create().build();
+    }
     let always = group("");
     always.add(&always_on);
     always.add(&always_widgets);
     always.add(&always_stickers);
     always.add(&always_bright);
-    always_page.add(&always);
-    unlock_page.add(&fingerprint_group(lock_switch("以指紋解鎖", "lock_fingerprint", true)));
+    always
+}
 
+/// The lock's background: the wallpaper, its own picture or a folder of them, the subject laid
+/// over the clock, and how dim it is.
+fn lock_background_group(config: &Config, refresh: &Rc<dyn Fn()>, blur: &adw::SwitchRow) -> adw::PreferencesGroup {
     let background = group("背景");
     let wallpaper = adw::SwitchRow::builder()
         .title("顯示桌布")
         .active(config.0.get("lock_wallpaper").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
-    wallpaper.bind_property("active", &blur, "sensitive").sync_create().build();
-    for (row, key) in [(&wallpaper, "lock_wallpaper"), (&blur, "lock_blur")] {
+    wallpaper.bind_property("active", blur, "sensitive").sync_create().build();
+    for (row, key) in [(&wallpaper, "lock_wallpaper"), (blur, "lock_blur")] {
         row.connect_active_notify(glib::clone!(
             #[strong]
             refresh,
-            move |row| changed(format!("{key} = {}", row.is_active()), &refresh)
+            move |row| changed(&format!("{key} = {}", row.is_active()), &refresh)
         ));
     }
     background.add(&wallpaper);
-    background.add(&blur);
+    background.add(blur);
 
     // A picture of the lock's own, rather than the desktop's.
     let own = adw::ActionRow::builder().title("鎖定畫面桌布").build();
@@ -1119,7 +1213,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
-    let show_own = glib::clone!(
+    let show_own: Rc<dyn Fn(&str)> = Rc::new(glib::clone!(
         #[weak]
         own,
         #[weak]
@@ -1128,13 +1222,13 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             own.set_subtitle(&if path.is_empty() { "與桌面相同".to_string() } else { file_name(path) });
             clear_own.set_visible(!path.is_empty());
         }
-    );
+    ));
     show_own(config.word("lock_wallpaper_file"));
     // A folder whose pictures take turns, one each time the screen locks, as Dynamic Lock
     // Screen's; the lock's own picture comes before it, so one clears the other.
     let folder = adw::ActionRow::builder().title("輪播資料夾").build();
     let clear_folder = clear_button("移除");
-    let show_folder = glib::clone!(
+    let show_folder: Rc<dyn Fn(&str)> = Rc::new(glib::clone!(
         #[weak]
         folder,
         #[weak]
@@ -1143,9 +1237,9 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             folder.set_subtitle(&if path.is_empty() { "未設定".to_string() } else { file_name(path) });
             clear_folder.set_visible(!path.is_empty());
         }
-    );
+    ));
     show_folder(config.word("lock_wallpaper_folder"));
-    let drop_folder = glib::clone!(
+    let drop_folder: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[strong]
         show_folder,
         #[weak]
@@ -1156,7 +1250,36 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                 show_folder("");
             }
         }
-    );
+    ));
+    own_buttons(&own, &clear_own, &show_own, &drop_folder, refresh);
+    wallpaper.bind_property("active", &own, "sensitive").sync_create().build();
+    background.add(&own);
+    folder_buttons(&folder, &clear_folder, &show_folder, &show_own, refresh);
+    wallpaper.bind_property("active", &folder, "sensitive").sync_create().build();
+    background.add(&folder);
+    let subject = lock_subject_row(config, refresh);
+    wallpaper.bind_property("active", &subject, "sensitive").sync_create().build();
+    background.add(&subject);
+    let generated = lock_generated_row(refresh, &show_own, &drop_folder);
+    wallpaper.bind_property("active", &generated, "sensitive").sync_create().build();
+    background.add(&generated);
+    background.add(&scale_row(
+        "調暗",
+        config.number("lock_dim", 0.0) / 100.0,
+        (0.0, 0.8, 0.05),
+        percent,
+        glib::clone!(
+            #[strong]
+            refresh,
+            move |share| changed(&format!("lock_dim = {}", (share * 100.0).round() as i64), &refresh)
+        ),
+    ));
+    background
+}
+
+/// The own picture row's buttons: one to go back to the desktop's, one to choose a picture,
+/// which takes the place of the folder's.
+fn own_buttons(own: &adw::ActionRow, clear_own: &gtk::Button, show_own: &Rc<dyn Fn(&str)>, drop_folder: &Rc<dyn Fn()>, refresh: &Rc<dyn Fn()>) {
     clear_own.connect_clicked(glib::clone!(
         #[strong]
         show_own,
@@ -1168,7 +1291,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             refresh();
         }
     ));
-    own.add_suffix(&clear_own);
+    own.add_suffix(clear_own);
     own.add_suffix(&picture_button(glib::clone!(
         #[strong]
         show_own,
@@ -1180,11 +1303,14 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             let path = path.to_string_lossy().into_owned();
             show_own(&path);
             drop_folder();
-            changed(format!("lock_wallpaper_file = {}", toml::Value::String(path)), &refresh);
+            changed(&format!("lock_wallpaper_file = {}", toml::Value::String(path)), &refresh);
         }
     )));
-    wallpaper.bind_property("active", &own, "sensitive").sync_create().build();
-    background.add(&own);
+}
+
+/// The folder row's buttons: one to stop the pictures taking turns, one to choose their folder,
+/// which takes the place of the lock's own picture.
+fn folder_buttons(folder: &adw::ActionRow, clear_folder: &gtk::Button, show_folder: &Rc<dyn Fn(&str)>, show_own: &Rc<dyn Fn(&str)>, refresh: &Rc<dyn Fn()>) {
     clear_folder.connect_clicked(glib::clone!(
         #[strong]
         show_folder,
@@ -1223,10 +1349,12 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             });
         }
     ));
-    folder.add_suffix(&clear_folder);
+    folder.add_suffix(clear_folder);
     folder.add_suffix(&choose_folder);
-    wallpaper.bind_property("active", &folder, "sensitive").sync_create().build();
-    background.add(&folder);
+}
+
+/// The subject laid over the clock: a picture chosen, or one cut out of the wallpaper.
+fn lock_subject_row(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::ActionRow {
     let subject = adw::ActionRow::builder().title("前景主體").build();
     let clear_subject = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
@@ -1271,12 +1399,12 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             let now = Config::load();
             let picture = Some(now.word("lock_wallpaper_file"))
                 .filter(|path| !path.is_empty())
-                .unwrap_or(now.word("wallpaper"))
+                .unwrap_or_else(|| now.word("wallpaper"))
                 .replacen('~', &glib::home_dir().to_string_lossy(), 1);
             if picture.is_empty() {
                 return alert::notice(cut, "無法去背", Some("沒有設定桌布。"));
             }
-            let (show_subject, refresh, cut, subject) = (show_subject.clone(), refresh.clone(), cut.clone(), subject.clone());
+            let (show_subject, refresh, cut, subject) = (show_subject.clone(), refresh.clone(), cut.clone(), subject);
             ask_for_wallpaper(&cut.clone(), false, move |service, _| {
                 cut.set_sensitive(false);
                 subject.set_subtitle("去背中");
@@ -1290,7 +1418,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                         Ok(path) => {
                             let path = path.to_string_lossy().into_owned();
                             show_subject(&path);
-                            changed(format!("lock_wallpaper_subject = {}", toml::Value::String(path)), &refresh);
+                            changed(&format!("lock_wallpaper_subject = {}", toml::Value::String(path)), &refresh);
                         }
                         Err(why) => {
                             show_subject(Config::load().word("lock_wallpaper_subject"));
@@ -1310,13 +1438,15 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         move |path| {
             let path = path.to_string_lossy().into_owned();
             show_subject(&path);
-            changed(format!("lock_wallpaper_subject = {}", toml::Value::String(path)), &refresh);
+            changed(&format!("lock_wallpaper_subject = {}", toml::Value::String(path)), &refresh);
         }
     )));
-    wallpaper.bind_property("active", &subject, "sensitive").sync_create().build();
-    background.add(&subject);
-    // A picture an image service makes from a description becomes the lock's own.
-    let generated = adw::ActionRow::builder().title("AI 生成桌布").activatable(true).build();
+    subject
+}
+
+/// A picture an image service makes from a description becomes the lock's own.
+fn lock_generated_row(refresh: &Rc<dyn Fn()>, show_own: &Rc<dyn Fn(&str)>, drop_folder: &Rc<dyn Fn()>) -> adw::ActionRow {
+    let generated =adw::ActionRow::builder().title("AI 生成桌布").activatable(true).build();
     let spinner = gtk::Spinner::builder().spinning(true).visible(false).build();
     generated.add_suffix(&spinner);
     generated.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
@@ -1331,7 +1461,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         spinner,
         move |row| {
             let (show_own, drop_folder, refresh, spinner, shown) =
-                (show_own.clone(), drop_folder.clone(), refresh.clone(), spinner.clone(), row.clone());
+                (show_own.clone(), drop_folder.clone(), refresh.clone(), spinner, row.clone());
             ask_for_wallpaper(row, true, move |service, description| {
                 shown.set_sensitive(false);
                 shown.set_subtitle("生成中");
@@ -1350,7 +1480,7 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
                             let path = path.to_string_lossy().into_owned();
                             show_own(&path);
                             drop_folder();
-                            changed(format!("lock_wallpaper_file = {}", toml::Value::String(path)), &refresh);
+                            changed(&format!("lock_wallpaper_file = {}", toml::Value::String(path)), &refresh);
                         }
                         Err(why) => alert::notice(&shown, "無法生成桌布", Some(&why)),
                     }
@@ -1358,32 +1488,16 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
             });
         }
     ));
-    wallpaper.bind_property("active", &generated, "sensitive").sync_create().build();
-    background.add(&generated);
-    background.add(&scale_row(
-        "調暗",
-        config.number("lock_dim", 0.0) / 100.0,
-        (0.0, 0.8, 0.05),
-        percent,
-        glib::clone!(
-            #[strong]
-            refresh,
-            move |share| changed(format!("lock_dim = {}", (share * 100.0).round() as i64), &refresh)
-        ),
-    ));
-    background_page.add(&background);
+    generated
+}
 
-    // Pictures placed anywhere on the lock, as LockStar's stickers are.
-    let sticker = group("貼圖");
-    fill_stickers(&sticker, &Stickers::read(config, &refresh));
-    background_page.add(&sticker);
-
-    // How the lock goes once the password is given, as LockStar's unlock effects.
+/// How the lock goes once the password is given, as LockStar's unlock effects.
+fn lock_unlock_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let unlock = group("解鎖");
-    let effect = lock_choice("效果", "lock_unlock_effect", &LOCK_EFFECTS, &LOCK_EFFECT_NAMES, 0);
-    let direction = lock_choice("方向", "lock_unlock_direction", &LOCK_DIRECTIONS, &["向左", "向右", "向上", "向下"], 1);
-    let easing = lock_choice("速度曲線", "lock_unlock_easing", &LOCK_EASINGS, &["漸慢", "慢快慢", "等速"], 0);
-    let effect_colour = lock_colour_row(config, "顏色", "lock_unlock_color", LOCK_CLOCK_COLOURS[1], &refresh);
+    let effect = lock_choice(config, refresh, "效果", "lock_unlock_effect", &LOCK_EFFECTS, &LOCK_EFFECT_NAMES, 0);
+    let direction = lock_choice(config, refresh, "方向", "lock_unlock_direction", &LOCK_DIRECTIONS, &["向左", "向右", "向上", "向下"], 1);
+    let easing = lock_choice(config, refresh, "速度曲線", "lock_unlock_easing", &LOCK_EASINGS, &["漸慢", "慢快慢", "等速"], 0);
+    let effect_colour = lock_colour_row(config, "顏色", "lock_unlock_color", LOCK_CLOCK_COLOURS[1], refresh);
     // Only what the effect has: a way to go, a colour of its own.
     let show_effect = glib::clone!(
         #[weak]
@@ -1414,28 +1528,8 @@ pub(crate) fn lock_page(config: &Config) -> adw::PreferencesPage {
         }
     });
     unlock.add(&speed);
-    unlock.add(&lock_choice("指紋效果", "lock_fingerprint_effect", &LOCK_FINGER_EFFECTS, &["漣漪", "光暈", "無"], 0));
-    unlock_page.add(&unlock);
-
-    let more = group("");
-    let clock = subpage_row("時鐘", lock_clock_summary, clock_page);
-    more.add(&clock);
-    more.add(&subpage_row("小工具與捷徑", lock_widgets_summary, widgets_page));
-    more.add(&subpage_row("背景", lock_background_summary, background_page));
-    more.add(&subpage_row("鎖定時", lock_notices_summary, locked_page));
-    more.add(&subpage_row("全天候顯示", || on_off(Config::load().flag("lock_always_on")), always_page));
-    more.add(&subpage_row("解鎖", lock_unlock_summary, unlock_page));
-    page.add(&more);
-    // The preview's clock leads to the clock's settings too.
-    let press = gtk::GestureClick::new();
-    press.connect_released(glib::clone!(
-        #[weak]
-        clock,
-        move |_, _, _, _| open_subpage(&clock)
-    ));
-    preview.add_controller(press);
-    preview.set_cursor_from_name(Some("pointer"));
-    page
+    unlock.add(&lock_choice(config, refresh, "指紋效果", "lock_fingerprint_effect", &LOCK_FINGER_EFFECTS, &["漣漪", "光暈", "無"], 0));
+    unlock
 }
 
 /// The widgets the lock shows, by name.

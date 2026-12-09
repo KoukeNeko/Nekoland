@@ -114,7 +114,7 @@ pub fn find_icon(dirs: &[PathBuf], themes: &[&str], icon: &str) -> Option<PathBu
 pub fn applications() -> Vec<App> {
     let mut apps: Vec<App> = gio::AppInfo::all()
         .into_iter()
-        .filter(|info| info.should_show())
+        .filter(gio::prelude::AppInfoExt::should_show)
         .filter_map(|info| {
             let entry = info.downcast::<gio::DesktopAppInfo>().ok()?;
             let id = entry.id()?.to_string();

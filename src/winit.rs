@@ -23,12 +23,13 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             EventLoop,
         },
+        wayland_server::DisplayHandle,
         winit::{
             dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
             window::Window,
         },
     },
-    utils::{Buffer, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Rectangle, Size, Transform},
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
@@ -54,35 +55,13 @@ const MESA_DRIVER_WINDOWS: &str = "d3d12";
 const MESA_DRIVER_CPU: &str = "llvmpipe";
 
 pub fn init_winit(
-    event_loop: &mut EventLoop<Nekoland>,
+    event_loop: &EventLoop<Nekoland>,
     data: &mut Nekoland,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let display_handle = &mut data.display_handle.clone();
     let state = &mut *data;
 
-    let attributes = Window::default_attributes()
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_title("Nekoland")
-        // In an xrdp session there is no window manager: the window is the whole screen.
-        .with_decorations(!state.remote)
-        .with_visible(true);
-    // A driver already chosen is kept; what is started from here draws as the compositor does.
-    let on_windows_gpu = std::env::var_os(MESA_DRIVER).is_none() && std::path::Path::new(WINDOWS_GPU).exists();
-    if on_windows_gpu {
-        std::env::set_var(MESA_DRIVER, MESA_DRIVER_WINDOWS);
-    }
-    let made = winit::init_from_attributes::<GlesRenderer>(attributes);
-    if let (true, Err(err)) = (on_windows_gpu, &made) {
-        // A Mesa built without the driver, or Windows lending no GPU. winit makes its event
-        // loop once in a process, so the CPU's turn is a new start.
-        tracing::warn!("no drawing on Windows' GPU ({err}): starting again on the CPU");
-        std::env::set_var(MESA_DRIVER, MESA_DRIVER_CPU);
-        let failed = std::os::unix::process::CommandExt::exec(
-            std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)),
-        );
-        return Err(failed.into());
-    }
-    let (backend, winit) = made?;
+    let (backend, winit) = make_window(state.remote)?;
     if state.remote {
         cover_screen(backend.window());
     }
@@ -94,30 +73,7 @@ pub fn init_winit(
     // Frames come at the pace of the display the window is on: a fixed 60 a second halves
     // every animation on a faster one.
     let frame = Rc::new(Cell::new(frame_time(mode.refresh)));
-
-    let output = Output::new(
-        OUTPUT_NAME.to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Smithay".into(),
-            model: "Winit".into(),
-            serial_number: "Unknown".into(),
-        },
-    );
-    let _global = output.create_global::<Nekoland>(display_handle);
-    // As the host scales its own windows, unless the configuration says otherwise.
-    let initial = Scale::Fractional(chosen_scale(&state.config, backend.scale_factor()));
-    crate::text::set_picture_scale(initial.fractional_scale());
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Flipped180),
-        Some(initial),
-        Some((0, 0).into()),
-    );
-    output.set_preferred(mode);
-
-    state.space.map_output(&output, (0, 0));
+    let output = map_output(state, display_handle, &backend, mode);
 
     let backend: Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>> = Rc::new(RefCell::new(backend));
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
@@ -133,31 +89,7 @@ pub fn init_winit(
     let mut kept = None;
     let mut keeps = true;
 
-    // Clients that draw with the GPU hand their buffers over as dmabufs; without a device to
-    // name, Xwayland has no DRI3 and its programs (Wine's Vulkan among them) cannot show.
-    {
-        let importer = backend.clone();
-        let mut backend = backend.borrow_mut();
-        let node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
-            .and_then(|device| device.try_get_render_node());
-        match node {
-            Ok(Some(node)) => {
-                let formats = backend.renderer().dmabuf_formats();
-                let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats).build()?;
-                // The global lives as long as the compositor does.
-                let _global = state
-                    .dmabuf_state
-                    .create_global_with_default_feedback::<Nekoland>(display_handle, &feedback);
-                state.dmabuf_import = Some(Box::new(move |dmabuf| {
-                    importer.borrow_mut().renderer().import_dmabuf(dmabuf, None).is_ok()
-                }));
-            }
-            other => {
-                tracing::warn!("no dmabuf for clients: no render node ({other:?})");
-                crate::draw_gtk_without_gl();
-            }
-        }
-    }
+    share_dmabufs(state, display_handle, &backend)?;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -171,28 +103,8 @@ pub fn init_winit(
             .flatten()
     }));
 
-    // The host gives a frame at once whenever one is asked for; frames come at this pace instead,
-    // and once nothing new has been drawn for a while, as seldom as the DRM backend looks.
     let last_drawn = Rc::new(Cell::new(Instant::now()));
-    let ticking = backend.clone();
-    let pace = frame.clone();
-    let quiet = last_drawn.clone();
-    event_loop
-        .handle()
-        .insert_source(Timer::from_duration(frame.get()), move |_, _, _| {
-            ticking.borrow().window().request_redraw();
-            TimeoutAction::ToDuration(if quiet.get().elapsed() < QUIET_AFTER { pace.get() } else { QUIET_REDRAW })
-        })
-        .map_err(|err| err.error)?;
-    // Input and clients' new frames draw at once, rather than at the next tick.
-    let (ping, source) = make_ping()?;
-    let pinged = backend.clone();
-    event_loop
-        .handle()
-        .insert_source(source, move |_, _, _| pinged.borrow().window().request_redraw())
-        .map_err(|err| err.error)?;
-    crate::text::redraw_on_decoded_icons(ping.clone());
-    state.redraw = Some(ping);
+    pace_redraws(event_loop, state, &backend, &frame, &last_drawn)?;
     if state.remote {
         let covering = backend.clone();
         event_loop
@@ -226,113 +138,18 @@ pub fn init_winit(
                     fit_display(state, &output, None, scale);
                 }
                 state.prepare_frame();
-
-                // The host draws the cursor: none is among the elements.
-                let wanted = match &state.cursor_status {
-                    CursorImageStatus::Hidden => None,
-                    CursorImageStatus::Named(icon) => Some(*icon),
-                    // shortcut: a cursor a client drew itself shows as the arrow; give the
-                    // host its picture once programs that draw their own are common here.
-                    CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
-                };
-                if wanted != shown_cursor {
-                    let window = backend.window();
-                    window.set_cursor_visible(wanted.is_some());
-                    if let Some(icon) = wanted {
-                        window.set_cursor(icon);
-                    }
-                    shown_cursor = wanted;
-                }
-
-                let mut scene = dnd_icon_elements(state, backend.renderer(), &output);
-                match scene_elements(state, backend.renderer(), &output, glass.as_mut()) {
-                    Ok(elements) => scene.extend(elements),
-                    // Nothing is shown this frame; the programs are still told, as for a frame
-                    // the DRM backend fails to draw, and captures wait for the next.
-                    Err(err) => {
-                        tracing::warn!("render: {err}");
-                        state.finish_frame(&output, None);
-                        let _ = display.flush_clients();
-                        return;
-                    }
-                }
-                let pointer = state.seat.get_pointer().map(|pointer| pointer.current_location()).unwrap_or_default();
-                let output_origin = state.space.output_geometry(&output).map(|geometry| geometry.loc).unwrap_or_default();
-                let around = (pointer - output_origin.to_f64())
-                    .to_physical(output.current_scale().fractional_scale())
-                    .to_i32_round();
-                let elements = zoomed(scene, around, state.config.zoom);
-                let (changed, mut shown) = match changes.damage_output(1, &elements) {
-                    Ok((damage, shown)) => (damage.cloned(), Some(shown)),
-                    Err(_) => (None, None),
-                };
-                let mut submitted = false;
-                if let Some(changed) = changed {
-                    let mut present = || -> Result<(), Box<dyn std::error::Error>> {
-                        // The buffer's age is known once it is bound. Mesa's software EGL, as
-                        // in an xrdp session, cannot tell it.
-                        let age = if knows_age {
-                            drop(backend.bind()?);
-                            let age = backend.buffer_age();
-                            knows_age = age.is_some();
-                            age
-                        } else {
-                            None
-                        };
-                        let scale = output.current_scale().fractional_scale();
-                        let whole = match age {
-                            Some(age) => Some(age),
-                            None if keeps => draw_kept(&mut backend, scale, &mut kept, &elements)
-                                .inspect_err(|err| tracing::warn!("each frame is drawn whole: {err}"))
-                                .err()
-                                .map(|_| {
-                                    keeps = false;
-                                    0
-                                }),
-                            None => Some(0),
-                        };
-                        if let Some(age) = whole {
-                            let (renderer, mut framebuffer) = backend.bind()?;
-                            damage_tracker.render_output(renderer, &mut framebuffer, age, &elements, CLEAR_COLOR)?;
-                        }
-                        backend.submit(Some(&changed))?;
-                        Ok(())
-                    };
-                    // A frame the GPU fails to draw is skipped, as the DRM backend skips one:
-                    // nothing counts as shown, and the next redraw tries again.
-                    match present() {
-                        Ok(()) => submitted = true,
-                        Err(err) => {
-                            tracing::warn!("render: {err}");
-                            shown = None;
-                            // Both trackers took this frame as drawn. Forgotten, they have the
-                            // next redraw draw and send the whole frame, even on a still desktop
-                            // where nothing else would change to make it draw again.
-                            changes = OutputDamageTracker::from_output(&output);
-                            damage_tracker = OutputDamageTracker::from_output(&output);
-                        }
-                    }
-                }
-                if state.lighting.wants_screen(&output.name(), true) {
-                    match crate::screencopy::edges(backend.renderer(), &output, &elements) {
-                        Ok(edges) => state.lighting.screen(edges),
-                        Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
-                    }
-                }
-                let frames = state.take_screencopy(&output);
-                if !frames.is_empty() {
-                    let readings = crate::screencopy::copy(backend.renderer(), &output, &elements, 0, frames);
-                    crate::screencopy::finish(backend.renderer(), readings);
-                }
-                let readings = state.capture_windows(backend.renderer());
-                crate::screencopy::finish(backend.renderer(), readings);
-
-                state.finish_frame(&output, shown.as_ref());
-                if submitted {
-                    last_drawn.set(Instant::now());
-                    state.count_frame();
-                }
-                let _ = display.flush_clients();
+                show_cursor(backend.window(), &state.cursor_status, &mut shown_cursor);
+                redraw(
+                    state,
+                    display,
+                    &mut backend,
+                    &output,
+                    glass.as_mut(),
+                    &mut changes,
+                    &mut damage_tracker,
+                    (&mut knows_age, &mut keeps, &mut kept),
+                    &last_drawn,
+                );
             }
             WinitEvent::CloseRequested => {
                 state.loop_signal.stop();
@@ -341,6 +158,271 @@ pub fn init_winit(
         };
     })?;
 
+    Ok(())
+}
+
+/// Opens the compositor's window. Under WSL it is drawn on Windows' GPU; where that fails,
+/// the compositor is started again to draw on the CPU.
+fn make_window(
+    remote: bool,
+) -> Result<(WinitGraphicsBackend<GlesRenderer>, winit::WinitEventLoop), Box<dyn std::error::Error>> {
+    let attributes = Window::default_attributes()
+        .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_title("Nekoland")
+        // In an xrdp session there is no window manager: the window is the whole screen.
+        .with_decorations(!remote)
+        .with_visible(true);
+    // A driver already chosen is kept, and passed on to what is started from here.
+    let on_windows_gpu = std::env::var_os(MESA_DRIVER).is_none() && std::path::Path::new(WINDOWS_GPU).exists();
+    if on_windows_gpu {
+        std::env::set_var(MESA_DRIVER, MESA_DRIVER_WINDOWS);
+    }
+    let made = winit::init_from_attributes::<GlesRenderer>(attributes);
+    if let (true, Err(err)) = (on_windows_gpu, &made) {
+        // A Mesa built without the driver, or Windows lending no GPU. winit makes its event
+        // loop once in a process, so the CPU's turn is a new start.
+        tracing::warn!("no drawing on Windows' GPU ({err}): starting again on the CPU");
+        std::env::set_var(MESA_DRIVER, MESA_DRIVER_CPU);
+        let failed = std::os::unix::process::CommandExt::exec(
+            std::process::Command::new(std::env::current_exe()?).args(std::env::args_os().skip(1)),
+        );
+        return Err(failed.into());
+    }
+    if on_windows_gpu {
+        // Only the compositor's own: a sandboxed program, as WebKit's web process, has no
+        // /dev/dxg and aborts on d3d12, leaving Search's pages blank.
+        std::env::remove_var(MESA_DRIVER);
+    }
+    Ok(made?)
+}
+
+/// The window's display, in `mode`, at the scale chosen for it, put at the space's origin.
+fn map_output(
+    state: &mut Nekoland,
+    display_handle: &DisplayHandle,
+    backend: &WinitGraphicsBackend<GlesRenderer>,
+    mode: Mode,
+) -> Output {
+    let output = Output::new(
+        OUTPUT_NAME.to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Smithay".into(),
+            model: "Winit".into(),
+            serial_number: "Unknown".into(),
+        },
+    );
+    let _global = output.create_global::<Nekoland>(display_handle);
+    // As the host scales its own windows, unless the configuration says otherwise.
+    let initial = Scale::Fractional(chosen_scale(&state.config, backend.scale_factor()));
+    crate::text::set_picture_scale(initial.fractional_scale());
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        Some(initial),
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+
+    state.space.map_output(&output, (0, 0));
+    output
+}
+
+/// Clients that draw with the GPU hand their buffers over as dmabufs; without a device to
+/// name, Xwayland has no DRI3 and its programs (Wine's Vulkan among them) cannot show.
+fn share_dmabufs(
+    state: &mut Nekoland,
+    display_handle: &DisplayHandle,
+    backend: &Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let importer = backend.clone();
+    let mut backend = backend.borrow_mut();
+    let node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .and_then(|device| device.try_get_render_node());
+    match node {
+        Ok(Some(node)) => {
+            let formats = backend.renderer().dmabuf_formats();
+            let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats).build()?;
+            // The global lives as long as the compositor does.
+            let _global = state
+                .dmabuf_state
+                .create_global_with_default_feedback::<Nekoland>(display_handle, &feedback);
+            state.dmabuf_import = Some(Box::new(move |dmabuf| {
+                importer.borrow_mut().renderer().import_dmabuf(dmabuf, None).is_ok()
+            }));
+        }
+        other => {
+            tracing::warn!("no dmabuf for clients: no render node ({other:?})");
+            crate::draw_gtk_without_gl();
+        }
+    }
+    Ok(())
+}
+
+/// The host gives a frame at once whenever one is asked for; frames come at the pace of
+/// `frame` instead, and once nothing new has been drawn since `last_drawn` for a while, as
+/// seldom as the DRM backend looks. Input and clients' new frames draw at once.
+fn pace_redraws(
+    event_loop: &EventLoop<Nekoland>,
+    state: &mut Nekoland,
+    backend: &Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>,
+    frame: &Rc<Cell<Duration>>,
+    last_drawn: &Rc<Cell<Instant>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ticking = backend.clone();
+    let pace = frame.clone();
+    let quiet = last_drawn.clone();
+    event_loop
+        .handle()
+        .insert_source(Timer::from_duration(frame.get()), move |_, _, _| {
+            ticking.borrow().window().request_redraw();
+            TimeoutAction::ToDuration(if quiet.get().elapsed() < QUIET_AFTER { pace.get() } else { QUIET_REDRAW })
+        })
+        .map_err(|err| err.error)?;
+    // Input and clients' new frames draw at once, rather than at the next tick.
+    let (ping, source) = make_ping()?;
+    let pinged = backend.clone();
+    event_loop
+        .handle()
+        .insert_source(source, move |_, _, _| pinged.borrow().window().request_redraw())
+        .map_err(|err| err.error)?;
+    crate::text::redraw_on_decoded_icons(ping.clone());
+    state.redraw = Some(ping);
+    Ok(())
+}
+
+/// Has the host show the cursor wanted, when it is not the one shown: the host draws the
+/// cursor, and none is among the elements.
+fn show_cursor(window: &Window, status: &CursorImageStatus, shown: &mut Option<CursorIcon>) {
+    let wanted = match status {
+        CursorImageStatus::Hidden => None,
+        CursorImageStatus::Named(icon) => Some(*icon),
+        // shortcut: a cursor a client drew itself shows as the arrow; give the
+        // host its picture once programs that draw their own are common here.
+        CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
+    };
+    if wanted != *shown {
+        window.set_cursor_visible(wanted.is_some());
+        if let Some(icon) = wanted {
+            window.set_cursor(icon);
+        }
+        *shown = wanted;
+    }
+}
+
+/// Draws a frame: the scene, zoomed around the pointer, into the window, with what changed
+/// sent to the host; then hands it to the lights and the captures, and tells the programs.
+/// `drawing` is whether the buffers' age is known, whether a frame can be kept, and the one kept.
+fn redraw(
+    state: &mut Nekoland,
+    display: &mut DisplayHandle,
+    backend: &mut WinitGraphicsBackend<GlesRenderer>,
+    output: &Output,
+    glass: Option<&mut Glass>,
+    changes: &mut OutputDamageTracker,
+    damage_tracker: &mut OutputDamageTracker,
+    drawing: (&mut bool, &mut bool, &mut Option<(GlesTexture, OutputDamageTracker)>),
+    last_drawn: &Cell<Instant>,
+) {
+    let mut scene = dnd_icon_elements(state, backend.renderer(), output);
+    match scene_elements(state, backend.renderer(), output, glass) {
+        Ok(elements) => scene.extend(elements),
+        // Nothing is shown this frame; the programs are still told, as for a frame
+        // the DRM backend fails to draw, and captures wait for the next.
+        Err(err) => {
+            tracing::warn!("render: {err}");
+            state.finish_frame(output, None);
+            let _ = display.flush_clients();
+            return;
+        }
+    }
+    let pointer = state.seat.get_pointer().map(|pointer| pointer.current_location()).unwrap_or_default();
+    let output_origin = state.space.output_geometry(output).map(|geometry| geometry.loc).unwrap_or_default();
+    let around = (pointer - output_origin.to_f64())
+        .to_physical(output.current_scale().fractional_scale())
+        .to_i32_round();
+    let elements = zoomed(scene, around, state.config.zoom);
+    let (changed, mut shown) = match changes.damage_output(1, &elements) {
+        Ok((damage, shown)) => (damage.cloned(), Some(shown)),
+        Err(_) => (None, None),
+    };
+    let mut submitted = false;
+    if let Some(changed) = changed {
+        // A frame the GPU fails to draw is skipped, as the DRM backend skips one:
+        // nothing counts as shown, and the next redraw tries again.
+        match present(backend, output, &changed, &elements, damage_tracker, drawing) {
+            Ok(()) => submitted = true,
+            Err(err) => {
+                tracing::warn!("render: {err}");
+                shown = None;
+                // Both trackers took this frame as drawn. Forgotten, they have the
+                // next redraw draw and send the whole frame, even on a still desktop
+                // where nothing else would change to make it draw again.
+                *changes = OutputDamageTracker::from_output(output);
+                *damage_tracker = OutputDamageTracker::from_output(output);
+            }
+        }
+    }
+    if state.lighting.wants_screen(&output.name(), true) {
+        match crate::screencopy::edges(backend.renderer(), output, &elements) {
+            Ok(edges) => state.lighting.screen(edges),
+            Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
+        }
+    }
+    let frames = state.take_screencopy(output);
+    if !frames.is_empty() {
+        let readings = crate::screencopy::copy(backend.renderer(), output, &elements, 0, frames);
+        crate::screencopy::finish(backend.renderer(), readings);
+    }
+    let readings = state.capture_windows(backend.renderer());
+    crate::screencopy::finish(backend.renderer(), readings);
+
+    state.finish_frame(output, shown.as_ref());
+    if submitted {
+        last_drawn.set(Instant::now());
+        state.count_frame();
+    }
+    let _ = display.flush_clients();
+}
+
+/// Draws what changed into the window's buffer and shows it, sending the host `changed`.
+/// `drawing` is as `redraw` takes it.
+fn present(
+    backend: &mut WinitGraphicsBackend<GlesRenderer>,
+    output: &Output,
+    changed: &[Rectangle<i32, Physical>],
+    elements: &[OutputElement],
+    damage_tracker: &mut OutputDamageTracker,
+    (knows_age, keeps, kept): (&mut bool, &mut bool, &mut Option<(GlesTexture, OutputDamageTracker)>),
+) -> Result<(), Box<dyn std::error::Error>> {
+    // The buffer's age is known once it is bound. Mesa's software EGL, as
+    // in an xrdp session, cannot tell it.
+    let age = if *knows_age {
+        drop(backend.bind()?);
+        let age = backend.buffer_age();
+        *knows_age = age.is_some();
+        age
+    } else {
+        None
+    };
+    let scale = output.current_scale().fractional_scale();
+    let whole = match age {
+        Some(age) => Some(age),
+        None if *keeps => draw_kept(backend, scale, kept, elements)
+            .inspect_err(|err| tracing::warn!("each frame is drawn whole: {err}"))
+            .err()
+            .map(|_| {
+                *keeps = false;
+                0
+            }),
+        None => Some(0),
+    };
+    if let Some(age) = whole {
+        let (renderer, mut framebuffer) = backend.bind()?;
+        damage_tracker.render_output(renderer, &mut framebuffer, age, elements, CLEAR_COLOR)?;
+    }
+    backend.submit(Some(changed))?;
     Ok(())
 }
 

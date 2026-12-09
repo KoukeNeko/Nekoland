@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_command_switched_off_is_kept_to_switch_on_again() {
-        let list = |commands: &[&str]| commands.iter().map(|command| command.to_string()).collect::<Vec<_>>();
+        let list = |commands: &[&str]| commands.iter().map(ToString::to_string).collect::<Vec<_>>();
         let (started, kept) = switched(&list(&["a", "b"]), &[], "a", false);
         assert_eq!((started.clone(), kept.clone()), (list(&["b"]), list(&["a"])));
         assert_eq!(switched(&started, &kept, "a", true), (list(&["b", "a"]), list(&[])));

@@ -220,6 +220,7 @@ impl Combo {
     }
 
     /// The same keys with Shift too.
+    #[must_use]
     pub fn with_shift(&self) -> Combo {
         Combo {
             shift: true,

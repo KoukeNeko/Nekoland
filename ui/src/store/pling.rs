@@ -354,8 +354,7 @@ pub fn fetch(theme: &Theme, file: &File) -> Result<Vec<PathBuf>, String> {
 /// Unpacks with the system's tools, which keep every member inside `into`: tar refuses
 /// names with `..` and drops a leading `/`, and Python's zipfile does the same.
 fn unpack(archive: &Path, into: &Path) -> bool {
-    let name = archive.to_string_lossy().to_lowercase();
-    let mut command = if name.ends_with(".zip") {
+    let mut command = if archive.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
         let mut python = Command::new("python3");
         python.args(["-I", "-m", "zipfile", "-e"]).arg(archive).arg(into);
         python

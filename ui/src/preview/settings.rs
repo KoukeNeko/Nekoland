@@ -8,7 +8,7 @@ fn front(app: &adw::Application) -> Option<Rc<Win>> {
     let active = app.active_window();
     WINDOWS.with(|windows| {
         let windows = windows.borrow();
-        windows.iter().find(|win| active.as_ref() == Some(win.window.upcast_ref())).or(windows.first()).cloned()
+        windows.iter().find(|win| active.as_ref() == Some(win.window.upcast_ref())).or_else(|| windows.first()).cloned()
     })
 }
 
@@ -57,67 +57,9 @@ fn preferences(app: &adw::Application) {
     window.add(&switch("同時打開的檔案放在同一個視窗", prefs.group_files, |prefs, on| prefs.group_files = on));
     general.add(&window);
 
-    let images = adw::PreferencesPage::builder().title("影像").icon_name("image-x-generic-symbolic").build();
-    let zoom = adw::PreferencesGroup::builder().title("縮放 100% 時").build();
-    let image_size = adw::ComboRow::builder().title("影像大小").model(&gtk::StringList::new(&["一個像素等於一個螢幕像素", "等於列印大小"])).selected(u32::from(prefs.image_print_size)).build();
-    image_size.connect_selected_notify(|row| {
-        let print = row.selected() == 1;
-        change(|prefs| prefs.image_print_size = print);
-    });
-    zoom.add(&image_size);
-    images.add(&zoom);
-    let editing = adw::PreferencesGroup::new();
-    editing.add(&switch("拷貝主體", prefs.copy_subject, |prefs, on| prefs.copy_subject = on));
-    if subject::model_path().exists() {
-        let model = adw::ActionRow::builder().title("拷貝主體的模型").subtitle(subject::MODEL_SIZE).build();
-        let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("刪除").valign(gtk::Align::Center).css_classes(["flat"]).build();
-        let (row, group) = (model.downgrade(), editing.downgrade());
-        remove.connect_clicked(move |button| {
-            let (row, group) = (row.clone(), group.clone());
-            alert::confirm(button, "刪除拷貝主體的模型？", Some("下次拷貝主體時會再詢問是否下載。"), "刪除", move || {
-                let (Some(row), Some(group)) = (row.upgrade(), group.upgrade()) else { return };
-                match std::fs::remove_file(subject::model_path()) {
-                    Ok(()) => group.remove(&row),
-                    Err(err) => alert::notice(&group, "無法刪除模型", Some(&err.to_string())),
-                }
-            });
-        });
-        model.add_suffix(&remove);
-        editing.add(&model);
-    }
-    images.add(&editing);
+    let images = images_page(&prefs);
 
-    let pdf = adw::PreferencesPage::builder().title("PDF").icon_name("x-office-document-symbolic").build();
-    let opening = adw::PreferencesGroup::new();
-    opening.add(&switch("從上次閱讀的頁面繼續", prefs.resume, |prefs, on| prefs.resume = on));
-    const LAYOUTS: [(&str, Layout); 3] = [("連續捲動", Layout::Continuous), ("單頁", Layout::Single), ("雙頁", Layout::Two)];
-    let layout = adw::ComboRow::builder()
-        .title("首次打開時")
-        .model(&gtk::StringList::new(&LAYOUTS.map(|(name, _)| name)))
-        .selected(LAYOUTS.iter().position(|(_, layout)| *layout == prefs.first_layout).unwrap_or(0) as u32)
-        .build();
-    layout.connect_selected_notify(|row| {
-        let layout = LAYOUTS.get(row.selected() as usize).map_or(Layout::Continuous, |(_, layout)| *layout);
-        change(|prefs| prefs.first_layout = layout);
-    });
-    opening.add(&layout);
-    opening.add(&switch("使用邏輯頁碼", prefs.logical_numbers, |prefs, on| prefs.logical_numbers = on));
-    let pdf_size = adw::ComboRow::builder().title("縮放 100% 時").model(&gtk::StringList::new(&["一點等於一個螢幕像素", "等於列印大小"])).selected(u32::from(prefs.pdf_print_size)).build();
-    pdf_size.connect_selected_notify(|row| {
-        let print = row.selected() == 1;
-        change(|prefs| prefs.pdf_print_size = print);
-    });
-    opening.add(&pdf_size);
-    pdf.add(&opening);
-    let annotations = adw::PreferencesGroup::builder().title("註解").build();
-    annotations.add(&switch("加上名稱", prefs.sign_annotations, |prefs, on| prefs.sign_annotations = on));
-    let author = adw::EntryRow::builder().title("名稱").text(&prefs.author).show_apply_button(true).build();
-    author.connect_apply(|row| {
-        let name = row.text().trim().to_owned();
-        change(|prefs| prefs.author = name);
-    });
-    annotations.add(&author);
-    pdf.add(&annotations);
+    let pdf = pdf_page(&prefs);
 
     let signatures = adw::PreferencesPage::builder().title("簽名").icon_name("document-edit-symbolic").build();
     let made = adw::PreferencesGroup::new();
@@ -152,6 +94,76 @@ fn preferences(app: &adw::Application) {
     if let Some(win) = front(app) {
         dialog.present(Some(&win.window));
     }
+}
+
+/// 影像: what 100% shows a picture at, and 拷貝主體 with the model it uses, which can be deleted.
+fn images_page(prefs: &Prefs) -> adw::PreferencesPage {
+    let images = adw::PreferencesPage::builder().title("影像").icon_name("image-x-generic-symbolic").build();
+    let zoom = adw::PreferencesGroup::builder().title("縮放 100% 時").build();
+    let image_size = adw::ComboRow::builder().title("影像大小").model(&gtk::StringList::new(&["一個像素等於一個螢幕像素", "等於列印大小"])).selected(u32::from(prefs.image_print_size)).build();
+    image_size.connect_selected_notify(|row| {
+        let print = row.selected() == 1;
+        change(|prefs| prefs.image_print_size = print);
+    });
+    zoom.add(&image_size);
+    images.add(&zoom);
+    let editing = adw::PreferencesGroup::new();
+    editing.add(&switch("拷貝主體", prefs.copy_subject, |prefs, on| prefs.copy_subject = on));
+    if subject::model_path().exists() {
+        let model = adw::ActionRow::builder().title("拷貝主體的模型").subtitle(subject::MODEL_SIZE).build();
+        let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("刪除").valign(gtk::Align::Center).css_classes(["flat"]).build();
+        let (row, group) = (model.downgrade(), editing.downgrade());
+        remove.connect_clicked(move |button| {
+            let (row, group) = (row.clone(), group.clone());
+            alert::confirm(button, "刪除拷貝主體的模型？", Some("下次拷貝主體時會再詢問是否下載。"), "刪除", move || {
+                let (Some(row), Some(group)) = (row.upgrade(), group.upgrade()) else { return };
+                match std::fs::remove_file(subject::model_path()) {
+                    Ok(()) => group.remove(&row),
+                    Err(err) => alert::notice(&group, "無法刪除模型", Some(&err.to_string())),
+                }
+            });
+        });
+        model.add_suffix(&remove);
+        editing.add(&model);
+    }
+    images.add(&editing);
+    images
+}
+
+/// PDF: how a PDF opens, what 100% shows it at, and the name put on annotations.
+fn pdf_page(prefs: &Prefs) -> adw::PreferencesPage {
+    let pdf = adw::PreferencesPage::builder().title("PDF").icon_name("x-office-document-symbolic").build();
+    let opening = adw::PreferencesGroup::new();
+    opening.add(&switch("從上次閱讀的頁面繼續", prefs.resume, |prefs, on| prefs.resume = on));
+    const LAYOUTS: [(&str, Layout); 3] = [("連續捲動", Layout::Continuous), ("單頁", Layout::Single), ("雙頁", Layout::Two)];
+    let layout = adw::ComboRow::builder()
+        .title("首次打開時")
+        .model(&gtk::StringList::new(&LAYOUTS.map(|(name, _)| name)))
+        .selected(LAYOUTS.iter().position(|(_, layout)| *layout == prefs.first_layout).unwrap_or(0) as u32)
+        .build();
+    layout.connect_selected_notify(|row| {
+        let layout = LAYOUTS.get(row.selected() as usize).map_or(Layout::Continuous, |(_, layout)| *layout);
+        change(|prefs| prefs.first_layout = layout);
+    });
+    opening.add(&layout);
+    opening.add(&switch("使用邏輯頁碼", prefs.logical_numbers, |prefs, on| prefs.logical_numbers = on));
+    let pdf_size = adw::ComboRow::builder().title("縮放 100% 時").model(&gtk::StringList::new(&["一點等於一個螢幕像素", "等於列印大小"])).selected(u32::from(prefs.pdf_print_size)).build();
+    pdf_size.connect_selected_notify(|row| {
+        let print = row.selected() == 1;
+        change(|prefs| prefs.pdf_print_size = print);
+    });
+    opening.add(&pdf_size);
+    pdf.add(&opening);
+    let annotations = adw::PreferencesGroup::builder().title("註解").build();
+    annotations.add(&switch("加上名稱", prefs.sign_annotations, |prefs, on| prefs.sign_annotations = on));
+    let author = adw::EntryRow::builder().title("名稱").text(&prefs.author).show_apply_button(true).build();
+    author.connect_apply(|row| {
+        let name = row.text().trim().to_owned();
+        change(|prefs| prefs.author = name);
+    });
+    annotations.add(&author);
+    pdf.add(&annotations);
+    pdf
 }
 
 fn shortcuts(app: &adw::Application) {

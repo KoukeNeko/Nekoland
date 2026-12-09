@@ -40,7 +40,7 @@ impl Nekoland {
         if self.remote {
             return self.lock_screen();
         }
-        if self.lock.as_ref().is_some_and(|lock| lock.held()) {
+        if self.lock.as_ref().is_some_and(super::lock::Lock::held) {
             return config::spawn("systemctl suspend");
         }
         self.sleep_asked = Some(std::time::Instant::now());
@@ -57,7 +57,7 @@ impl Nekoland {
             return;
         }
         // Locked and shown already: logind need not wait.
-        if self.lock.as_ref().is_some_and(|lock| lock.held()) && self.unshown_locked.is_none() {
+        if self.lock.as_ref().is_some_and(super::lock::Lock::held) && self.unshown_locked.is_none() {
             let_sleep();
             return;
         }
@@ -95,7 +95,7 @@ impl Nekoland {
             return;
         };
         let built_in: Vec<String> =
-            self.space.outputs().map(|output| output.name()).filter(|name| is_built_in(name)).collect();
+            self.space.outputs().map(smithay::output::Output::name).filter(|name| is_built_in(name)).collect();
         for name in built_in {
             self.config.display_rotations.insert(name, rotation);
         }

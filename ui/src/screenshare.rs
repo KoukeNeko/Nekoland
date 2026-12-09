@@ -108,26 +108,7 @@ fn choose(app: &adw::Application) {
         tiles.borrow_mut().push(Tile { child, answer });
     };
 
-    let windows = grid(3);
-    let listed = std::process::Command::new("nekoland")
-        .args(["msg", "capturable-windows"])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or_default();
-    for shareable in parse_windows(&listed).into_iter().filter(|shareable| shareable.app_id != APP_ID) {
-        let (name, icon) = match gio::DesktopAppInfo::new(&format!("{}.desktop", shareable.app_id)) {
-            Some(info) => (info.name().to_string(), info.icon()),
-            None => (shareable.app_id.clone(), None),
-        };
-        let child = tile(
-            ["-T", &shareable.identifier],
-            (16, 10),
-            icon.as_ref(),
-            &name,
-            &shareable.title,
-        );
-        add(&windows, child, format!("Window: {}", shareable.identifier));
-    }
+    let windows = window_grid(&add);
 
     let displays = grid(2);
     if let Some(display) = gdk::Display::default() {
@@ -181,6 +162,48 @@ fn choose(app: &adw::Application) {
     buttons.append(&cancel);
     buttons.append(&share);
 
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header_bar(&pages));
+    view.set_content(Some(&pages));
+    view.add_bottom_bar(&buttons);
+    window.set_content(Some(&view));
+    window.set_default_widget(Some(&share));
+    connect_answers(&window, &pages, [&windows, &displays], &tiles, (&share, &cancel));
+
+    // With one display, it is chosen already: sharing it is one press.
+    if let Some(only) = displays.child_at_index(0).filter(|_| displays.child_at_index(1).is_none()) {
+        displays.select_child(&only);
+    }
+    window.present();
+}
+
+/// The windows that can be shared, each a tile given to `add`.
+fn window_grid(add: &dyn Fn(&gtk::FlowBox, gtk::FlowBoxChild, String)) -> gtk::FlowBox {
+    let windows = grid(3);
+    let listed = std::process::Command::new("nekoland")
+        .args(["msg", "capturable-windows"])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    for shareable in parse_windows(&listed).into_iter().filter(|shareable| shareable.app_id != APP_ID) {
+        let (name, icon) = match gio::DesktopAppInfo::new(&format!("{}.desktop", shareable.app_id)) {
+            Some(info) => (info.name().to_string(), info.icon()),
+            None => (shareable.app_id.clone(), None),
+        };
+        let child = tile(
+            ["-T", &shareable.identifier],
+            (16, 10),
+            icon.as_ref(),
+            &name,
+            &shareable.title,
+        );
+        add(&windows, child, format!("Window: {}", shareable.identifier));
+    }
+    windows
+}
+
+/// The title bar: only close, and the switch between the windows and the displays in `pages`.
+fn header_bar(pages: &gtk::Stack) -> adw::HeaderBar {
     let header = adw::HeaderBar::new();
     // Only close, as an alert's, on the side the title bar's buttons are set to be.
     let layout = gtk::Settings::default().and_then(|settings| settings.gtk_decoration_layout()).unwrap_or_default();
@@ -191,14 +214,13 @@ fn choose(app: &adw::Application) {
     header.set_decoration_layout(Some(&close_only.join(":")));
     // Which page, as Files chooses its views: libadwaita's toggle group, made from its name as
     // files.rs makes it, its `active` the index of the page.
-    let toggles: String = ["視窗", "顯示器"]
-        .iter()
+    let toggles = ["視窗", "顯示器"]
         .map(|label| {
             format!(
                 "<child><object class=\"AdwToggle\"><property name=\"label\">{label}</property></object></child>"
             )
         })
-        .collect();
+        .concat();
     let switch: gtk::Widget = gtk::Builder::from_string(&format!(
         "<interface><object class=\"AdwToggleGroup\" id=\"group\">{toggles}</object></interface>"
     ))
@@ -216,13 +238,18 @@ fn choose(app: &adw::Application) {
         ),
     );
     header.set_title_widget(Some(&switch));
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&header);
-    view.set_content(Some(&pages));
-    view.add_bottom_bar(&buttons);
-    window.set_content(Some(&view));
-    window.set_default_widget(Some(&share));
+    header
+}
 
+/// Makes 分享 sensitive while the shown page has something chosen, and prints what is shared,
+/// by 分享 or by activating a tile, before closing `window`; 取消 closes it with nothing.
+fn connect_answers(
+    window: &adw::ApplicationWindow,
+    pages: &gtk::Stack,
+    [windows, displays]: [&gtk::FlowBox; 2],
+    tiles: &Rc<RefCell<Vec<Tile>>>,
+    (share, cancel): (&gtk::Button, &gtk::Button),
+) {
     // What the shown page has selected: switching pages leaves the other's choice behind.
     let chosen = glib::clone!(
         #[strong]
@@ -249,7 +276,7 @@ fn choose(app: &adw::Application) {
         let (share, chosen) = (share.clone(), chosen.clone());
         move || share.set_sensitive(chosen().is_some())
     };
-    for grid in [&windows, &displays] {
+    for grid in [windows, displays] {
         let refresh = refresh.clone();
         grid.connect_selected_children_changed(move |_| refresh());
     }
@@ -271,19 +298,13 @@ fn choose(app: &adw::Application) {
         answer,
         move |_| answer(chosen())
     ));
-    for grid in [&windows, &displays] {
+    for grid in [windows, displays] {
         let (answer, tiles) = (answer.clone(), tiles.clone());
         grid.connect_child_activated(move |_, child| {
             answer(tiles.borrow().iter().find(|tile| tile.child == *child).map(|tile| tile.answer.clone()))
         });
     }
     cancel.connect_clicked(move |_| answer(None));
-
-    // With one display, it is chosen already: sharing it is one press.
-    if let Some(only) = displays.child_at_index(0).filter(|_| displays.child_at_index(1).is_none()) {
-        displays.select_child(&only);
-    }
-    window.present();
 }
 
 /// A display or a window as it is now, taken with grim by `what` and `shape` wide to high,
@@ -321,7 +342,7 @@ fn tile(what: [&str; 2], shape: (i32, i32), icon: Option<&gio::Icon>, name: &str
     column.append(&line);
 
     // Taken away from the window, as grim waits for the next frame of what it takes.
-    let args: Vec<String> = what.iter().map(|arg| arg.to_string()).collect();
+    let args: Vec<String> = what.iter().map(std::string::ToString::to_string).collect();
     glib::spawn_future_local(glib::clone!(
         #[weak]
         shot,

@@ -225,7 +225,7 @@ pub fn hamasen_server(record: serde_json::Map<String, serde_json::Value>) -> Opt
         .unwrap_or_default();
     let port = record
         .get("port")
-        .and_then(|port| port.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .filter(|port| *port != 0 && *port != protocol.port)
         .map(|port| format!(":{port}"))
         .unwrap_or_default();
@@ -260,6 +260,8 @@ pub fn modified_label(when: &glib::DateTime, now: &glib::DateTime) -> String {
 
 /// A name in `path`'s folder no file has yet: `path` with a number before its extension,
 /// counting up from 2, as Files and the Finder name a second copy.
+// The count ends: a folder cannot hold a file for every number.
+#[allow(clippy::maybe_infinite_iter)]
 pub fn free_name(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
@@ -405,22 +407,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         .filter(|mount| !mount.is_shadowed())
         .collect();
     let mut claimed = Vec::new();
-    let servers: Vec<Place> = hamasen_servers()
-        .into_iter()
-        .map(|server| {
-            let mount = server.mount(&all);
-            claimed.extend(mount.clone());
-            Place {
-                icon: themed("network-server-symbolic"),
-                label: server.name,
-                location: Location::Folder(server.location),
-                mount,
-                hamasen: Some(server.id),
-                volume: None,
-                opens: false,
-            }
-        })
-        .collect();
+    let servers = server_places(&all, &mut claimed);
     let (mut drives, mut network): (Vec<Place>, Vec<Place>) = all
         .iter()
         .filter(|mount| !claimed.contains(mount))
@@ -453,7 +440,41 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         "網路",
         Location::Folder(gio::File::for_uri("network:///")),
     ));
-    let bookmarks = std::fs::read_to_string(bookmarks_path())
+    let bookmarks = bookmark_places(&all);
+    vec![
+        (None, first),
+        (Some("書籤"), bookmarks),
+        (Some("裝置"), drives),
+        (Some("網路"), network),
+        (Some("伺服器"), servers),
+    ]
+}
+
+/// The servers set up in Hamasen, each with its mount among `all` when it is mounted, which
+/// is added to `claimed` so the drives and network shares leave it out.
+fn server_places(all: &[gio::Mount], claimed: &mut Vec<gio::Mount>) -> Vec<Place> {
+    hamasen_servers()
+        .into_iter()
+        .map(|server| {
+            let mount = server.mount(all);
+            claimed.extend(mount.clone());
+            Place {
+                icon: gio::ThemedIcon::new("network-server-symbolic").upcast(),
+                label: server.name,
+                location: Location::Folder(server.location),
+                mount,
+                hamasen: Some(server.id),
+                volume: None,
+                opens: false,
+            }
+        })
+        .collect()
+}
+
+/// The GTK bookmarks that still exist, leaving out the folders among `all` mounts.
+fn bookmark_places(all: &[gio::Mount]) -> Vec<Place> {
+    let themed = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
+    std::fs::read_to_string(bookmarks_path())
         .map(|text| parse_bookmarks(&text))
         .unwrap_or_default()
         .into_iter()
@@ -487,14 +508,7 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
                 opens,
             })
         })
-        .collect();
-    vec![
-        (None, first),
-        (Some("書籤"), bookmarks),
-        (Some("裝置"), drives),
-        (Some("網路"), network),
-        (Some("伺服器"), servers),
-    ]
+        .collect()
 }
 
 /// The application a file kept in the sidebar is, when it may be started as one: a `.desktop`

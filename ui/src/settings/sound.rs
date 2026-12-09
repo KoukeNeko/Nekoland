@@ -5,7 +5,7 @@ use super::*;
 pub(crate) fn sound_page() -> adw::PreferencesPage {
     let page = adw::PreferencesPage::new();
     let shown = Rc::new(SoundPage::default());
-    fill_sound_page(&page, shown.clone());
+    fill_sound_page(&page, &shown);
     follow_devices(&page, shown);
     page
 }
@@ -46,7 +46,7 @@ pub(crate) fn follow_devices(page: &adw::PreferencesPage, shown: Rc<SoundPage>) 
                 let dump = output("pw-dump", &[]).unwrap_or_default();
                 let nodes = parse_audio_nodes(&dump);
                 if page_names(&nodes, &app_streams(&dump)) != *shown.devices.borrow() {
-                    fill_sound_page(&page, shown);
+                    fill_sound_page(&page, &shown);
                 } else {
                     show_status(&shown, &nodes, default_clock(&dump));
                 }
@@ -102,7 +102,7 @@ pub(crate) fn device_names(nodes: &[AudioDevice]) -> Vec<(String, String)> {
 
 /// Puts each kind of sound device on the page, again after the default one changes and when
 /// a device comes or goes.
-pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: Rc<SoundPage>) {
+pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: &Rc<SoundPage>) {
     for group in shown.groups.take() {
         page.remove(&group);
     }
@@ -113,7 +113,7 @@ pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: Rc<SoundPage>)
             if let Some(page) = weak.upgrade() {
                 let shown = shown.clone();
                 // Not while the row that changed is still handling it.
-                glib::idle_add_local_once(move || fill_sound_page(&page, shown));
+                glib::idle_add_local_once(move || fill_sound_page(&page, &shown));
             }
         }) as Rc<dyn Fn()>
     };
@@ -147,16 +147,16 @@ pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: Rc<SoundPage>)
         .collect();
     let mut more = vec![rates_group()];
     if !cards.is_empty() {
-        more.insert(0, profile_group(cards, &shown));
+        more.insert(0, profile_group(cards, shown));
     }
     if outputs.len() >= 2 {
-        more.insert(0, multi_output_group(&outputs, again));
+        more.insert(0, multi_output_group(&outputs, &again));
     }
     for group in more {
         page.add(&group);
         shown.groups.borrow_mut().push(group);
     }
-    show_status(&shown, &nodes, default_clock(&dump));
+    show_status(shown, &nodes, default_clock(&dump));
 }
 
 /// Says under each card how its devices are open, or that it is idle, and under PipeWire
@@ -248,7 +248,7 @@ pub(crate) fn write_or_remove(path: &Path, text: Option<String>) -> std::io::Res
 
 /// The outputs that play together as one, as macOS's multi-output device: PipeWire's combine
 /// stream, which there is while two or more are chosen.
-pub(crate) fn multi_output_group(outputs: &[AudioDevice], changed: Rc<dyn Fn()>) -> adw::PreferencesGroup {
+pub(crate) fn multi_output_group(outputs: &[AudioDevice], changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let group = group("多重輸出裝置");
     let path = pipewire_conf("51-nekoland-multi-output.conf");
     // Those chosen that are not plugged in stay chosen.
@@ -393,7 +393,7 @@ pub(crate) fn device_group(
     changed: Rc<dyn Fn()>,
 ) -> adw::PreferencesGroup {
     let group = group(title);
-    let Some(current) = devices.iter().find(|device| device.default).or(devices.first()).cloned() else {
+    let Some(current) = devices.iter().find(|device| device.default).or_else(|| devices.first()).cloned() else {
         group.add(&adw::ActionRow::builder().title(none).build());
         return group;
     };
@@ -445,7 +445,7 @@ pub(crate) fn app_streams(dump: &str) -> Vec<(u32, String)> {
         .filter(|object| object["info"]["props"]["media.class"] == PLAYBACK_STREAM)
         .filter_map(|object| {
             let props = &object["info"]["props"];
-            let name = props["application.name"].as_str().or(props["node.name"].as_str())?;
+            let name = props["application.name"].as_str().or_else(|| props["node.name"].as_str())?;
             Some((object["id"].as_u64()? as u32, name.to_string()))
         })
         .collect()
@@ -615,7 +615,7 @@ pub(crate) fn parse_sound_cards(dump: &str) -> Vec<SoundCard> {
                 .collect();
             Some(SoundCard {
                 id: object["id"].as_u64()?,
-                description: props["device.description"].as_str().or(props["device.name"].as_str())?.into(),
+                description: props["device.description"].as_str().or_else(|| props["device.name"].as_str())?.into(),
                 profiles,
                 profile: current,
             })

@@ -24,8 +24,10 @@ const ACTIVATED: &str = "activated";
 const JOIN_ENV: &str = "NEKOLAND_WIFI_JOIN";
 
 thread_local! {
-    /// The `nmcli monitor`s the network pages follow, stopped as Settings ends.
-    pub static NETWORK_MONITORS: RefCell<Vec<gio::Subprocess>> = const { RefCell::new(Vec::new()) };
+    /// The one `nmcli monitor` the network pages follow, stopped as Settings ends.
+    pub static NETWORK_MONITOR: RefCell<Option<gio::Subprocess>> = const { RefCell::new(None) };
+    /// What each page following it does at a change; false once its page is gone.
+    static NETWORK_FOLLOWERS: RefCell<Vec<Rc<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// How a network is locked, which says what joining it asks for.
@@ -397,6 +399,8 @@ fn join_with(parent: &gtk::Widget, target: Target, identity: Option<String>, pas
             "802-1x.system-ca-certs", "yes", "802-1x.domain-suffix-match", &realm,
         ]);
     }
+    // Not redundant: `args` still borrows `uuid` while this goes into the callback.
+    #[allow(clippy::redundant_clone)]
     let added = uuid.clone();
     nmcli(&args, move |result| {
         if let Err(err) = result {
@@ -447,7 +451,7 @@ fn ask_secret(
     dialog.set_response_appearance("join", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("join"));
     dialog.set_close_response("cancel");
-    let first: gtk::Widget = account.clone().map_or_else(|| password.clone().upcast(), |entry| entry.upcast());
+    let first: gtk::Widget = account.clone().map_or_else(|| password.clone().upcast(), glib::prelude::Cast::upcast);
     first.connect_map(|field| {
         let field = field.clone();
         glib::idle_add_local_once(move || {
@@ -504,7 +508,7 @@ fn join_hidden(parent: &gtk::Widget, done: Rc<dyn Fn()>) {
         let lock = LOCKS[security.selected() as usize].1;
         let target = Target { ssid, lock, kept: None, hidden: true };
         if lock == Lock::Open {
-            let parent = parent.clone();
+            let parent = parent;
             let ssid = target.ssid.clone();
             nmcli(&["device", "wifi", "connect", &target.ssid, "hidden", "yes"], move |result| {
                 if let Err(err) = result {
@@ -690,8 +694,29 @@ pub(crate) fn start_monitor(argv: &[&std::ffi::OsStr]) -> Result<gio::Subprocess
 }
 
 /// Fills `page` again with `fill` as `nmcli monitor` says NetworkManager changed, once it
-/// has been quiet for half a second.
+/// has been quiet for half a second. The pages share one `nmcli monitor`, which ends once
+/// none of them is left.
 pub(crate) fn follow_network(page: &adw::PreferencesPage, fill: impl Fn(&adw::PreferencesPage) + 'static) {
+    let fill = Rc::new(fill);
+    let weak = page.downgrade();
+    let quiet: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    let follower: Rc<dyn Fn() -> bool> = Rc::new(move || {
+        let Some(page) = weak.upgrade() else { return false };
+        if let Some(waiting) = quiet.take() {
+            waiting.remove();
+        }
+        let (fill, quiet_then) = (fill.clone(), quiet.clone());
+        let waiting = glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            quiet_then.take();
+            fill(&page);
+        });
+        *quiet.borrow_mut() = Some(waiting);
+        true
+    });
+    NETWORK_FOLLOWERS.with_borrow_mut(|followers| followers.push(follower));
+    if NETWORK_MONITOR.with_borrow(Option::is_some) {
+        return;
+    }
     let argv = ["nmcli", "monitor"].map(std::ffi::OsStr::new);
     let child = match start_monitor(&argv) {
         Ok(child) => child,
@@ -701,24 +726,20 @@ pub(crate) fn follow_network(page: &adw::PreferencesPage, fill: impl Fn(&adw::Pr
         }
     };
     let Some(changes) = child.stdout_pipe() else { return };
-    NETWORK_MONITORS.with_borrow_mut(|monitors| monitors.push(child.clone()));
-    let fill = Rc::new(fill);
-    let weak = page.downgrade();
-    let quiet: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    NETWORK_MONITOR.set(Some(child.clone()));
     glib::spawn_future_local(async move {
         while let Ok(bytes) = changes.read_bytes_future(4096, glib::Priority::DEFAULT).await {
-            let Some(page) = weak.upgrade().filter(|_| !bytes.is_empty()) else { break };
-            if let Some(waiting) = quiet.take() {
-                waiting.remove();
+            let followed = !bytes.is_empty()
+                && NETWORK_FOLLOWERS.with_borrow_mut(|followers| {
+                    followers.retain(|follow| follow());
+                    !followers.is_empty()
+                });
+            if !followed {
+                break;
             }
-            let (fill, quiet_then) = (fill.clone(), quiet.clone());
-            let waiting = glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-                quiet_then.take();
-                fill(&page);
-            });
-            *quiet.borrow_mut() = Some(waiting);
         }
         child.force_exit();
+        NETWORK_MONITOR.set(None);
     });
 }
 
@@ -779,90 +800,111 @@ fn show_wifi_page(
             groups[0].add(&row);
         }
 
-        let known = group("已知網路");
-        let mut any_known = false;
-        for network in kept.iter().filter(|kept| kept.device.is_none()) {
-            let in_range = heard.iter().find(|heard| heard.ssid == network.ssid);
-            let row = adw::ActionRow::builder()
-                .title(&network.ssid)
-                .use_markup(false)
-                .activatable(in_range.is_some())
-                .build();
-            if joining.as_deref() == Some(&network.ssid) {
-                row.set_subtitle("正在加入…");
-            }
-            if let Some(heard) = in_range {
-                add_network_icons(&row, heard);
-                let target = Target {
-                    ssid: network.ssid.clone(),
-                    lock: heard.lock,
-                    kept: Some(network.uuid.clone()),
-                    hidden: false,
-                };
-                connect_join(&row, target, shown, &done);
-            }
-            row.add_suffix(&details_button(network, done.clone()));
-            known.add(&row);
-            any_known = true;
-        }
-        if any_known {
-            groups.push(known);
-        }
-
-        let others = group("其他網路");
-        let rescan = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
-            .tooltip_text("重新掃描")
-            .valign(gtk::Align::Center)
-            .css_classes(["flat"])
-            .build();
-        let (weak, again) = (page.downgrade(), shown.clone());
-        rescan.connect_clicked(move |button| {
-            button.set_sensitive(false);
-            let (weak, again) = (weak.clone(), again.clone());
-            nmcli(&["device", "wifi", "list", "--rescan", "yes"], move |_| {
-                if let Some(page) = weak.upgrade() {
-                    fill_wifi_page(&page, &again);
-                }
-            });
-        });
-        others.set_header_suffix(Some(&rescan));
-        for network in heard
-            .iter()
-            .filter(|heard| !heard.active && !kept.iter().any(|kept| kept.ssid == heard.ssid))
-        {
-            let row = adw::ActionRow::builder()
-                .title(&network.ssid)
-                .use_markup(false)
-                .activatable(true)
-                .build();
-            if joining.as_deref() == Some(&network.ssid) {
-                row.set_subtitle("正在加入…");
-            }
-            add_network_icons(&row, network);
-            let target = Target {
-                ssid: network.ssid.clone(),
-                lock: network.lock,
-                kept: None,
-                hidden: false,
-            };
-            connect_join(&row, target, shown, &done);
-            others.add(&row);
-        }
-        let hidden = adw::ActionRow::builder()
-            .title("加入其他網路…")
-            .activatable(true)
-            .build();
-        let again = done.clone();
-        hidden.connect_activated(move |row| join_hidden(row.upcast_ref(), again.clone()));
-        others.add(&hidden);
-        groups.push(others);
+        groups.extend(known_group(&kept, &heard, joining.as_deref(), shown, &done));
+        groups.push(others_group(page, (&kept, &heard), joining.as_deref(), shown, &done));
     }
 
     for group in &groups {
         page.add(group);
     }
     shown.groups.replace(groups);
+}
+
+/// The networks kept but not joined, each joined when clicked if it is in range; none when
+/// no other network is kept.
+fn known_group(
+    kept: &[Kept],
+    heard: &[Heard],
+    joining: Option<&str>,
+    shown: &Rc<WifiPage>,
+    done: &Rc<dyn Fn()>,
+) -> Option<adw::PreferencesGroup> {
+    let known = group("已知網路");
+    let mut any_known = false;
+    for network in kept.iter().filter(|kept| kept.device.is_none()) {
+        let in_range = heard.iter().find(|heard| heard.ssid == network.ssid);
+        let row = adw::ActionRow::builder()
+            .title(&network.ssid)
+            .use_markup(false)
+            .activatable(in_range.is_some())
+            .build();
+        if joining == Some(&network.ssid) {
+            row.set_subtitle("正在加入…");
+        }
+        if let Some(heard) = in_range {
+            add_network_icons(&row, heard);
+            let target = Target {
+                ssid: network.ssid.clone(),
+                lock: heard.lock,
+                kept: Some(network.uuid.clone()),
+                hidden: false,
+            };
+            connect_join(&row, target, shown, done);
+        }
+        row.add_suffix(&details_button(network, done.clone()));
+        known.add(&row);
+        any_known = true;
+    }
+    any_known.then_some(known)
+}
+
+/// The networks heard but not kept, with the button that scans again and the row that joins
+/// a hidden one.
+fn others_group(
+    page: &adw::PreferencesPage,
+    (kept, heard): (&[Kept], &[Heard]),
+    joining: Option<&str>,
+    shown: &Rc<WifiPage>,
+    done: &Rc<dyn Fn()>,
+) -> adw::PreferencesGroup {
+    let others = group("其他網路");
+    let rescan = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("重新掃描")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let (weak, again) = (page.downgrade(), shown.clone());
+    rescan.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        let (weak, again) = (weak.clone(), again.clone());
+        nmcli(&["device", "wifi", "list", "--rescan", "yes"], move |_| {
+            if let Some(page) = weak.upgrade() {
+                fill_wifi_page(&page, &again);
+            }
+        });
+    });
+    others.set_header_suffix(Some(&rescan));
+    for network in heard
+        .iter()
+        .filter(|heard| !heard.active && !kept.iter().any(|kept| kept.ssid == heard.ssid))
+    {
+        let row = adw::ActionRow::builder()
+            .title(&network.ssid)
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        if joining == Some(&network.ssid) {
+            row.set_subtitle("正在加入…");
+        }
+        add_network_icons(&row, network);
+        let target = Target {
+            ssid: network.ssid.clone(),
+            lock: network.lock,
+            kept: None,
+            hidden: false,
+        };
+        connect_join(&row, target, shown, done);
+        others.add(&row);
+    }
+    let hidden = adw::ActionRow::builder()
+        .title("加入其他網路…")
+        .activatable(true)
+        .build();
+    let again = done.clone();
+    hidden.connect_activated(move |row| join_hidden(row.upcast_ref(), again.clone()));
+    others.add(&hidden);
+    others
 }
 
 fn add_network_icons(row: &adw::ActionRow, network: &Heard) {

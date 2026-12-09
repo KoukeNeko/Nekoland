@@ -8,7 +8,7 @@
 //! Option grows it from its centre, and Control sends it to the clipboard alone.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, RefCell, RefMut},
     f64::consts::TAU,
     path::Path,
     process::{Child, Command, Stdio},
@@ -192,7 +192,7 @@ fn display_size(img: &Img) -> (f64, f64) {
 }
 
 pub fn freeze() -> Result<Frozen, String> {
-    let img = match EARLY.with(|early| early.take()) {
+    let img = match EARLY.with(RefCell::take) {
         Some(child) => picture_of(Ok(child))?,
         None => grab(None)?,
     };
@@ -327,7 +327,7 @@ fn save_menu() -> gtk::MenuButton {
     if !places.iter().any(|(_, folder)| *folder == current) {
         let name = Path::new(&current)
             .file_name()
-            .map_or(current.clone(), |name| name.to_string_lossy().into_owned());
+            .map_or_else(|| current.clone(), |name| name.to_string_lossy().into_owned());
         places.push((name, current.clone()));
     }
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -343,12 +343,12 @@ fn save_menu() -> gtk::MenuButton {
             .active(folder == current)
             .build();
         item.set_group(first.as_ref());
-        first.get_or_insert(item.clone());
+        first.get_or_insert_with(|| item.clone());
         item.connect_toggled(move |item| {
             if item.is_active() {
                 // Read again, for what Settings changed since the strip opened.
                 let mut prefs = Prefs::load();
-                prefs.folder = folder.clone();
+                prefs.folder.clone_from(&folder);
                 prefs.auto_save = true;
                 prefs.save();
             }
@@ -398,7 +398,7 @@ pub fn choose(
         glass_opacity: if quick { 0.0 } else { f64::from(super::apps::Look::load().glass_opacity) },
     }));
     let done: Rc<RefCell<Option<Box<dyn Fn(Choice)>>>> = Rc::new(RefCell::new(Some(Box::new(done))));
-    let finish = {
+    let finish: Rc<dyn Fn(Choice)> = {
         let window = window.clone();
         let done = done.clone();
         Rc::new(move |choice: Choice| {
@@ -430,14 +430,50 @@ pub fn choose(
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     strip.add_css_class("shot-strip");
     strip.set_visible(!quick);
-    let mode_buttons: Rc<RefCell<Vec<(Mode, gtk::ToggleButton)>>> = Rc::default();
-    let tool = |icon: &str, tip: &str| {
-        gtk::Button::builder()
-            .icon_name(icon)
-            .tooltip_text(tip)
-            .css_classes(["flat"])
-            .build()
+    let mode_buttons = mode_buttons(&strip, &state, &area, &take, mode);
+    strip_tools(&strip, &state, &frozen, &finish, &take);
+
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&area));
+    overlay.add_overlay(&strip);
+    window.set_child(Some(&overlay));
+    place_strip(&overlay, &strip, &area, &state);
+
+    let update_take: Rc<dyn Fn()> = {
+        let take = take.clone();
+        let state = state.clone();
+        Rc::new(move || take.set_visible(state.borrow().sel.is_some()))
     };
+
+    // The pointer: dragging out, moving and resizing the area; a click on a window takes it.
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(gdk::BUTTON_PRIMARY);
+    on_drag_begin(&drag, &state, &frozen, &area, &update_take);
+    on_drag_update(&drag, &state, &frozen, &area, &update_take);
+    on_drag_end(&drag, &state, &frozen, &finish, &area);
+    area.add_controller(drag);
+    on_click_and_motion(&area, &state, &finish);
+    on_keys(&window, state, frozen, &finish, area, (mode_buttons, take), update_take);
+    {
+        let finish = finish.clone();
+        window.connect_close_request(move |_| {
+            finish(Choice::Cancel);
+            glib::Propagation::Proceed
+        });
+    }
+    window.present();
+}
+
+/// The strip's buttons for the modes, the one `mode` pressed; pressing another changes the
+/// mode, and what `take` says with it.
+fn mode_buttons(
+    strip: &gtk::Box,
+    state: &Rc<RefCell<State>>,
+    area: &canvas::Canvas,
+    take: &gtk::Button,
+    mode: Mode,
+) -> Rc<RefCell<Vec<(Mode, gtk::ToggleButton)>>> {
+    let mode_buttons: Rc<RefCell<Vec<(Mode, gtk::ToggleButton)>>> = Rc::default();
     for (m, icon, tip) in [
         (Mode::Area, "shot-area-symbolic", "區域"),
         (Mode::Window, "shot-window-symbolic", "視窗"),
@@ -466,6 +502,25 @@ pub fn choose(
         mode_buttons.borrow_mut().push((m, button.clone()));
         strip.append(&button);
     }
+    mode_buttons
+}
+
+/// The rest of the strip: the whole screen, a delay, where pictures are saved, the last area
+/// again, the clipboard's picture, and `take` and close.
+fn strip_tools(
+    strip: &gtk::Box,
+    state: &Rc<RefCell<State>>,
+    frozen: &Rc<Frozen>,
+    finish: &Rc<dyn Fn(Choice)>,
+    take: &gtk::Button,
+) {
+    let tool = |icon: &str, tip: &str| {
+        gtk::Button::builder()
+            .icon_name(icon)
+            .tooltip_text(tip)
+            .css_classes(["flat"])
+            .build()
+    };
     let full = tool("view-fullscreen-symbolic", "全螢幕");
     {
         let finish = finish.clone();
@@ -522,29 +577,24 @@ pub fn choose(
             }
         });
     }
-    strip.append(&take);
+    strip.append(take);
     let close = tool("window-close-symbolic", "取消");
     {
         let finish = finish.clone();
         close.connect_clicked(move |_| finish(Choice::Cancel));
     }
     strip.append(&close);
+}
 
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&area));
-    overlay.add_overlay(&strip);
-    window.set_child(Some(&overlay));
-    place_strip(&overlay, &strip, &area, &state);
-
-    let update_take = {
-        let take = take.clone();
-        let state = state.clone();
-        move || take.set_visible(state.borrow().sel.is_some())
-    };
-
-    // The pointer: dragging out, moving and resizing the area; a click on a window takes it.
-    let drag = gtk::GestureDrag::new();
-    drag.set_button(gdk::BUTTON_PRIMARY);
+/// A press starts a new area, or with the strip takes a handle or the area to move it; with
+/// Control, the patch of one colour under it is chosen whole.
+fn on_drag_begin(
+    drag: &gtk::GestureDrag,
+    state: &Rc<RefCell<State>>,
+    frozen: &Rc<Frozen>,
+    area: &canvas::Canvas,
+    update_take: &Rc<dyn Fn()>,
+) {
     {
         let state = state.clone();
         let frozen = frozen.clone();
@@ -584,6 +634,17 @@ pub fn choose(
             area_widget.queue_draw();
         });
     }
+}
+
+/// Dragging draws the area out, moves it, or moves one of its handles; quick, Space moves
+/// it, Shift keeps a side and Option grows it from its centre.
+fn on_drag_update(
+    drag: &gtk::GestureDrag,
+    state: &Rc<RefCell<State>>,
+    frozen: &Rc<Frozen>,
+    area: &canvas::Canvas,
+    update_take: &Rc<dyn Fn()>,
+) {
     {
         let state = state.clone();
         let area_widget = area.clone();
@@ -664,6 +725,17 @@ pub fn choose(
             area_widget.queue_draw();
         });
     }
+}
+
+/// Letting go: quick, the area or the window is taken; with the strip, a click takes the
+/// window under it, and Option shrinks the area to its content.
+fn on_drag_end(
+    drag: &gtk::GestureDrag,
+    state: &Rc<RefCell<State>>,
+    frozen: &Rc<Frozen>,
+    finish: &Rc<dyn Fn(Choice)>,
+    area: &canvas::Canvas,
+) {
     {
         let state = state.clone();
         let frozen = frozen.clone();
@@ -725,8 +797,10 @@ pub fn choose(
             area_widget.queue_draw();
         });
     }
-    area.add_controller(drag);
+}
 
+/// A double click in the area takes it, and the pointer is followed for the magnifier.
+fn on_click_and_motion(area: &canvas::Canvas, state: &Rc<RefCell<State>>, finish: &Rc<dyn Fn(Choice)>) {
     let click = gtk::GestureClick::new();
     {
         let state = state.clone();
@@ -759,150 +833,168 @@ pub fn choose(
         });
     }
     area.add_controller(motion);
+}
 
+/// The keys, on `window` before its strip's buttons; quick, only Escape and Space count.
+fn on_keys(
+    window: &gtk::ApplicationWindow,
+    state: Rc<RefCell<State>>,
+    frozen: Rc<Frozen>,
+    finish: &Rc<dyn Fn(Choice)>,
+    area: canvas::Canvas,
+    (mode_buttons, take): (Rc<RefCell<Vec<(Mode, gtk::ToggleButton)>>>, gtk::Button),
+    update_take: Rc<dyn Fn()>,
+) {
     let keys = gtk::EventControllerKey::new();
     // Before the strip's buttons, which would take Return and Space for themselves.
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
         let state = state.clone();
-        let frozen = frozen.clone();
         let finish = finish.clone();
         let area_widget = area.clone();
-        let mode_buttons = mode_buttons.clone();
-        let update_take = update_take.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-            let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
-            let step = if shift { 10.0 } else { 1.0 };
-            let mut s = state.borrow_mut();
+            let s = state.borrow_mut();
             if s.quick() {
-                match key {
-                    gdk::Key::Escape => {
-                        drop(s);
-                        finish(Choice::Cancel);
-                    }
-                    // Held, it repeats: only its first press counts.
-                    gdk::Key::space if !s.space => {
-                        s.space = true;
-                        if matches!(s.drag, Drag::None) {
-                            s.mode = if s.mode == Mode::Window {
-                                Mode::Area
-                            } else {
-                                Mode::Window
-                            };
-                            area_widget.set_cursor_from_name(Some(cursor(s.mode)));
-                        }
-                        drop(s);
-                        area_widget.queue_draw();
-                    }
-                    gdk::Key::space => {}
-                    _ => return glib::Propagation::Proceed,
-                }
-                return glib::Propagation::Stop;
+                return quick_key(s, key, &*finish, &area_widget);
             }
-            match key {
-                gdk::Key::Escape => {
-                    if s.sel.take().is_none() {
-                        drop(s);
-                        finish(Choice::Cancel);
-                        return glib::Propagation::Stop;
-                    }
-                }
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space => {
-                    let mode = s.mode;
-                    let choice = match s.sel {
-                        Some(sel) => Choice::Area(mode, sel),
-                        None => whole(mode, &frozen),
-                    };
-                    drop(s);
-                    finish(choice);
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::Tab => {
-                    let next = match s.mode {
-                        Mode::Area => Mode::Window,
-                        Mode::Window => Mode::Scroll,
-                        Mode::Scroll => Mode::Ocr,
-                        Mode::Ocr => Mode::Record,
-                        Mode::Record => Mode::Area,
-                    };
-                    s.mode = next;
-                    for (m, b) in mode_buttons.borrow().iter() {
-                        b.set_active(*m == next);
-                    }
-                    take.set_label(take_label(next));
-                }
-                gdk::Key::a | gdk::Key::A => {
-                    if let Some(sel) = s.sel {
-                        s.sel = Some(trimmed(&frozen, sel));
-                    }
-                }
-                gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => {
-                    let (dx, dy) = match key {
-                        gdk::Key::Left => (-step, 0.0),
-                        gdk::Key::Right => (step, 0.0),
-                        gdk::Key::Up => (0.0, -step),
-                        _ => (0.0, step),
-                    };
-                    if let Some((x, y, w, h)) = s.sel {
-                        s.sel = Some(if ctrl {
-                            (x, y, (w + dx).max(1.0), (h + dy).max(1.0))
-                        } else {
-                            (x + dx, y + dy, w, h)
-                        });
-                    } else {
-                        s.pointer = (s.pointer.0 + dx, s.pointer.1 + dy);
-                    }
-                }
-                gdk::Key::bracketright
-                | gdk::Key::bracketleft
-                | gdk::Key::braceright
-                | gdk::Key::braceleft => {
-                    let grow = if matches!(key, gdk::Key::bracketright | gdk::Key::braceright) {
-                        step
-                    } else {
-                        -step
-                    };
-                    if let Some((x, y, w, h)) = s.sel {
-                        s.sel = Some((
-                            x - grow,
-                            y - grow,
-                            (w + grow * 2.0).max(1.0),
-                            (h + grow * 2.0).max(1.0),
-                        ));
-                    }
-                }
-                gdk::Key::Alt_L | gdk::Key::Alt_R => s.alt = true,
-                _ => return glib::Propagation::Proceed,
+            let redraw = || {
+                update_take();
+                area_widget.queue_draw();
+            };
+            tool_key(s, (key, modifiers), (&frozen, &*finish), (&mode_buttons, &take), &redraw)
+        });
+    }
+    keys.connect_key_released(move |_, key, _, _| {
+        if key == gdk::Key::space {
+            state.borrow_mut().space = false;
+        }
+        if matches!(key, gdk::Key::Alt_L | gdk::Key::Alt_R) {
+            state.borrow_mut().alt = false;
+            area.queue_draw();
+        }
+    });
+    window.add_controller(keys);
+}
+
+/// A key while the area is dragged quick: Escape cancels, and Space switches between areas
+/// and windows, or held while dragging moves the area.
+fn quick_key(mut s: RefMut<State>, key: gdk::Key, finish: &dyn Fn(Choice), area: &canvas::Canvas) -> glib::Propagation {
+    match key {
+        gdk::Key::Escape => {
+            drop(s);
+            finish(Choice::Cancel);
+        }
+        // Held, it repeats: only its first press counts.
+        gdk::Key::space if !s.space => {
+            s.space = true;
+            if matches!(s.drag, Drag::None) {
+                s.mode = if s.mode == Mode::Window {
+                    Mode::Area
+                } else {
+                    Mode::Window
+                };
+                area.set_cursor_from_name(Some(cursor(s.mode)));
             }
             drop(s);
-            update_take();
-            area_widget.queue_draw();
-            glib::Propagation::Stop
-        });
+            area.queue_draw();
+        }
+        gdk::Key::space => {}
+        _ => return glib::Propagation::Proceed,
     }
-    {
-        let state = state.clone();
-        let area_widget = area.clone();
-        keys.connect_key_released(move |_, key, _, _| {
-            if key == gdk::Key::space {
-                state.borrow_mut().space = false;
+    glib::Propagation::Stop
+}
+
+/// A key with the strip: Escape lets the area go or cancels, Return or Space takes it, Tab
+/// goes to the next mode, A shrinks the area to its content, the arrows move it or with
+/// Control size it, and the brackets grow and shrink it; `redraw` follows any change.
+fn tool_key(
+    mut s: RefMut<State>,
+    (key, modifiers): (gdk::Key, gdk::ModifierType),
+    (frozen, finish): (&Frozen, &dyn Fn(Choice)),
+    (mode_buttons, take): (&RefCell<Vec<(Mode, gtk::ToggleButton)>>, &gtk::Button),
+    redraw: &dyn Fn(),
+) -> glib::Propagation {
+    let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+    let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+    let step = if shift { 10.0 } else { 1.0 };
+    match key {
+        gdk::Key::Escape => {
+            if s.sel.take().is_none() {
+                drop(s);
+                finish(Choice::Cancel);
+                return glib::Propagation::Stop;
             }
-            if matches!(key, gdk::Key::Alt_L | gdk::Key::Alt_R) {
-                state.borrow_mut().alt = false;
-                area_widget.queue_draw();
+        }
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space => {
+            let mode = s.mode;
+            let choice = match s.sel {
+                Some(sel) => Choice::Area(mode, sel),
+                None => whole(mode, frozen),
+            };
+            drop(s);
+            finish(choice);
+            return glib::Propagation::Stop;
+        }
+        gdk::Key::Tab => {
+            let next = match s.mode {
+                Mode::Area => Mode::Window,
+                Mode::Window => Mode::Scroll,
+                Mode::Scroll => Mode::Ocr,
+                Mode::Ocr => Mode::Record,
+                Mode::Record => Mode::Area,
+            };
+            s.mode = next;
+            for (m, b) in mode_buttons.borrow().iter() {
+                b.set_active(*m == next);
             }
-        });
+            take.set_label(take_label(next));
+        }
+        gdk::Key::a | gdk::Key::A => {
+            if let Some(sel) = s.sel {
+                s.sel = Some(trimmed(frozen, sel));
+            }
+        }
+        gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => {
+            let (dx, dy) = match key {
+                gdk::Key::Left => (-step, 0.0),
+                gdk::Key::Right => (step, 0.0),
+                gdk::Key::Up => (0.0, -step),
+                _ => (0.0, step),
+            };
+            if let Some((x, y, w, h)) = s.sel {
+                s.sel = Some(if ctrl {
+                    (x, y, (w + dx).max(1.0), (h + dy).max(1.0))
+                } else {
+                    (x + dx, y + dy, w, h)
+                });
+            } else {
+                s.pointer = (s.pointer.0 + dx, s.pointer.1 + dy);
+            }
+        }
+        gdk::Key::bracketright
+        | gdk::Key::bracketleft
+        | gdk::Key::braceright
+        | gdk::Key::braceleft => {
+            let grow = if matches!(key, gdk::Key::bracketright | gdk::Key::braceright) {
+                step
+            } else {
+                -step
+            };
+            if let Some((x, y, w, h)) = s.sel {
+                s.sel = Some((
+                    x - grow,
+                    y - grow,
+                    (w + grow * 2.0).max(1.0),
+                    (h + grow * 2.0).max(1.0),
+                ));
+            }
+        }
+        gdk::Key::Alt_L | gdk::Key::Alt_R => s.alt = true,
+        _ => return glib::Propagation::Proceed,
     }
-    window.add_controller(keys);
-    {
-        let finish = finish.clone();
-        window.connect_close_request(move |_| {
-            finish(Choice::Cancel);
-            glib::Propagation::Proceed
-        });
-    }
-    window.present();
+    drop(s);
+    redraw();
+    glib::Propagation::Stop
 }
 
 fn clip_to(a: (f64, f64, f64, f64), size: (f64, f64)) -> (f64, f64, f64, f64) {
@@ -1117,7 +1209,7 @@ fn draw_scene(snapshot: &gtk::Snapshot, w: f64, h: f64, frozen: &Frozen, s: &Sta
     }
 
     // What is not chosen is dimmed.
-    let lit = s.sel.or(hovered.map(|(a, _)| a));
+    let lit = s.sel.or_else(|| hovered.map(|(a, _)| a));
     let dim = rgba(0.0, 0.0, 0.0, if hovered.is_some() { 0.35 } else { 0.45 });
     match lit {
         Some((x, y, sw, sh)) => {

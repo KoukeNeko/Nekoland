@@ -423,7 +423,7 @@ fn main() -> glib::ExitCode {
         glib::ControlFlow::Continue
     });
     let code = app.run();
-    for monitor in SOUND_MONITOR.take().into_iter().chain(wifi::NETWORK_MONITORS.take()) {
+    for monitor in SOUND_MONITOR.take().into_iter().chain(wifi::NETWORK_MONITOR.take()) {
         monitor.force_exit();
     }
     if let Some(page) = RESTART.with_borrow(|page| *page) {
@@ -441,7 +441,7 @@ fn main() -> glib::ExitCode {
 fn bring_into_view(target: &gtk::Widget) {
     if let Some(viewport) = target.ancestor(gtk::Viewport::static_type()) {
         let scroll = viewport.parent().and_downcast::<gtk::ScrolledWindow>();
-        let content = viewport.downcast_ref::<gtk::Viewport>().and_then(|v| v.child());
+        let content = viewport.downcast_ref::<gtk::Viewport>().and_then(gtk::Viewport::child);
         if let (Some(scroll), Some(content)) = (scroll, content) {
             if let Some(bounds) = target.compute_bounds(&content) {
                 scroll.vadjustment().set_value((f64::from(bounds.y()) - 24.0).max(0.0));
@@ -566,6 +566,89 @@ fn build(app: &adw::Application) {
         share_look_with_flatpaks();
     }
     let autostart = Rc::new(RefCell::new(config.autostart()));
+    let make_page = page_maker(look_provider(), autostart.clone());
+    let groups = sidebar_groups();
+    let crumbs: Vec<String> = groups
+        .iter()
+        .zip(GROUP_NAMES)
+        .flat_map(|(group, name)| group.iter().map(move |(page, _)| format!("{name} › {page}")))
+        .collect();
+    let starts: Vec<usize> = groups
+        .iter()
+        .scan(0, |at, group| {
+            let start = *at;
+            *at += group.len();
+            Some(start)
+        })
+        .collect();
+    let pages: Vec<(&str, &str)> = groups.into_iter().flatten().collect();
+    add_sidebar_css();
+
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .build();
+    // A page is built the first time it is shown or searched: built all at once, the pages
+    // Settings is not opened for cost about as much memory as the window itself.
+    let page_of: PageOf = {
+        let make_page = make_page.clone();
+        Rc::new(move |stack: &gtk::Stack, name: &str| -> gtk::Widget {
+            stack.child_by_name(name).unwrap_or_else(|| {
+                let page = make_page(name, &Config::load());
+                stack.add_named(&page, Some(name));
+                page
+            })
+        })
+    };
+    let sidebar = sidebar_list(&pages, starts);
+    let (content, navigation, shown_page) = content_pane(pages[0].0, &stack);
+    let (split, side, results, search) = sidebar_pane(&sidebar, &content);
+
+    let names: Vec<&str> = pages.iter().map(|(name, ..)| *name).collect();
+    let page_names = names.clone();
+    let asked_names = names.clone();
+    connect_sidebar(&sidebar, &stack, &content, &shown_page, &navigation, &page_of, names);
+    let open_page = page_opener(&sidebar, &stack, &navigation, &search, asked_names);
+    let asked = std::env::var(PAGE_ENV).ok();
+    std::env::remove_var(PAGE_ENV);
+    if !asked.is_some_and(|asked| open_page(&asked)) {
+        sidebar.select_row(sidebar.row_at_index(0).as_ref());
+    }
+    OPEN_PAGE.set(Some(open_page));
+    // The VPN helper's profiles that ask for a password are asked about on whichever page is shown.
+    if vpn::installed() {
+        page_of(&stack, "VPN");
+    }
+
+    let hits = connect_search(&search, &results, &stack, &side, &page_of, page_names, crumbs);
+    connect_results(&search, &results, &sidebar, &split, &hits);
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("設定")
+        .default_width(980)
+        .default_height(720)
+        .width_request(640)
+        .height_request(480)
+        .content(&split)
+        .build();
+    window.add_controller(find_shortcut(&search, &split));
+    follow_changes(&window, stack, make_page, autostart);
+    window.present();
+    focus::let_fields_go(&window);
+}
+
+/// Builds a page of Settings, by its name, from the settings given.
+type MakePage = Rc<dyn Fn(&str, &Config) -> gtk::Widget>;
+/// The page of a name in the stack, built and added the first time it is asked for.
+type PageOf = Rc<dyn Fn(&gtk::Stack, &str) -> gtk::Widget>;
+/// What a search found, by row: the page, by its place in the sidebar, and the setting's row.
+type Hits = Rc<RefCell<Vec<(usize, Option<gtk::Widget>)>>>;
+
+/// The names of the sidebar's groups, in the order of `sidebar_groups`.
+const GROUP_NAMES: [&str; 6] = ["連線", "個人化", "裝置", "系統", "帳號與安全", "關於"];
+
+/// The look's stylesheet for Settings' own window, following light and dark.
+fn look_provider() -> gtk::CssProvider {
     // GTK reads its user stylesheet as an application starts: other applications take the
     // look's changes when opened again, and Settings shows them at once with this.
     let look = gtk::CssProvider::new();
@@ -580,46 +663,52 @@ fn build(app: &adw::Application) {
     if let Some(display) = gdk::Display::default().filter(|_| look_read_at_start()) {
         gtk::style_context_add_provider_for_display(&display, &look, gtk::STYLE_PROVIDER_PRIORITY_USER);
     }
-    let make_page = {
-        let (look, autostart) = (look.clone(), autostart.clone());
-        Rc::new(move |name: &str, config: &Config| -> gtk::Widget {
-            match name {
-                "Wi-Fi" => wifi::wifi_page().upcast(),
-                "藍牙" => bluetooth::bluetooth_page().upcast(),
-                "網路" => network::network_page().upcast(),
-                "VPN" => vpn::vpn_page().upcast(),
-                "外觀" => appearance_page(config, &look).upcast(),
-                "協助工具" => accessibility_page(config).upcast(),
-                "隱私" => privacy_page(config).upcast(),
-                "桌布" => wallpaper_page(config, &autostart).upcast(),
-                "桌面與 Dock" => desktop_page(config).upcast(),
-                "選單列" => menu_bar_page(config).upcast(),
-                "鎖定畫面" => lock_page(config).upcast(),
-                "懸停資訊" => hover_page(config).upcast(),
-                "通知" => notifications_page(config).upcast(),
-                "顯示" => display::display_page(config).upcast(),
-                "電源" => power_page(config).upcast(),
-                "裝置管理員" => devices::devices_page().upcast(),
-                "聲音" => sound_page().upcast(),
-                "鍵盤" => keyboard_page(config).upcast(),
-                "滑鼠與觸控板" => mouse_page(config).upcast(),
-                "燈光" => lighting::lighting_page().upcast(),
-                "使用者" => users::users_page().upcast(),
-                "一般" => general_page(config, &autostart).upcast(),
-                "印表機" => printers::printers_page().upcast(),
-                "軟體更新" => updates_page().upcast(),
-                "儲存空間" => storage::storage_page().upcast(),
-                "備份" => backup::backup_page().upcast(),
-                "Windows App" => windows::windows_page().upcast(),
-                "共享" => sharing_page().upcast(),
-                "關於" => about_page().upcast(),
-                _ => unreachable!("no page named {name}"),
-            }
-        })
-    };
+    look
+}
+
+/// What builds each page by the name it has in the sidebar.
+fn page_maker(look: gtk::CssProvider, autostart: Rc<RefCell<Vec<String>>>) -> MakePage {
+    Rc::new(move |name: &str, config: &Config| -> gtk::Widget {
+        match name {
+            "Wi-Fi" => wifi::wifi_page().upcast(),
+            "藍牙" => bluetooth::bluetooth_page().upcast(),
+            "網路" => network::network_page().upcast(),
+            "VPN" => vpn::vpn_page().upcast(),
+            "外觀" => appearance_page(config, &look).upcast(),
+            "協助工具" => accessibility_page(config).upcast(),
+            "隱私" => privacy_page(config).upcast(),
+            "桌布" => wallpaper_page(config, &autostart).upcast(),
+            "桌面與 Dock" => desktop_page(config).upcast(),
+            "選單列" => menu_bar_page(config).upcast(),
+            "鎖定畫面" => lock_page(config).upcast(),
+            "懸停資訊" => hover_page(config).upcast(),
+            "通知" => notifications_page(config).upcast(),
+            "顯示" => display::display_page(config).upcast(),
+            "電源" => power_page(config).upcast(),
+            "裝置管理員" => devices::devices_page().upcast(),
+            "聲音" => sound_page().upcast(),
+            "鍵盤" => keyboard_page(config).upcast(),
+            "滑鼠與觸控板" => mouse_page(config).upcast(),
+            "燈光" => lighting::lighting_page().upcast(),
+            "使用者" => users::users_page().upcast(),
+            "一般" => general_page(config, &autostart).upcast(),
+            "印表機" => printers::printers_page().upcast(),
+            "軟體更新" => updates_page().upcast(),
+            "儲存空間" => storage::storage_page().upcast(),
+            "備份" => backup::backup_page().upcast(),
+            "Windows App" => windows::windows_page().upcast(),
+            "共享" => sharing_page().upcast(),
+            "關於" => about_page().upcast(),
+            _ => unreachable!("no page named {name}"),
+        }
+    })
+}
+
+/// The pages in groups, each with its icon, in the order of `GROUP_NAMES`.
+fn sidebar_groups() -> Vec<Vec<(&'static str, &'static str)>> {
     // The pages in groups, each under its name; 網路 has the proxy and the firewall too,
     // which are not NetworkManager's.
-    let groups: Vec<Vec<(&str, &str)>> = vec![
+    vec![
         wifi::has_wifi()
             .then_some(("Wi-Fi", "network-wireless-symbolic"))
             .into_iter()
@@ -660,23 +749,11 @@ fn build(app: &adw::Application) {
             ("協助工具", "preferences-desktop-accessibility-symbolic"),
         ],
         vec![("關於", "help-about-symbolic")],
-    ];
-    const GROUP_NAMES: [&str; 6] = ["連線", "個人化", "裝置", "系統", "帳號與安全", "關於"];
-    let crumbs: Vec<String> = groups
-        .iter()
-        .zip(GROUP_NAMES)
-        .flat_map(|(group, name)| group.iter().map(move |(page, _)| format!("{name} › {page}")))
-        .collect();
-    let starts: Vec<usize> = groups
-        .iter()
-        .scan(0, |at, group| {
-            let start = *at;
-            *at += group.len();
-            Some(start)
-        })
-        .collect();
-    let pages: Vec<(&str, &str)> = groups.into_iter().flatten().collect();
+    ]
+}
 
+/// The sidebar's own styles, for the whole display.
+fn add_sidebar_css() {
     // A page's name has its glyphs half a pixel under the middle of its line, where its
     // icon, placed on whole pixels, cannot follow but by a transform.
     // A look's tile has the same room on every side, as a row has: at its sides, its picture's
@@ -692,22 +769,10 @@ fn build(app: &adw::Application) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+}
 
-    let stack = gtk::Stack::builder()
-        .transition_type(gtk::StackTransitionType::Crossfade)
-        .build();
-    // A page is built the first time it is shown or searched: built all at once, the pages
-    // Settings is not opened for cost about as much memory as the window itself.
-    let page_of = {
-        let make_page = make_page.clone();
-        Rc::new(move |stack: &gtk::Stack, name: &str| -> gtk::Widget {
-            stack.child_by_name(name).unwrap_or_else(|| {
-                let page = make_page(name, &Config::load());
-                stack.add_named(&page, Some(name));
-                page
-            })
-        })
-    };
+/// The sidebar's list of pages, each group under its name; `starts` is where each group starts.
+fn sidebar_list(pages: &[(&str, &str)], starts: Vec<usize>) -> gtk::ListBox {
     let sidebar = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
         .build();
@@ -725,7 +790,7 @@ fn build(app: &adw::Application) {
         });
         row.set_header(title.as_ref());
     });
-    for (name, icon) in &pages {
+    for (name, icon) in pages {
         let icon = gtk::Image::builder()
             .icon_name(*icon)
             .pixel_size(16)
@@ -734,21 +799,34 @@ fn build(app: &adw::Application) {
         let label = gtk::Label::builder().label(*name).xalign(0.0).build();
         sidebar.append(&line(8, &[icon.upcast_ref(), label.upcast_ref()]));
     }
+    sidebar
+}
 
-    let content = adw::NavigationPage::builder().title(pages[0].0).build();
+/// The content side: the stack of pages under a header bar, in a navigation view that pushes
+/// pages one level down over it. Gives the content page, the navigation view and its first page.
+fn content_pane(first: &str, stack: &gtk::Stack) -> (adw::NavigationPage, adw::NavigationView, adw::NavigationPage) {
+    let content = adw::NavigationPage::builder().title(first).build();
     let content_view = adw::ToolbarView::new();
     content_view.add_top_bar(&adw::HeaderBar::new());
-    content_view.set_content(Some(&stack));
+    content_view.set_content(Some(stack));
     // Pages one level down are pushed over the page shown, with a way back to it.
     let shown_page = adw::NavigationPage::builder()
-        .title(pages[0].0)
+        .title(first)
         .tag(SHOWN_PAGE)
         .child(&content_view)
         .build();
     let navigation = adw::NavigationView::new();
     navigation.add(&shown_page);
     content.set_child(Some(&navigation));
+    (content, navigation, shown_page)
+}
 
+/// The split view, with the sidebar's side: the list of pages, the search's results and the
+/// search entry. Gives the split view, the side's stack, the results and the entry.
+fn sidebar_pane(
+    sidebar: &gtk::ListBox,
+    content: &adw::NavigationPage,
+) -> (adw::NavigationSplitView, gtk::Stack, gtk::ListBox, gtk::SearchEntry) {
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_top_bar(&adw::HeaderBar::new());
     let scrolled = |child: &gtk::ListBox| {
@@ -761,7 +839,7 @@ fn build(app: &adw::Application) {
         .css_classes(["navigation-sidebar"])
         .build();
     let side = gtk::Stack::new();
-    side.add_named(&scrolled(&sidebar), Some("pages"));
+    side.add_named(&scrolled(sidebar), Some("pages"));
     side.add_named(&scrolled(&results), Some("results"));
     side.add_named(
         &adw::StatusPage::builder()
@@ -786,15 +864,24 @@ fn build(app: &adw::Application) {
                 .child(&sidebar_view)
                 .build(),
         )
-        .content(&content)
+        .content(content)
         // As wide as every program's sidebar starts, and fixed, as the Mac's System Settings.
         .min_sidebar_width(split::WIDTH)
         .max_sidebar_width(split::WIDTH)
         .build();
+    (split, side, results, search)
+}
 
-    let names: Vec<&str> = pages.iter().map(|(name, ..)| *name).collect();
-    let page_names = names.clone();
-    let asked_names = names.clone();
+/// Shows the page chosen in the sidebar; `names` are the pages' names, in the sidebar's order.
+fn connect_sidebar(
+    sidebar: &gtk::ListBox,
+    stack: &gtk::Stack,
+    content: &adw::NavigationPage,
+    shown_page: &adw::NavigationPage,
+    navigation: &adw::NavigationView,
+    page_of: &PageOf,
+    names: Vec<&'static str>,
+) {
     sidebar.connect_row_selected(glib::clone!(
         #[weak]
         stack,
@@ -816,7 +903,18 @@ fn build(app: &adw::Application) {
             }
         }
     ));
-    let open_page: OpenPage = Box::new(glib::clone!(
+}
+
+/// What opens a page by its name, or by the name of a page that moved into another: false
+/// for a name there is no page of. `names` are the pages' names, in the sidebar's order.
+fn page_opener(
+    sidebar: &gtk::ListBox,
+    stack: &gtk::Stack,
+    navigation: &adw::NavigationView,
+    search: &gtk::SearchEntry,
+    asked_names: Vec<&'static str>,
+) -> OpenPage {
+    Box::new(glib::clone!(
         #[weak]
         sidebar,
         #[weak]
@@ -847,20 +945,21 @@ fn build(app: &adw::Application) {
             }
             true
         }
-    ));
-    let asked = std::env::var(PAGE_ENV).ok();
-    std::env::remove_var(PAGE_ENV);
-    if !asked.is_some_and(|asked| open_page(&asked)) {
-        sidebar.select_row(sidebar.row_at_index(0).as_ref());
-    }
-    OPEN_PAGE.set(Some(open_page));
-    // The VPN helper's profiles that ask for a password are asked about on whichever page is shown.
-    if vpn::installed() {
-        page_of(&stack, "VPN");
-    }
+    ))
+}
 
-    // Search: the pages' names and every setting's title, over the pages as they are now.
-    let hits: Rc<RefCell<Vec<(usize, Option<gtk::Widget>)>>> = Rc::default();
+/// Search: the pages' names and every setting's title, over the pages as they are now. Gives
+/// what each row of the results leads to.
+fn connect_search(
+    search: &gtk::SearchEntry,
+    results: &gtk::ListBox,
+    stack: &gtk::Stack,
+    side: &gtk::Stack,
+    page_of: &PageOf,
+    page_names: Vec<&'static str>,
+    crumbs: Vec<String>,
+) -> Hits {
+    let hits: Hits = Rc::default();
     search.connect_search_changed(glib::clone!(
         #[weak]
         results,
@@ -910,6 +1009,18 @@ fn build(app: &adw::Application) {
             side.set_visible_child_name(if hits.borrow().is_empty() { "empty" } else { "results" });
         }
     ));
+    hits
+}
+
+/// Opens the first result as the search is entered, and a result's page and setting as it
+/// is chosen.
+fn connect_results(
+    search: &gtk::SearchEntry,
+    results: &gtk::ListBox,
+    sidebar: &gtk::ListBox,
+    split: &adw::NavigationSplitView,
+    hits: &Hits,
+) {
     search.connect_activate(glib::clone!(
         #[weak]
         results,
@@ -948,16 +1059,10 @@ fn build(app: &adw::Application) {
             }
         }
     ));
+}
 
-    let window = adw::ApplicationWindow::builder()
-        .application(app)
-        .title("設定")
-        .default_width(980)
-        .default_height(720)
-        .width_request(640)
-        .height_request(480)
-        .content(&split)
-        .build();
+/// Ctrl+F, wherever the focus is, goes to the search.
+fn find_shortcut(search: &gtk::SearchEntry, split: &adw::NavigationSplitView) -> gtk::ShortcutController {
     let find = gtk::ShortcutController::new();
     find.set_scope(gtk::ShortcutScope::Global);
     find.add_shortcut(gtk::Shortcut::new(
@@ -976,10 +1081,18 @@ fn build(app: &adw::Application) {
             }
         ))),
     ));
-    window.add_controller(find);
-    // Settings changed elsewhere show on the pages: GNOME's as they change, the compositor's
-    // looked for as the window comes and goes and every few seconds while it is in front.
-    // Its own changes rebuild nothing.
+    find
+}
+
+/// Settings changed elsewhere show on the pages: GNOME's as they change, the compositor's
+/// looked for as the window comes and goes and every few seconds while it is in front.
+/// Its own changes rebuild nothing.
+fn follow_changes(
+    window: &adw::ApplicationWindow,
+    stack: gtk::Stack,
+    make_page: MakePage,
+    autostart: Rc<RefCell<Vec<String>>>,
+) {
     let watched: Vec<(&str, gio::Settings)> = [
         INTERFACE,
         WM_PREFERENCES,
@@ -1010,30 +1123,7 @@ fn build(app: &adw::Application) {
             remember_look(&config);
             // The Dock adds and takes login items too; the list kept here is written back whole.
             autostart.replace(config.autostart());
-            let shown = stack.visible_child_name();
-            let scrolled = shown
-                .as_ref()
-                .and_then(|name| stack.child_by_name(name))
-                .and_then(|page| page_scroll(&page))
-                .map(|scroll| scroll.value());
-            let transition = stack.transition_type();
-            stack.set_transition_type(gtk::StackTransitionType::None);
-            for name in REBUILT_PAGES {
-                if let Some(old) = stack.child_by_name(name) {
-                    stack.remove(&old);
-                    let page = make_page(name, &config);
-                    stack.add_named(&page, Some(name));
-                    if shown.as_deref() == Some(name) {
-                        if let (Some(offset), Some(scroll)) = (scrolled, page_scroll(&page)) {
-                            scroll_once_laid_out(&scroll, offset);
-                        }
-                    }
-                }
-            }
-            if let Some(shown) = shown {
-                stack.set_visible_child_name(&shown);
-            }
-            stack.set_transition_type(transition);
+            rebuild_pages(&stack, &make_page, &config);
         }
     ));
     // The compositor is asked off the main thread, once at a time; what GNOME has is read
@@ -1084,8 +1174,35 @@ fn build(app: &adw::Application) {
         ),
     );
     look_again();
-    window.present();
-    focus::let_fields_go(&window);
+}
+
+/// Builds again the pages already built that show settings another program can change, the
+/// one shown kept where it was scrolled to.
+fn rebuild_pages(stack: &gtk::Stack, make_page: &MakePage, config: &Config) {
+    let shown = stack.visible_child_name();
+    let scrolled = shown
+        .as_ref()
+        .and_then(|name| stack.child_by_name(name))
+        .and_then(|page| page_scroll(&page))
+        .map(|scroll| scroll.value());
+    let transition = stack.transition_type();
+    stack.set_transition_type(gtk::StackTransitionType::None);
+    for name in REBUILT_PAGES {
+        if let Some(old) = stack.child_by_name(name) {
+            stack.remove(&old);
+            let page = make_page(name, config);
+            stack.add_named(&page, Some(name));
+            if shown.as_deref() == Some(name) {
+                if let (Some(offset), Some(scroll)) = (scrolled, page_scroll(&page)) {
+                    scroll_once_laid_out(&scroll, offset);
+                }
+            }
+        }
+    }
+    if let Some(shown) = shown {
+        stack.set_visible_child_name(&shown);
+    }
+    stack.set_transition_type(transition);
 }
 
 /// The pages that show settings another program can change. 聲音 follows its devices on
@@ -1657,7 +1774,7 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
         );
     }
     let autostart = autostart.clone();
-    let use_wallpaper = Rc::new(move |path: &Path| {
+    let use_wallpaper: Rc<dyn Fn(&Path)> = Rc::new(move |path: &Path| {
         set(&format!("wallpaper = {}", toml_string(&path.to_string_lossy())));
         show(path.to_path_buf());
         // A wallpaper started at login would stay under this one; it is not started again.
@@ -1677,7 +1794,21 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
             }
         }
     });
+    add_other_picture_tile(&flow, &pictures, &use_wallpaper);
+    let pick = group("");
+    pick.add(&flow);
+    page.add(&pick);
+    page.add(&wallpaper_options(config, mode, preview));
+    page
+}
 
+/// The last tile of the wallpapers, after the ones offered, which adds another picture and
+/// uses it.
+fn add_other_picture_tile(
+    flow: &gtk::FlowBox,
+    pictures: &Rc<RefCell<Vec<PathBuf>>>,
+    use_wallpaper: &Rc<dyn Fn(&Path)>,
+) {
     // Another picture is added as the last tile, after the ones offered.
     let add = gtk::Button::builder()
         .icon_name("list-add-symbolic")
@@ -1689,7 +1820,7 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
     let add_tile = gtk::FlowBoxChild::builder().child(&add).focusable(false).build();
     flow.append(&add_tile);
     add.connect_clicked({
-        let flow = flow.clone();
+        let (flow, pictures, use_wallpaper) = (flow.clone(), pictures.clone(), use_wallpaper.clone());
         move |button| {
             let images = gtk::FileFilter::new();
             // What swaybg reads, through the same gdk-pixbuf.
@@ -1723,15 +1854,16 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
             });
         }
     });
-    let pick = group("");
-    pick.add(&flow);
-    page.add(&pick);
+}
 
+/// How the wallpaper fills the desktop, shown on the preview as it is chosen, and whether the
+/// desktop has its items.
+fn wallpaper_options(config: &Config, mode: Rc<Cell<u32>>, preview: gtk::AspectFrame) -> adw::PreferencesGroup {
     let options = group("");
     let fill = segmented(&["填滿", "符合", "置中"], mode.get());
     fill.set_valign(gtk::Align::Center);
     fill.connect_notify_local(Some("active"), {
-        let preview = preview.clone();
+        let preview = preview;
         move |fill, _| {
             let chosen = fill.property::<u32>("active");
             if let Some(name) = WALLPAPER_MODES.get(chosen as usize) {
@@ -1745,8 +1877,7 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
     fill_row.add_suffix(&fill);
     options.add(&fill_row);
     options.add(&switch_row(config, "桌面項目", "desktop_icons"));
-    page.add(&options);
-    page
+    options
 }
 
 /// The desktop as the first display shows its wallpaper, in that display's shape, and the
@@ -2167,7 +2298,7 @@ fn default_apps_page(config: &Config) -> adw::PreferencesPage {
         .into_iter()
         .filter(|app| {
             app.downcast_ref::<gio::DesktopAppInfo>()
-                .and_then(|app| app.categories())
+                .and_then(gio::DesktopAppInfo::categories)
                 .is_some_and(|categories| categories.split(';').any(|kind| kind == "TerminalEmulator"))
         })
         .collect();
@@ -2612,7 +2743,7 @@ fn date_time_page() -> adw::PreferencesPage {
     show();
     // Turned down or failed, the rows go back to what systemd says.
     let change = {
-        let show = show.clone();
+        let show = show;
         move |reason: &str, args: &[&str]| {
             let show = show.clone();
             let what = args.join(" ");
@@ -2803,7 +2934,7 @@ fn ask_for_wallpaper(parent: &impl IsA<gtk::Widget>, describe: bool, then: impl 
         move || imagegen::SERVICES[service.selected() as usize % imagegen::SERVICES.len()].0
     };
     // What 生成 needs: a description, and the chosen service's key or its sign-in.
-    let ready = Rc::new(glib::clone!(
+    let ready: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[weak]
         alert,
         #[weak]
@@ -2816,26 +2947,7 @@ fn ask_for_wallpaper(parent: &impl IsA<gtk::Widget>, describe: bool, then: impl 
         description,
         #[strong]
         chosen,
-        move || {
-            let id = chosen();
-            let chatgpt = id == imagegen::CHATGPT;
-            key.set_visible(!chatgpt);
-            account.set_visible(chatgpt);
-            let state = if chatgpt { imagegen::chatgpt_signed_in() } else { None };
-            let signed_in = state == Some(true);
-            if chatgpt {
-                sign_in.set_visible(state == Some(false));
-                account.set_subtitle(match state {
-                    None => "未安裝 Codex",
-                    Some(true) => "已登入",
-                    Some(false) => "未登入",
-                });
-            } else {
-                key.set_text(&imagegen::read(id).unwrap_or_default());
-            }
-            let has_key = !chatgpt && !key.text().trim().is_empty();
-            alert.set_response_enabled("do", described(&description) && (signed_in || has_key));
-        }
+        move || show_service(&alert, &key, &account, &sign_in, chosen(), described(&description))
     ));
     ready();
     service.connect_selected_notify(glib::clone!(
@@ -2866,7 +2978,55 @@ fn ask_for_wallpaper(parent: &impl IsA<gtk::Widget>, describe: bool, then: impl 
             alert.set_response_enabled("do", described(description) && given);
         }
     ));
-    // Codex signs in through the browser and keeps the sign-in itself.
+    connect_codex_sign_in(&sign_in, &ready);
+    alert.choose(parent, gio::Cancellable::NONE, move |response| {
+        if response != "do" {
+            return;
+        }
+        let id = chosen();
+        if let Err(err) = imagegen::write("service", id) {
+            eprintln!("image-services: {err}");
+        }
+        if id != imagegen::CHATGPT {
+            if let Err(err) = imagegen::write(id, &key.text()) {
+                eprintln!("image-services: {err}");
+            }
+        }
+        then(id.to_string(), description.text().trim().to_string());
+    });
+}
+
+/// Shows the key or the sign-in the service `id` takes, and lets the wallpaper be made once
+/// it has it and is `described`.
+fn show_service(
+    alert: &adw::AlertDialog,
+    key: &adw::PasswordEntryRow,
+    account: &adw::ActionRow,
+    sign_in: &gtk::Button,
+    id: &str,
+    described: bool,
+) {
+    let chatgpt = id == imagegen::CHATGPT;
+    key.set_visible(!chatgpt);
+    account.set_visible(chatgpt);
+    let state = if chatgpt { imagegen::chatgpt_signed_in() } else { None };
+    let signed_in = state == Some(true);
+    if chatgpt {
+        sign_in.set_visible(state == Some(false));
+        account.set_subtitle(match state {
+            None => "未安裝 Codex",
+            Some(true) => "已登入",
+            Some(false) => "未登入",
+        });
+    } else {
+        key.set_text(&imagegen::read(id).unwrap_or_default());
+    }
+    let has_key = !chatgpt && !key.text().trim().is_empty();
+    alert.set_response_enabled("do", described && (signed_in || has_key));
+}
+
+/// Codex signs in through the browser and keeps the sign-in itself; `ready` shows it once done.
+fn connect_codex_sign_in(sign_in: &gtk::Button, ready: &Rc<dyn Fn()>) {
     sign_in.connect_clicked(glib::clone!(
         #[strong]
         ready,
@@ -2888,21 +3048,6 @@ fn ask_for_wallpaper(parent: &impl IsA<gtk::Widget>, describe: bool, then: impl 
             }
         }
     ));
-    alert.choose(parent, gio::Cancellable::NONE, move |response| {
-        if response != "do" {
-            return;
-        }
-        let id = chosen();
-        if let Err(err) = imagegen::write("service", id) {
-            eprintln!("image-services: {err}");
-        }
-        if id != imagegen::CHATGPT {
-            if let Err(err) = imagegen::write(id, &key.text()) {
-                eprintln!("image-services: {err}");
-            }
-        }
-        then(id.to_string(), description.text().trim().to_string());
-    });
 }
 
 /// fprintd's names for the fingers, in the order new ones are taken, and what they are called.
@@ -2921,10 +3066,10 @@ const FINGERS: [(&str, &str); 10] = [
 
 /// The fingers enrolled with fprintd, and one more to add, with whether the lock takes them;
 /// hidden where there is no reader. `unlock` is the switch for the lock.
-fn fingerprint_group(unlock: adw::SwitchRow) -> adw::PreferencesGroup {
+fn fingerprint_group(unlock: &adw::SwitchRow) -> adw::PreferencesGroup {
     let fingers = group("指紋");
     fingers.set_visible(false);
-    fill_fingers(&fingers, &Rc::default(), &unlock);
+    fill_fingers(&fingers, &Rc::default(), unlock);
     fingers
 }
 
@@ -2988,7 +3133,7 @@ fn fill_fingers(fingers: &adw::PreferencesGroup, rows: &Rc<RefCell<Vec<gtk::Widg
         if let Some((next, _)) = FINGERS.iter().find(|(id, _)| !enrolled.iter().any(|finger| finger == id)) {
             let add = adw::ActionRow::builder().title("新增指紋").activatable(true).build();
             add.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let refill = refill.clone();
+            let refill = refill;
             add.connect_activated(move |add| enroll_finger(add, next, refill.clone()));
             fingers.add(&add);
             shown.push(add.upcast());
@@ -3118,7 +3263,7 @@ fn set_xsession(nekoland: bool) -> std::io::Result<()> {
         };
     }
     if path.exists() {
-        std::fs::create_dir_all(saved.parent().unwrap_or(Path::new("/")))?;
+        std::fs::create_dir_all(saved.parent().unwrap_or_else(|| Path::new("/")))?;
         std::fs::rename(&path, &saved)?;
     }
     let program = nekoland_program().to_string_lossy().replace('\'', "'\\''");
@@ -3218,7 +3363,7 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
         for (app, permissions) in apps {
             let info = gio::DesktopAppInfo::new(&format!("{app}.desktop"));
             let row = adw::SwitchRow::builder()
-                .title(info.as_ref().map_or(app.clone(), |info| info.display_name().to_string()))
+                .title(info.as_ref().map_or_else(|| app.clone(), |info| info.display_name().to_string()))
                 .active(allowed(table, &permissions))
                 .build();
             if let Some(icon) = info.and_then(|info| info.icon()) {
@@ -3431,7 +3576,7 @@ fn notifications_page(config: &Config) -> adw::PreferencesPage {
     for name in notifiers {
         let app = notifier_app(&installed, &name);
         let row = adw::SwitchRow::builder()
-            .title(app.as_ref().map_or(name.clone(), |app| app.display_name().to_string()))
+            .title(app.as_ref().map_or_else(|| name.clone(), |app| app.display_name().to_string()))
             .use_markup(false)
             .active(!off.borrow().contains(&name))
             .build();
@@ -3628,7 +3773,7 @@ mod tests {
 
     #[test]
     fn a_permission_is_allowed_and_set_as_its_table_writes_it() {
-        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(allowed("devices", &words(&["yes"])));
         assert!(!allowed("devices", &words(&["no"])));
         assert!(!allowed("devices", &[]));

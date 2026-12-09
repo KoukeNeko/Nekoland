@@ -38,7 +38,7 @@ use crate::{
     menubar::Overlay,
     sprite::Placed,
     motion::{self, GhostElement, Pose},
-    overview::ICON_SIZE,
+    overview::{Overview, Slot, ICON_SIZE},
     state::{ABOVE_WINDOWS, BELOW_WINDOWS},
     text::Picture,
     windows::{
@@ -124,136 +124,171 @@ pub fn scene_elements(
     state: &Nekoland,
     renderer: &mut GlesRenderer,
     output: &Output,
-    mut glass: Option<&mut Glass>,
+    glass: Option<&mut Glass>,
 ) -> Result<Vec<SceneElement>, Box<dyn std::error::Error>> {
     let scale = output.current_scale().fractional_scale();
     // Locked, the locker's surface is all there is, under a shortcut opened over it; until
     // it has one, the clear colour. So too before a session that starts locked is locked.
     if state.is_locked() {
-        let output_loc = state.space.output_geometry(output).ok_or("output is not mapped")?.loc;
-        let mut elements: Vec<SceneElement> = state
-            .lock_guests()
-            .iter()
-            .rev()
-            .flat_map(|window| window_elements(state, renderer, window, output_loc, scale))
-            .collect();
-        elements.extend(state
-            .lock_surface(output)
-            .map(|surface| {
-                render_elements_from_surface_tree(
-                    renderer,
-                    surface.wl_surface(),
-                    (0, 0),
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                )
-                .into_iter()
-                .map(SceneElement::Surface)
-                .collect::<Vec<_>>()
-            })
-            .unwrap_or_default());
-        if state.lock_live {
-            let live = layer_elements_where(renderer, output, &BELOW_WINDOWS, crate::lock::is_live_wallpaper);
-            let blurred = match (glass, output.current_mode()) {
-                (Some(glass), Some(mode)) if state.config.lock_blur => {
-                    if let Err(err) = glass.update_lock(renderer, (mode.size, scale), &live) {
-                        tracing::warn!("lock glass: {err}");
-                    }
-                    glass.lock_pane(Rectangle::from_size(mode.size))
-                }
-                _ => None,
-            };
-            match blurred {
-                Some(pane) => elements.push(SceneElement::Glass(pane)),
-                None => elements.extend(live),
-            }
-        }
-        return Ok(elements);
+        return locked_elements(state, renderer, output, glass, scale);
     }
     let Some(overview) = &state.overview else {
-        // A fullscreen window is all there is to see, under the overlay layer, once it has
-        // grown to fill the output: on its way there the others still show around it.
-        if let Some(window) = state.fullscreen_window().filter(|window| !state.motion_moves(window)) {
-            let output_loc = state
-                .space
-                .output_geometry(output)
-                .ok_or("output is not mapped")?
-                .loc;
-            let mut elements = layer_elements(renderer, output, &[Layer::Overlay]);
-            // The system's alerts ask over a fullscreen window too, on its glass.
-            let alerts: Vec<(Window, Pose)> = state
-                .space
-                .elements()
-                .rev()
-                .filter(|other| ALERT_APP_IDS.contains(&app_id(other).as_str()))
-                .filter_map(|alert| Some((alert.clone(), state.window_pose(alert)?)))
-                .collect();
-            let fullscreen = window_elements(state, renderer, &window, output_loc, scale);
-            elements.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &alerts, fullscreen));
-            return Ok(elements);
+        return desktop_scene(state, renderer, output, glass, scale);
+    };
+    overview_scene(state, renderer, output, glass, overview, scale)
+}
+
+/// What a locked output shows: the shortcuts opened over the lock, over the locker's surface,
+/// over the live wallpaper, blurred when the settings ask for it.
+fn locked_elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    glass: Option<&mut Glass>,
+    scale: f64,
+) -> Result<Vec<SceneElement>, Box<dyn std::error::Error>> {
+    let output_loc = state.space.output_geometry(output).ok_or("output is not mapped")?.loc;
+    let mut elements: Vec<SceneElement> = state
+        .lock_guests()
+        .iter()
+        .rev()
+        .flat_map(|window| window_elements(state, renderer, window, output_loc, scale))
+        .collect();
+    elements.extend(state
+        .lock_surface(output)
+        .map(|surface| {
+            render_elements_from_surface_tree(
+                renderer,
+                surface.wl_surface(),
+                (0, 0),
+                scale,
+                1.0,
+                Kind::Unspecified,
+            )
+            .into_iter()
+            .map(SceneElement::Surface)
+            .collect::<Vec<_>>()
+        })
+        .unwrap_or_default());
+    if state.lock_live {
+        let live = layer_elements_where(renderer, output, &BELOW_WINDOWS, crate::lock::is_live_wallpaper);
+        let blurred = match (glass, output.current_mode()) {
+            (Some(glass), Some(mode)) if state.config.lock_blur => {
+                if let Err(err) = glass.update_lock(renderer, (mode.size, scale), &live) {
+                    tracing::warn!("lock glass: {err}");
+                }
+                glass.lock_pane(Rectangle::from_size(mode.size))
+            }
+            _ => None,
+        };
+        match blurred {
+            Some(pane) => elements.push(SceneElement::Glass(pane)),
+            None => elements.extend(live),
         }
-        let output_geometry = state
+    }
+    Ok(elements)
+}
+
+/// What the desktop shows outside the overview: a fullscreen window alone, or the windows,
+/// the panels and the bars over the wallpaper.
+fn desktop_scene(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    mut glass: Option<&mut Glass>,
+    scale: f64,
+) -> Result<Vec<SceneElement>, Box<dyn std::error::Error>> {
+    // A fullscreen window is all there is to see, under the overlay layer, once it has
+    // grown to fill the output: on its way there the others still show around it.
+    if let Some(window) = state.fullscreen_window().filter(|window| !state.motion_moves(window)) {
+        let output_loc = state
             .space
             .output_geometry(output)
-            .ok_or("output is not mapped")?;
-        // Windows the configuration puts on glass float over the rest, as the panels do.
-        let floating: Vec<Window> = state
+            .ok_or("output is not mapped")?
+            .loc;
+        let mut elements = layer_elements(renderer, output, &[Layer::Overlay]);
+        // The system's alerts ask over a fullscreen window too, on its glass.
+        let alerts: Vec<(Window, Pose)> = state
             .space
             .elements()
             .rev()
-            .filter(|window| state.config.glass.contains_key(&app_id(window)))
-            .cloned()
+            .filter(|other| ALERT_APP_IDS.contains(&app_id(other).as_str()))
+            .filter_map(|alert| Some((alert.clone(), state.window_pose(alert)?)))
             .collect();
-        let windows: Vec<Window> = state
-            .space
-            .elements()
-            .rev()
-            .filter(|window| !floating.contains(window) && !state.dock_draws(window))
-            .cloned()
-            .collect();
-        // The desktop just left slides out under the windows of the one gone to.
-        let posed: Vec<(Window, Pose)> = windows
-            .iter()
-            .filter_map(|window| Some((window.clone(), state.window_pose(window)?)))
-            .chain(state.leaving_windows().into_iter().rev())
-            .collect();
-        // What a closed window leaves fades over the windows it was among.
-        let mut under: Vec<SceneElement> = state
-            .ghost_elements(output_geometry.loc, scale)
-            .into_iter()
-            .map(SceneElement::Ghost)
-            .collect();
-        let mut backdrop: Vec<SceneElement> = state
-            .desktop_elements(renderer, output_geometry.loc, scale)
-            .into_iter()
-            .collect();
-        backdrop.extend(layer_elements(renderer, output, &BELOW_WINDOWS));
-        under.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &posed, backdrop));
-        let mut overlays = state.fps_overlays();
-        overlays.extend(state.identify_overlays());
-        overlays.extend(state.hover_overlays());
-        overlays.extend(state.menu_bar_overlays());
-        overlays.extend(state.notice_overlays());
-        overlays.extend(state.dock_overlays());
-        let on_top = OnTop {
-            overlays: &overlays,
-            sprites: &[],
-            backdrop: None,
-            windows: &floating,
-            popups_of: &windows,
-            without_top_panel: false,
-        };
-        let mut elements = switcher_front(state, renderer, output_geometry.loc, scale);
-        elements.extend(state.desktop_front_elements(renderer, output_geometry.loc, scale));
-        elements.extend(dock_front(state, renderer, glass.as_deref(), output_geometry.loc, scale));
-        elements.extend(menu_bar_sliding(state, renderer, output_geometry, scale));
-        elements.extend(floating_elements(state, renderer, output, glass, &under, &on_top));
-        elements.extend(under);
+        let fullscreen = window_elements(state, renderer, &window, output_loc, scale);
+        elements.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &alerts, fullscreen));
         return Ok(elements);
+    }
+    let output_geometry = state
+        .space
+        .output_geometry(output)
+        .ok_or("output is not mapped")?;
+    // Windows the configuration puts on glass float over the rest, as the panels do.
+    let floating: Vec<Window> = state
+        .space
+        .elements()
+        .rev()
+        .filter(|window| state.config.glass.contains_key(&app_id(window)))
+        .cloned()
+        .collect();
+    let windows: Vec<Window> = state
+        .space
+        .elements()
+        .rev()
+        .filter(|window| !floating.contains(window) && !state.dock_draws(window))
+        .cloned()
+        .collect();
+    // The desktop just left slides out under the windows of the one gone to.
+    let posed: Vec<(Window, Pose)> = windows
+        .iter()
+        .filter_map(|window| Some((window.clone(), state.window_pose(window)?)))
+        .chain(state.leaving_windows().into_iter().rev())
+        .collect();
+    // What a closed window leaves fades over the windows it was among.
+    let mut under: Vec<SceneElement> = state
+        .ghost_elements(output_geometry.loc, scale)
+        .into_iter()
+        .map(SceneElement::Ghost)
+        .collect();
+    let mut backdrop: Vec<SceneElement> = state
+        .desktop_elements(renderer, output_geometry.loc, scale)
+        .into_iter()
+        .collect();
+    backdrop.extend(layer_elements(renderer, output, &BELOW_WINDOWS));
+    under.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &posed, backdrop));
+    let mut overlays = state.fps_overlays();
+    overlays.extend(state.identify_overlays());
+    overlays.extend(state.hover_overlays());
+    overlays.extend(state.menu_bar_overlays());
+    overlays.extend(state.notice_overlays());
+    overlays.extend(state.dock_overlays());
+    let on_top = OnTop {
+        overlays: &overlays,
+        sprites: &[],
+        backdrop: None,
+        windows: &floating,
+        popups_of: &windows,
+        without_top_panel: false,
     };
+    let mut elements = switcher_front(state, renderer, output_geometry.loc, scale);
+    elements.extend(state.desktop_front_elements(renderer, output_geometry.loc, scale));
+    elements.extend(dock_front(state, renderer, glass.as_deref(), output_geometry.loc, scale));
+    elements.extend(menu_bar_sliding(state, renderer, output_geometry, scale));
+    elements.extend(floating_elements(state, renderer, output, glass, &under, &on_top));
+    elements.extend(under);
+    Ok(elements)
+}
 
-    // The overview: the desktops' bar and the dock, then the windows spread apart, named, over a dimmed wallpaper.
+/// The overview: the desktops' bar and the dock, then the windows spread apart, named, over a
+/// dimmed wallpaper.
+fn overview_scene(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    mut glass: Option<&mut Glass>,
+    overview: &Overview,
+    scale: f64,
+) -> Result<Vec<SceneElement>, Box<dyn std::error::Error>> {
     let output_geometry = state
         .space
         .output_geometry(output)
@@ -276,60 +311,16 @@ pub fn scene_elements(
     };
 
     // Everything under the dock and other floating layers, which their glass shows blurred.
-    let mut elements = Vec::new();
-
     // With the applications shown, the windows are not.
     let apps = overview.apps.is_some();
-    if let Some(slot) = overview
-        .hovered
-        .filter(|_| !apps)
-        .and_then(|index| overview.slots.get(index))
-    {
-        let outer = Rectangle::new(
-            slot.now.loc - Point::from((OUTLINE, OUTLINE)) - output_geometry.loc,
-            slot.now.size + Size::from((OUTLINE * 2, OUTLINE * 2)),
-        );
-        for (id, side) in overview.outline.iter().zip(outline_sides(outer, OUTLINE)) {
-            elements.push(SceneElement::Solid(SolidColorRenderElement::new(
-                id.clone(),
-                side.to_physical_precise_round(scale),
-                CommitCounter::default(),
-                OUTLINE_COLOR,
-                Kind::Unspecified,
-            )));
-        }
-    }
+    let mut elements = hovered_outline(overview, apps, output_geometry.loc, scale);
 
     // A window being dragged goes over everything else in the overview, without its name.
     let dragged = overview.dragged();
-    let window_thumbnail = |renderer: &mut GlesRenderer, slot: &crate::overview::Slot| {
-        let geometry = slot.window.geometry();
-        let natural = (slot.from.loc - geometry.loc - output_geometry.loc).to_physical_precise_round(scale);
-        let origin = (slot.from.loc - output_geometry.loc).to_physical_precise_round(scale);
-        let offset = (slot.now.loc - slot.from.loc).to_physical_precise_round(scale);
-        let factor = f64::from(slot.now.size.w) / f64::from(slot.from.size.w.max(1));
-        AsRenderElements::<GlesRenderer>::render_elements::<SurfaceElement>(
-            &slot.window,
-            renderer,
-            natural,
-            Scale::from(scale),
-            1.0,
-        )
-        .into_iter()
-        .map(move |element| {
-            let scaled = RescaleRenderElement::from_element(element, origin, factor);
-            SceneElement::Thumbnail(RelocateRenderElement::from_element(
-                scaled,
-                offset,
-                Relocate::Relative,
-            ))
-        })
-        .collect::<Vec<_>>()
-    };
     // Put in front of the scene, the bar included, once it is put together.
     let dragged_elements: Vec<SceneElement> = dragged
         .and_then(|index| overview.slots.get(index))
-        .map(|slot| window_thumbnail(renderer, slot))
+        .map(|slot| window_thumbnail(renderer, slot, output_geometry.loc, scale))
         .unwrap_or_default();
     let resting = || {
         overview
@@ -374,7 +365,90 @@ pub fn scene_elements(
         })
         .collect();
     elements.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &posed, backdrop));
-    // The applications in front of the desktops' bar, on glass behind everything else.
+    let floating = overview_floating(state, renderer, output, glass, &elements);
+    // Each desktop as it is, small, in the opened-up bar, over everything, and the close
+    // button of the one the pointer is on over that.
+    let mut scene = dragged_elements;
+    scene.extend(
+        state
+            .overview_close_button()
+            .and_then(|(rect, button)| picture(renderer, button, rect.loc)),
+    );
+    scene.extend(add_desktop_button(state, renderer, output_geometry.loc, scale));
+    scene.extend(desktop_thumbnails(state, renderer, output, output_geometry.loc));
+    scene.extend(menu_bar_leaving(state, renderer));
+    scene.extend(dock_front(state, renderer, None, output_geometry.loc, scale));
+    scene.extend(floating);
+    scene.extend(elements);
+    Ok(scene)
+}
+
+/// The outline around the window the pointer is on in the overview; none while the
+/// applications are shown, as the windows are not.
+fn hovered_outline(overview: &Overview, apps: bool, output_loc: Point<i32, Logical>, scale: f64) -> Vec<SceneElement> {
+    let mut elements = Vec::new();
+    if let Some(slot) = overview
+        .hovered
+        .filter(|_| !apps)
+        .and_then(|index| overview.slots.get(index))
+    {
+        let outer = Rectangle::new(
+            slot.now.loc - Point::from((OUTLINE, OUTLINE)) - output_loc,
+            slot.now.size + Size::from((OUTLINE * 2, OUTLINE * 2)),
+        );
+        for (id, side) in overview.outline.iter().zip(outline_sides(outer, OUTLINE)) {
+            elements.push(SceneElement::Solid(SolidColorRenderElement::new(
+                id.clone(),
+                side.to_physical_precise_round(scale),
+                CommitCounter::default(),
+                OUTLINE_COLOR,
+                Kind::Unspecified,
+            )));
+        }
+    }
+    elements
+}
+
+/// A window in the overview, drawn at its size and scaled down to where its slot is now.
+fn window_thumbnail(
+    renderer: &mut GlesRenderer,
+    slot: &Slot,
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<SceneElement> {
+    let geometry = slot.window.geometry();
+    let natural = (slot.from.loc - geometry.loc - output_loc).to_physical_precise_round(scale);
+    let origin = (slot.from.loc - output_loc).to_physical_precise_round(scale);
+    let offset = (slot.now.loc - slot.from.loc).to_physical_precise_round(scale);
+    let factor = f64::from(slot.now.size.w) / f64::from(slot.from.size.w.max(1));
+    AsRenderElements::<GlesRenderer>::render_elements::<SurfaceElement>(
+        &slot.window,
+        renderer,
+        natural,
+        Scale::from(scale),
+        1.0,
+    )
+    .into_iter()
+    .map(move |element| {
+        let scaled = RescaleRenderElement::from_element(element, origin, factor);
+        SceneElement::Thumbnail(RelocateRenderElement::from_element(
+            scaled,
+            offset,
+            Relocate::Relative,
+        ))
+    })
+    .collect::<Vec<_>>()
+}
+
+/// What floats over the overview's windows: the applications in front of the desktops'
+/// bar, on glass behind everything else, the overview's own overlays and the dock's.
+fn overview_floating(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    glass: Option<&mut Glass>,
+    under: &[SceneElement],
+) -> Vec<SceneElement> {
     let apps = state.apps_scene();
     // A menu a right click opened here, over it all.
     let mut overlays = state.menu_bar_overlays();
@@ -396,59 +470,61 @@ pub fn scene_elements(
         popups_of: &[],
         without_top_panel: true,
     };
-    let floating = floating_elements(state, renderer, output, glass, &elements, &on_top);
-    // Each desktop as it is, small, in the opened-up bar, over everything, and the close
-    // button of the one the pointer is on over that.
-    let mut scene = dragged_elements;
-    scene.extend(
-        state
-            .overview_close_button()
-            .and_then(|(rect, button)| picture(renderer, button, rect.loc)),
-    );
-    scene.extend(
-        state
-            .overview_add_button()
-            .filter(|_| state.overview_expansion() > 0.0)
-            .and_then(|(rect, plus)| {
-                let within = state.overview_panel()?.intersection(rect)?;
-                let cut = Rectangle::from_size(within.size).to_f64();
-                MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    to_output(rect.loc),
-                    &plus.buffer,
-                    Some(state.overview_expansion() as f32),
-                    Some(cut),
-                    Some(within.size),
-                    Kind::Unspecified,
-                )
-                .ok()
-                .map(SceneElement::Picture)
-            }),
-    );
-    scene.extend(desktop_thumbnails(state, renderer, output, output_geometry.loc));
-    // The menu bar's content over its tint, sliding up off the screen as the overview opens,
-    // and back.
+    floating_elements(state, renderer, output, glass, under, &on_top)
+}
+
+/// The button that adds a desktop, at the end of the desktops' bar while it is opened up,
+/// cut off where the bar ends.
+fn add_desktop_button(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Option<SceneElement> {
+    state
+        .overview_add_button()
+        .filter(|_| state.overview_expansion() > 0.0)
+        .and_then(|(rect, plus)| {
+            let within = state.overview_panel()?.intersection(rect)?;
+            let cut = Rectangle::from_size(within.size).to_f64();
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                (rect.loc - output_loc).to_f64().to_physical(scale),
+                &plus.buffer,
+                Some(state.overview_expansion() as f32),
+                Some(cut),
+                Some(within.size),
+                Kind::Unspecified,
+            )
+            .ok()
+            .map(SceneElement::Picture)
+        })
+}
+
+/// The menu bar's content over its tint, sliding up off the screen as the overview opens,
+/// and back.
+fn menu_bar_leaving(state: &Nekoland, renderer: &mut GlesRenderer) -> Vec<SceneElement> {
     let away = state.overview_menu_away();
     let bar = [state.menu_bar_picture(), state.menu_bar_tint()];
-    scene.extend(bar.into_iter().flatten().filter(|_| away < 1.0).filter_map(|bar| {
-        let gone = (f64::from(bar.size.h) * away).round() as i32;
-        let shown = Size::from((bar.size.w, bar.size.h - gone));
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            to_output(output_geometry.loc),
-            &bar.buffer,
-            None,
-            Some(Rectangle::new(Point::from((0, gone)), shown).to_f64()),
-            Some(shown),
-            Kind::Unspecified,
-        )
-        .ok()
-        .map(SceneElement::Picture)
-    }));
-    scene.extend(dock_front(state, renderer, None, output_geometry.loc, scale));
-    scene.extend(floating);
-    scene.extend(elements);
-    Ok(scene)
+    bar.into_iter()
+        .flatten()
+        .filter(|_| away < 1.0)
+        .filter_map(|bar| {
+            let gone = (f64::from(bar.size.h) * away).round() as i32;
+            let shown = Size::from((bar.size.w, bar.size.h - gone));
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                (0.0, 0.0),
+                &bar.buffer,
+                None,
+                Some(Rectangle::new(Point::from((0, gone)), shown).to_f64()),
+                Some(shown),
+                Kind::Unspecified,
+            )
+            .ok()
+            .map(SceneElement::Picture)
+        })
+        .collect()
 }
 
 /// Every desktop's wallpaper and windows, scaled down into its place in the desktops' bar,
@@ -979,8 +1055,6 @@ fn floating_elements(
         .output_geometry(output)
         .map_or(i32::MAX, |geometry| geometry.size.w);
     let scale = output.current_scale().fractional_scale();
-    // Glass corners are drawn in pixels.
-    let pixels = |radius: i32| (f64::from(radius) * scale).round() as i32;
     let map = layer_map_for_output(output);
     let radius_of = |surface: &LayerSurface| state.config.glass.get(surface.namespace()).copied();
     let surfaces: Vec<LayerSurface> = ABOVE_WINDOWS
@@ -999,39 +1073,7 @@ fn floating_elements(
         .iter()
         .flat_map(|window| window_popups(state, window, output_loc))
         .collect();
-    let areas: Vec<_> = overlays
-        .iter()
-        .filter_map(|overlay| {
-            let (tier, _) = overlay.glass?;
-            let rect = Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size);
-            Some((tier, rect.to_physical_precise_round(scale)))
-        })
-        .chain(backdrop.map(|backdrop| {
-            let rect = Rectangle::new(backdrop.rect.loc - output_loc, backdrop.rect.size);
-            (Tier::Menu, rect.to_physical_precise_round(scale))
-        }))
-        .chain(
-            surfaces
-                .iter()
-                .filter(|surface| radius_of(surface).is_some())
-                .map(|surface| {
-                    let geometry = map.layer_geometry(surface).unwrap_or_default();
-                    (Tier::Menu, geometry.to_physical_precise_round(scale))
-                }),
-        )
-        .chain(
-            windows
-                .iter()
-                .filter_map(|window| window_area(state, window, output_loc, scale))
-                .map(|area| (Tier::Menu, area)),
-        )
-        .chain(
-            popups
-                .iter()
-                .filter_map(|(popup, origin)| popup_glass_area(popup, *origin))
-                .map(|(area, _)| (Tier::Menu, area.to_physical_precise_round(scale))),
-        )
-        .collect();
+    let areas = glass_areas(state, on_top, &map, &surfaces, &popups, output_loc, scale);
     if let (Some(glass), Some(mode)) = (glass.as_deref_mut(), output.current_mode()) {
         if !areas.is_empty() {
             if let Err(err) = glass.update(renderer, (mode.size, scale), &areas, under) {
@@ -1050,62 +1092,7 @@ fn floating_elements(
                     .map(SceneElement::Sprite),
             );
         }
-        let rect =
-            Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size).to_physical_precise_round(scale);
-        // An overlay smaller than its picture shows as much of it as fits, from the top left.
-        let fits = Size::from((
-            overlay.rect.size.w.min(overlay.picture.size.w),
-            overlay.rect.size.h.min(overlay.picture.size.h),
-        ));
-        let crop = (fits != overlay.picture.size).then_some(fits);
-        let picture = MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            rect.loc.to_f64(),
-            &overlay.picture.buffer,
-            Some(overlay.alpha * overlay.fade),
-            crop.map(|size| Rectangle::from_size(size).to_f64()),
-            crop,
-            Kind::Unspecified,
-        )
-        .ok();
-        // The applications come in and go out a little larger, around their middle; the
-        // glass behind goes with them.
-        let zoom = state
-            .apps_zoom_of(overlay.id)
-            .or_else(|| state.notice_zoom_of(overlay.id))
-            .or_else(|| state.dock_zoom_of(overlay.id))
-            .map(|zoom| (rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2)), zoom));
-        elements.extend(picture.map(|picture| match zoom {
-            Some((pivot, zoom)) => {
-                SceneElement::ZoomedPicture(RescaleRenderElement::from_element(picture, pivot, zoom))
-            }
-            None => SceneElement::Picture(picture),
-        }));
-        let (rect, grown) = match zoom {
-            Some((pivot, zoom)) => (
-                Rectangle::new(
-                    pivot + (rect.loc - pivot).to_f64().upscale(zoom).to_i32_round(),
-                    rect.size.to_f64().upscale(zoom).to_i32_round(),
-                ),
-                zoom,
-            ),
-            None => (rect, 1.0),
-        };
-        elements.extend(
-            glass
-                .as_deref_mut()
-                .zip(overlay.glass)
-                .and_then(|(glass, (tier, radius))| {
-                    glass.pane_with(overlay.id.clone(), tier, rect, (f64::from(pixels(radius)) * grown).round() as i32)
-                })
-                .map(|pane| SceneElement::Glass(pane.faded(overlay.fade))),
-        );
-        // Menus and panels cast a shadow, as the Mac's do; what zooms in is not one.
-        if let (None, Some((Tier::Menu, radius))) = (zoom, overlay.glass) {
-            let body = Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size);
-            let strength = overlay.alpha * overlay.fade;
-            elements.extend(crate::rounded::overlay_shadow(renderer, overlay.id, output_loc, body, radius, strength));
-        }
+        elements.extend(overlay_elements(state, renderer, glass.as_deref_mut(), overlay, output_loc, scale));
     }
     crate::rounded::keep_overlay_shadows(output_loc, |id| overlays.iter().any(|overlay| overlay.id == id));
     if let Some(backdrop) = backdrop {
@@ -1127,26 +1114,7 @@ fn floating_elements(
         );
     }
     for window in windows {
-        // Before the window, which a bar over a title bar of the program's own covers.
-        if let Some(pose) = state.window_pose(window).filter(|pose| pose.is_still()) {
-            elements.extend(crate::frame::title_element(state, renderer, window, pose, output_loc, scale));
-        }
-        elements.extend(window_elements(state, renderer, window, output_loc, scale));
-        let radius = state
-            .config
-            .glass
-            .get(&app_id(window))
-            .copied()
-            .unwrap_or_default();
-        if let Some(pose) = state.window_pose(window) {
-            let area = pose_area(window, pose, output_loc, scale);
-            elements.extend(
-                glass
-                    .as_deref_mut()
-                    .and_then(|glass| glass.pane_with(window_glass_id(window), Tier::Menu, area, pixels(radius)))
-                    .map(|pane| SceneElement::Glass(pane.faded(pose.alpha))),
-            );
-        }
+        elements.extend(floating_window_elements(state, renderer, glass.as_deref_mut(), window, output_loc, scale));
     }
     // An input method's candidates follow the caret anywhere, so they go over everything here,
     // the Dock and the menu bar included; other popups stay among the windows.
@@ -1157,90 +1125,274 @@ fn floating_elements(
         } else {
             &mut elements
         };
-        // A menu grows out of what it was opened from, its glass with it.
-        let pop = state
-            .config
-            .animations
-            .then(|| motion::popup_pop(popup.wl_surface()))
-            .flatten();
-        let alpha = pop.map_or(1.0, |(_, alpha)| alpha);
-        let pivot = popup_pivot(popup, Rectangle::new(*origin, popup.geometry().size));
-        let surfaces: Vec<SurfaceElement> = render_elements_from_surface_tree(
-            renderer,
-            popup.wl_surface(),
-            (*origin - popup.geometry().loc).to_physical_precise_round(scale),
-            scale,
-            alpha,
-            Kind::Unspecified,
-        );
-        match pop {
-            Some((factor, _)) => {
-                let about: Point<i32, Physical> = pivot.to_physical_precise_round(scale);
-                elements.extend(surfaces.into_iter().map(|surface| {
-                    let scaled = RescaleRenderElement::from_element(surface, about, factor);
-                    SceneElement::Thumbnail(RelocateRenderElement::from_element(
-                        scaled,
-                        Point::default(),
-                        Relocate::Relative,
-                    ))
-                }));
-            }
-            None => elements.extend(surfaces.into_iter().map(SceneElement::Surface)),
-        }
-        if let Some((area, radius)) = popup_glass_area(popup, *origin) {
-            let area = pop.map_or(area, |(factor, _)| motion::scaled_about(area, pivot, factor));
-            elements.extend(
-                glass
-                    .as_deref_mut()
-                    .and_then(|glass| {
-                        glass.pane(
-                            popup.wl_surface(),
-                            Tier::Menu,
-                            area.to_physical_precise_round(scale),
-                            pixels(radius),
-                        )
-                    })
-                    .map(|pane| SceneElement::Glass(pane.faded(alpha * surface_alpha(popup.wl_surface())))),
-            );
-        }
+        elements.extend(popup_elements(state, renderer, glass.as_deref_mut(), popup, *origin, scale));
     }
     for surface in &surfaces {
         let geometry = map.layer_geometry(surface).unwrap_or_default();
-        elements.extend(
-            AsRenderElements::<GlesRenderer>::render_elements::<SurfaceElement>(
-                surface,
-                renderer,
-                geometry.loc.to_physical_precise_round(scale),
-                Scale::from(scale),
-                1.0,
-            )
-            .into_iter()
-            .map(SceneElement::Surface),
-        );
-        if let Some(radius) = radius_of(surface) {
-            // A bar across the whole output has no corners to round.
-            let radius = if geometry.size.w >= output_width {
-                0
-            } else {
-                radius
-            };
-            elements.extend(
-                glass
-                    .as_deref_mut()
-                    .and_then(|glass| {
-                        glass.pane(
-                            surface.wl_surface(),
-                            Tier::Menu,
-                            geometry.to_physical_precise_round(scale),
-                            pixels(radius),
-                        )
-                    })
-                    .map(SceneElement::Glass),
-            );
-        }
+        let radius = radius_of(surface);
+        elements.extend(layer_surface_elements(renderer, glass.as_deref_mut(), surface, geometry, radius, output_width, scale));
     }
     in_front.extend(elements);
     in_front
+}
+
+/// A layer surface over the windows at `geometry`, on glass with corners of `radius` when
+/// the configuration names it.
+fn layer_surface_elements(
+    renderer: &mut GlesRenderer,
+    glass: Option<&mut Glass>,
+    surface: &LayerSurface,
+    geometry: Rectangle<i32, Logical>,
+    radius: Option<i32>,
+    output_width: i32,
+    scale: f64,
+) -> Vec<SceneElement> {
+    let mut elements: Vec<SceneElement> = AsRenderElements::<GlesRenderer>::render_elements::<SurfaceElement>(
+        surface,
+        renderer,
+        geometry.loc.to_physical_precise_round(scale),
+        Scale::from(scale),
+        1.0,
+    )
+    .into_iter()
+    .map(SceneElement::Surface)
+    .collect();
+    if let Some(radius) = radius {
+        // A bar across the whole output has no corners to round.
+        let radius = if geometry.size.w >= output_width {
+            0
+        } else {
+            radius
+        };
+        elements.extend(
+            glass
+                .and_then(|glass| {
+                    glass.pane(
+                        surface.wl_surface(),
+                        Tier::Menu,
+                        geometry.to_physical_precise_round(scale),
+                        glass_pixels(radius, scale),
+                    )
+                })
+                .map(SceneElement::Glass),
+        );
+    }
+    elements
+}
+
+/// Where the glass goes over `under`, and what kind: behind the overlays that have it, the
+/// applications' backdrop, the layer surfaces and windows the configuration names, and the
+/// popups that have it.
+fn glass_areas(
+    state: &Nekoland,
+    on_top: &OnTop<'_>,
+    map: &smithay::desktop::LayerMap,
+    surfaces: &[LayerSurface],
+    popups: &[(PopupKind, Point<i32, Logical>)],
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<(Tier, Rectangle<i32, Physical>)> {
+    let radius_of = |surface: &LayerSurface| state.config.glass.get(surface.namespace()).copied();
+    on_top
+        .overlays
+        .iter()
+        .filter_map(|overlay| {
+            let (tier, _) = overlay.glass?;
+            let rect = Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size);
+            Some((tier, rect.to_physical_precise_round(scale)))
+        })
+        .chain(on_top.backdrop.map(|backdrop| {
+            let rect = Rectangle::new(backdrop.rect.loc - output_loc, backdrop.rect.size);
+            (Tier::Menu, rect.to_physical_precise_round(scale))
+        }))
+        .chain(
+            surfaces
+                .iter()
+                .filter(|surface| radius_of(surface).is_some())
+                .map(|surface| {
+                    let geometry = map.layer_geometry(surface).unwrap_or_default();
+                    (Tier::Menu, geometry.to_physical_precise_round(scale))
+                }),
+        )
+        .chain(
+            on_top
+                .windows
+                .iter()
+                .filter_map(|window| window_area(state, window, output_loc, scale))
+                .map(|area| (Tier::Menu, area)),
+        )
+        .chain(
+            popups
+                .iter()
+                .filter_map(|(popup, origin)| popup_glass_area(popup, *origin))
+                .map(|(area, _)| (Tier::Menu, area.to_physical_precise_round(scale))),
+        )
+        .collect()
+}
+
+/// A radius in points as glass takes it: glass corners are drawn in pixels.
+fn glass_pixels(radius: i32, scale: f64) -> i32 {
+    (f64::from(radius) * scale).round() as i32
+}
+
+/// An overlay's picture, zoomed while the applications, a notice or the dock's come in or go
+/// out, the glass behind it, which goes with it, and a menu's or a panel's shadow.
+fn overlay_elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    glass: Option<&mut Glass>,
+    overlay: &Overlay<'_>,
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<SceneElement> {
+    let mut elements = Vec::new();
+    let rect =
+        Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size).to_physical_precise_round(scale);
+    // An overlay smaller than its picture shows as much of it as fits, from the top left.
+    let fits = Size::from((
+        overlay.rect.size.w.min(overlay.picture.size.w),
+        overlay.rect.size.h.min(overlay.picture.size.h),
+    ));
+    let crop = (fits != overlay.picture.size).then_some(fits);
+    let picture = MemoryRenderBufferRenderElement::from_buffer(
+        renderer,
+        rect.loc.to_f64(),
+        &overlay.picture.buffer,
+        Some(overlay.alpha * overlay.fade),
+        crop.map(|size| Rectangle::from_size(size).to_f64()),
+        crop,
+        Kind::Unspecified,
+    )
+    .ok();
+    // The applications come in and go out a little larger, around their middle; the
+    // glass behind goes with them.
+    let zoom = state
+        .apps_zoom_of(overlay.id)
+        .or_else(|| state.notice_zoom_of(overlay.id))
+        .or_else(|| state.dock_zoom_of(overlay.id))
+        .map(|zoom| (rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2)), zoom));
+    elements.extend(picture.map(|picture| match zoom {
+        Some((pivot, zoom)) => {
+            SceneElement::ZoomedPicture(RescaleRenderElement::from_element(picture, pivot, zoom))
+        }
+        None => SceneElement::Picture(picture),
+    }));
+    let (rect, grown) = match zoom {
+        Some((pivot, zoom)) => (
+            Rectangle::new(
+                pivot + (rect.loc - pivot).to_f64().upscale(zoom).to_i32_round(),
+                rect.size.to_f64().upscale(zoom).to_i32_round(),
+            ),
+            zoom,
+        ),
+        None => (rect, 1.0),
+    };
+    elements.extend(
+        glass
+            .zip(overlay.glass)
+            .and_then(|(glass, (tier, radius))| {
+                glass.pane_with(overlay.id.clone(), tier, rect, (f64::from(glass_pixels(radius, scale)) * grown).round() as i32)
+            })
+            .map(|pane| SceneElement::Glass(pane.faded(overlay.fade))),
+    );
+    // Menus and panels cast a shadow, as the Mac's do; what zooms in is not one.
+    if let (None, Some((Tier::Menu, radius))) = (zoom, overlay.glass) {
+        let body = Rectangle::new(overlay.rect.loc - output_loc, overlay.rect.size);
+        let strength = overlay.alpha * overlay.fade;
+        elements.extend(crate::rounded::overlay_shadow(renderer, overlay.id, output_loc, body, radius, strength));
+    }
+    elements
+}
+
+/// A window the configuration puts on glass, over it: its title bar, its surfaces and the
+/// glass behind them.
+fn floating_window_elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    glass: Option<&mut Glass>,
+    window: &Window,
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<SceneElement> {
+    let mut elements = Vec::new();
+    // Before the window, which a bar over a title bar of the program's own covers.
+    if let Some(pose) = state.window_pose(window).filter(super::motion::Pose::is_still) {
+        elements.extend(crate::frame::title_element(state, renderer, window, pose, output_loc, scale));
+    }
+    elements.extend(window_elements(state, renderer, window, output_loc, scale));
+    let radius = state
+        .config
+        .glass
+        .get(&app_id(window))
+        .copied()
+        .unwrap_or_default();
+    if let Some(pose) = state.window_pose(window) {
+        let area = pose_area(window, pose, output_loc, scale);
+        elements.extend(
+            glass
+                .and_then(|glass| glass.pane_with(window_glass_id(window), Tier::Menu, area, glass_pixels(radius, scale)))
+                .map(|pane| SceneElement::Glass(pane.faded(pose.alpha))),
+        );
+    }
+    elements
+}
+
+/// A popup's surfaces over the window it is of, with its glass; a menu grows out of what
+/// it was opened from, its glass with it.
+fn popup_elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    glass: Option<&mut Glass>,
+    popup: &PopupKind,
+    origin: Point<i32, Logical>,
+    scale: f64,
+) -> Vec<SceneElement> {
+    let mut elements = Vec::new();
+    let pop = state
+        .config
+        .animations
+        .then(|| motion::popup_pop(popup.wl_surface()))
+        .flatten();
+    let alpha = pop.map_or(1.0, |(_, alpha)| alpha);
+    let pivot = popup_pivot(popup, Rectangle::new(origin, popup.geometry().size));
+    let surfaces: Vec<SurfaceElement> = render_elements_from_surface_tree(
+        renderer,
+        popup.wl_surface(),
+        (origin - popup.geometry().loc).to_physical_precise_round(scale),
+        scale,
+        alpha,
+        Kind::Unspecified,
+    );
+    match pop {
+        Some((factor, _)) => {
+            let about: Point<i32, Physical> = pivot.to_physical_precise_round(scale);
+            elements.extend(surfaces.into_iter().map(|surface| {
+                let scaled = RescaleRenderElement::from_element(surface, about, factor);
+                SceneElement::Thumbnail(RelocateRenderElement::from_element(
+                    scaled,
+                    Point::default(),
+                    Relocate::Relative,
+                ))
+            }));
+        }
+        None => elements.extend(surfaces.into_iter().map(SceneElement::Surface)),
+    }
+    if let Some((area, radius)) = popup_glass_area(popup, origin) {
+        let area = pop.map_or(area, |(factor, _)| motion::scaled_about(area, pivot, factor));
+        elements.extend(
+            glass
+                .and_then(|glass| {
+                    glass.pane(
+                        popup.wl_surface(),
+                        Tier::Menu,
+                        area.to_physical_precise_round(scale),
+                        glass_pixels(radius, scale),
+                    )
+                })
+                .map(|pane| SceneElement::Glass(pane.faded(alpha * surface_alpha(popup.wl_surface())))),
+        );
+    }
+    elements
 }
 
 /// A window's surfaces, with its popups, where it is drawn on the output.
@@ -1452,38 +1604,8 @@ fn windows_on_glass(
     // From the bottom up, so the glass of each one shows those under it, theirs included.
     for (window, pose) in windows.iter().rev() {
         // Where a window being dragged will go shows under it, over the rest.
-        if let Some(target) = state.snap.target.as_ref().filter(|target| &target.window == window) {
-            let area = Rectangle::new(target.rect.loc - output_loc, target.rect.size)
-                .to_physical_precise_round(scale);
-            if let (Some(glass), Some(size)) = (glass.as_deref_mut(), output_size) {
-                let id = state.snap.id.clone();
-                if let Err(err) = glass.update_window(renderer, id, (size, scale), &[area], &scene) {
-                    tracing::warn!("glass: {err}");
-                }
-                let radius = (f64::from(WINDOW_RADIUS) * scale).round() as i32;
-                scene.extend(glass.window_pane(state.snap.id.clone(), area, radius).map(SceneElement::Glass));
-                kept.push(state.snap.id.clone());
-            }
-            scene.extend(
-                state
-                    .snap
-                    .picture
-                    .as_ref()
-                    .filter(|(size, ..)| *size == target.rect.size)
-                    .and_then(|(_, _, picture)| {
-                        MemoryRenderBufferRenderElement::from_buffer(
-                            renderer,
-                            area.loc.to_f64(),
-                            &picture.buffer,
-                            None,
-                            None,
-                            None,
-                            Kind::Unspecified,
-                        )
-                        .ok()
-                    })
-                    .map(SceneElement::Picture),
-            );
+        if state.snap.target.as_ref().is_some_and(|target| &target.window == window) {
+            snap_target_elements(state, renderer, glass.as_deref_mut(), (output_loc, output_size, scale), &mut scene, &mut kept);
         }
         let (round, turning) = crate::windows::roundness(window);
         let corner = (f64::from(WINDOW_RADIUS) * round).round() as i32;
@@ -1518,45 +1640,7 @@ fn windows_on_glass(
         // A program not GTK's has only a line at its edge, as wide as GTK's own and grey as
         // it, lighter than what is around the window.
         let rim = framed.filter(|_| ![CONFIRM_APP_ID, LAUNCHER_APP_ID].contains(&app_id(window).as_str()));
-        // Only what shows is blurred and drawn: the program's body covers the rest.
-        let (area, radius, covered) = match rim {
-            Some((body, radius)) => {
-                let body = body.to_physical_precise_round(scale);
-                let outer = Rectangle::new(
-                    body.loc - Point::from((RIM, RIM)),
-                    body.size + Size::from((2 * RIM, 2 * RIM)),
-                );
-                let corner = (f64::from(radius) * scale).round() as i32;
-                // All of the body but its corners, the compositor cuts them; none while it fades.
-                let covered = if pose.alpha < 1.0 {
-                    Vec::new()
-                } else {
-                    vec![
-                        Rectangle::new(
-                            body.loc + Point::from((corner, 0)),
-                            body.size - Size::from((2 * corner, 0)),
-                        ),
-                        Rectangle::new(
-                            body.loc + Point::from((0, corner)),
-                            body.size - Size::from((0, 2 * corner)),
-                        ),
-                    ]
-                };
-                (Some(outer), corner + RIM, covered)
-            }
-            None => {
-                // An X11 program's menus and tooltips are mostly transparent shadow margin,
-                // which glass would blur: X11 gives no way to tell their shadow from their
-                // body, and they draw their own background anyway.
-                let area = Some(pose_area(window, *pose, output_loc, scale))
-                    .filter(|_| is_managed(window) && !is_x11_drawing_own_frame(window));
-                let radius = framed.map_or(corner, |(_, radius)| radius);
-                // Nor behind one that covers all of it, which would never show.
-                let area = area.filter(|_| !hides_glass(window, *pose, radius));
-                let covered = opaque_area(window, *pose, output_loc, scale);
-                (area, (f64::from(radius) * scale).round() as i32, covered)
-            }
-        };
+        let (area, radius, covered) = window_glass_area(window, *pose, (rim, framed, corner), output_loc, scale);
         let area = area.filter(|area| !area.is_empty());
         if let (Some(glass), Some(area), Some(size)) = (glass.as_deref_mut(), area, output_size) {
             let id = window_glass_id(window);
@@ -1606,6 +1690,103 @@ fn windows_on_glass(
     }
     scene.reverse();
     scene
+}
+
+/// Where a window being dragged will go, added on top of `scene`, back to front: on glass of
+/// what is under it, whose id is put in `kept`, with the window's picture when it is of the
+/// size it will be. The output is given by its place, its size in pixels and its scale.
+fn snap_target_elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    glass: Option<&mut Glass>,
+    (output_loc, output_size, scale): (Point<i32, Logical>, Option<Size<i32, Physical>>, f64),
+    scene: &mut Vec<SceneElement>,
+    kept: &mut Vec<Id>,
+) {
+    let Some(target) = state.snap.target.as_ref() else {
+        return;
+    };
+    let area = Rectangle::new(target.rect.loc - output_loc, target.rect.size)
+        .to_physical_precise_round(scale);
+    if let (Some(glass), Some(size)) = (glass, output_size) {
+        let id = state.snap.id.clone();
+        if let Err(err) = glass.update_window(renderer, id, (size, scale), &[area], &*scene) {
+            tracing::warn!("glass: {err}");
+        }
+        let radius = (f64::from(WINDOW_RADIUS) * scale).round() as i32;
+        scene.extend(glass.window_pane(state.snap.id.clone(), area, radius).map(SceneElement::Glass));
+        kept.push(state.snap.id.clone());
+    }
+    scene.extend(
+        state
+            .snap
+            .picture
+            .as_ref()
+            .filter(|(size, ..)| *size == target.rect.size)
+            .and_then(|(_, _, picture)| {
+                MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    area.loc.to_f64(),
+                    &picture.buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                )
+                .ok()
+            })
+            .map(SceneElement::Picture),
+    );
+}
+
+/// Where a window's glass goes, in pixels, the radius of its corners, and the parts of it its
+/// body covers, where only what shows is blurred and drawn. It is worked out from the line at
+/// the edge of a program not GTK's, the frame the compositor draws, and the window's corner.
+fn window_glass_area(
+    window: &Window,
+    pose: Pose,
+    (rim, framed, corner): (Option<(Rectangle<i32, Logical>, i32)>, Option<(Rectangle<i32, Logical>, i32)>, i32),
+    output_loc: Point<i32, Logical>,
+    scale: f64,
+) -> (Option<Rectangle<i32, Physical>>, i32, Vec<Rectangle<i32, Physical>>) {
+    match rim {
+        Some((body, radius)) => {
+            let body = body.to_physical_precise_round(scale);
+            let outer = Rectangle::new(
+                body.loc - Point::from((RIM, RIM)),
+                body.size + Size::from((2 * RIM, 2 * RIM)),
+            );
+            let corner = (f64::from(radius) * scale).round() as i32;
+            // All of the body but its corners, the compositor cuts them; none while it fades.
+            let covered = if pose.alpha < 1.0 {
+                Vec::new()
+            } else {
+                vec![
+                    Rectangle::new(
+                        body.loc + Point::from((corner, 0)),
+                        body.size - Size::from((2 * corner, 0)),
+                    ),
+                    Rectangle::new(
+                        body.loc + Point::from((0, corner)),
+                        body.size - Size::from((0, 2 * corner)),
+                    ),
+                ]
+            };
+            (Some(outer), corner + RIM, covered)
+        }
+        None => {
+            // An X11 program's menus and tooltips are mostly transparent shadow margin,
+            // which glass would blur: X11 gives no way to tell their shadow from their
+            // body, and they draw their own background anyway.
+            let area = Some(pose_area(window, pose, output_loc, scale))
+                .filter(|_| is_managed(window) && !is_x11_drawing_own_frame(window));
+            let radius = framed.map_or(corner, |(_, radius)| radius);
+            // Nor behind one that covers all of it, which would never show.
+            let area = area.filter(|_| !hides_glass(window, pose, radius));
+            let covered = opaque_area(window, pose, output_loc, scale);
+            (area, (f64::from(radius) * scale).round() as i32, covered)
+        }
+    }
 }
 
 /// Whether a Wayland window drawn as `pose` is opaque wherever its glass would show, which

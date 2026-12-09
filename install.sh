@@ -297,7 +297,7 @@ if [ ! -e "$config" ]; then
     install -Dm 644 "$src/shell/config.toml" "$config"
     # Ubuntu's wallpaper is not in Debian's apt: a colour then, where there would be black.
     [ -e /usr/share/backgrounds/warty-final-ubuntu.png ] ||
-        sed -i 's|swaybg -m fill -i /usr/share/backgrounds/warty-final-ubuntu.png|swaybg -c 3a4a5c|' "$config"
+        sed -i -e '/^wallpaper = /d' -e 's|^autostart = \[|autostart = [\n    "swaybg -c 3a4a5c",|' "$config"
 fi
 
 # Logging in on the first console starts Nekoland and logs out once it ends, so that quitting

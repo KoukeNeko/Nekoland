@@ -293,6 +293,8 @@ fn reach_of(from: f64, to: f64) -> Reach {
 /// maximizes, or takes a half to its top quarter and a bottom quarter to its half; Down puts
 /// a maximized window back, a half in its bottom quarter, a top quarter in its half, and
 /// minimizes anything else.
+// The table reads one direction at a time; merging the same answers across directions would hide which key gives which.
+#[allow(clippy::match_same_arms)]
 pub fn snap_key(placed: Placed, direction: Direction) -> Snap {
     use Reach::{End, Full, Start};
     let part = match placed {

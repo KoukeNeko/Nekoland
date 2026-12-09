@@ -310,7 +310,7 @@ impl Glass {
         areas: &[Rectangle<i32, Physical>],
         behind: &[E],
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some(area) = areas.iter().copied().reduce(|all, area| all.merge(area)) else {
+        let Some(area) = areas.iter().copied().reduce(smithay::utils::Rectangle::merge) else {
             return Ok(());
         };
         let spread = spread(Tier::Menu);
@@ -420,37 +420,7 @@ impl Blur {
         let reach = reach(spread);
         let full = Size::<i32, Buffer>::from((size.w, size.h));
         if self.levels.first().map(Texture::size) != Some(full) || self.scale != scale {
-            self.levels = (0..=LEVELS)
-                .map(|level| {
-                    let scaled = Size::from(((full.w >> level).max(1), (full.h >> level).max(1)));
-                    Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, scaled)
-                })
-                .collect::<Result<_, _>>()?;
-            // A sample past an edge must read the edge, not wrap around to the other side of
-            // the screen, which GL does by default: the menu bar at the top would blur in
-            // what is at the bottom.
-            for level in &self.levels {
-                let texture = level.tex_id();
-                renderer.with_context(|gl| unsafe {
-                    gl.BindTexture(ffi::TEXTURE_2D, texture);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
-                    gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
-                    gl.BindTexture(ffi::TEXTURE_2D, 0);
-                })?;
-            }
-            // New textures hold whatever memory they were given; the passes only write
-            // around the panes, so the rest has to start out empty.
-            for level in &mut self.levels {
-                let level_size = level.size();
-                let area = Rectangle::<i32, Physical>::from_size((level_size.w, level_size.h).into());
-                let mut target = renderer.bind(level)?;
-                let mut frame = renderer.render(&mut target, area.size, OFFSCREEN)?;
-                frame.clear(Color32F::TRANSPARENT, &[area])?;
-                let _ = frame.finish()?;
-            }
-            self.tracker = Some(OutputDamageTracker::new(size, scale, OFFSCREEN));
-            self.scale = scale;
-            self.areas.clear();
+            self.remake(renderer, size, scale)?;
         }
         let Some(tracker) = self.tracker.as_mut() else {
             return Ok(());
@@ -484,7 +454,7 @@ impl Blur {
         if !changed && covered {
             // What changed was too far to show in these panes, but may show in the rest.
             if damaged {
-                self.areas = areas.clone();
+                self.areas = areas;
             }
             return Ok(());
         }
@@ -500,6 +470,58 @@ impl Blur {
                 )
             })
             .collect();
+        self.passes(renderer, (down, up, spread), &regions)
+    }
+
+    /// Makes the levels again for a canvas of `size` at `scale`, each half the one before.
+    fn remake(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        scale: f64,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let full = Size::<i32, Buffer>::from((size.w, size.h));
+        self.levels = (0..=LEVELS)
+            .map(|level| {
+                let scaled = Size::from(((full.w >> level).max(1), (full.h >> level).max(1)));
+                Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, scaled)
+            })
+            .collect::<Result<_, _>>()?;
+        // A sample past an edge must read the edge, not wrap around to the other side of
+        // the screen, which GL does by default: the menu bar at the top would blur in
+        // what is at the bottom.
+        for level in &self.levels {
+            let texture = level.tex_id();
+            renderer.with_context(|gl| unsafe {
+                gl.BindTexture(ffi::TEXTURE_2D, texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            })?;
+        }
+        // New textures hold whatever memory they were given; the passes only write
+        // around the panes, so the rest has to start out empty.
+        for level in &mut self.levels {
+            let level_size = level.size();
+            let area = Rectangle::<i32, Physical>::from_size((level_size.w, level_size.h).into());
+            let mut target = renderer.bind(level)?;
+            let mut frame = renderer.render(&mut target, area.size, OFFSCREEN)?;
+            frame.clear(Color32F::TRANSPARENT, &[area])?;
+            let _ = frame.finish()?;
+        }
+        self.tracker = Some(OutputDamageTracker::new(size, scale, OFFSCREEN));
+        self.scale = scale;
+        self.areas.clear();
+        Ok(())
+    }
+
+    /// Blurs `regions` of the scene down through the levels and back up again.
+    fn passes(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (down, up, spread): (&GlesTexProgram, &GlesTexProgram, f32),
+        regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let full = self.levels[0].size();
         for level in 0..LEVELS {
             let source = self.levels[level].clone();
@@ -508,7 +530,7 @@ impl Blur {
                 &source,
                 &mut self.levels[level + 1],
                 (down, spread),
-                &regions,
+                regions,
                 full,
                 (level + 1) % 2 == 1,
             )?;
@@ -520,7 +542,7 @@ impl Blur {
                 &source,
                 &mut self.levels[level],
                 (up, spread),
-                &regions,
+                regions,
                 full,
                 level % 2 == 1,
             )?;

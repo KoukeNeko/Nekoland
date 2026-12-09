@@ -54,6 +54,7 @@ type Rgb = (f64, f64, f64);
 const HISTORY: usize = 300;
 /// How long a new reading takes to slide in and the bars to grow to it.
 const SETTLE: f64 = 0.4;
+const SETTLE_STEPS: f64 = 4.0;
 const MAX_PROCESSES: usize = 10;
 /// How long apart the busiest processes are read behind a closed panel: every fifth reading
 /// at one a second, a little under five seconds so that the fifth is not a moment early.
@@ -873,7 +874,7 @@ fn read_drives(sensors: &Path) -> Vec<Drive> {
             // As the Disks app tells them: removable, or on USB.
             let usb = std::fs::canonicalize(&block).is_ok_and(|path| path.to_string_lossy().contains("/usb"));
             let external = usb || read(block.join("removable")).trim() == "1";
-            let temperature = drive_temperature(&block.join("device")).or(smart.as_ref().and_then(|smart| smart.temperature));
+            let temperature = drive_temperature(&block.join("device")).or_else(|| smart.as_ref().and_then(|smart| smart.temperature));
             (name, Drive { model, external, smart, temperature, mounts: Vec::new() })
         })
         .collect();
@@ -1616,7 +1617,7 @@ fn read_processes(
     count: usize,
     (procs, owners): (&[proc::Proc], &HashMap<i32, &str>),
 ) -> [Vec<(String, f64)>; 3] {
-    let name = |proc: &proc::Proc| owners.get(&proc.pid).map_or_else(|| proc.name.clone(), |app| app.to_string());
+    let name = |proc: &proc::Proc| owners.get(&proc.pid).map_or_else(|| proc.name.clone(), std::string::ToString::to_string);
     let io: HashMap<i32, u64> = procs.iter().filter_map(|proc| Some((proc.pid, proc.io?))).collect();
     let previous_io = std::mem::replace(&mut before.io, io);
     let by_disk: Vec<(String, f64)> = match elapsed {
@@ -1685,7 +1686,7 @@ fn read_network_processes(before: &mut Before, elapsed: Option<f64>, count: usiz
     let mut by_name: HashMap<String, (f64, f64)> = HashMap::new();
     for (name, addresses, sent, received) in &sockets {
         if let Some((then_sent, then_received)) = previous.get(addresses) {
-            let rates = by_name.entry(apps.get(name.as_str()).map_or_else(|| name.clone(), |app| app.to_string())).or_default();
+            let rates = by_name.entry(apps.get(name.as_str()).map_or_else(|| name.clone(), std::string::ToString::to_string)).or_default();
             rates.0 += received.saturating_sub(*then_received) as f64 / seconds;
             rates.1 += sent.saturating_sub(*then_sent) as f64 / seconds;
         }
@@ -1732,31 +1733,11 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
     let every = |module: Module| asked.intervals[module as usize].clamp(1, 10);
     sample.fresh = due;
     sample.sensor.clone_from(&asked.sensor);
-    let mut rapl = Vec::new();
-    if reads(Module::Sensors) || reads(Module::Cpu) {
-        before.host.poll();
-        let host = before.host.reading.clone();
-        let (mut temperatures, fans, voltages, critical, chips) = read_sensors(Path::new(HWMON));
-        if temperatures.is_empty() {
-            temperatures = read_thermal_zones(Path::new("/sys/class/thermal"));
-        }
-        for (_, celsius) in &host.zones {
-            let name = numbered(&temperatures, "ACPI");
-            temperatures.push((name, *celsius));
-        }
-        // What nekoland-sensors publishes, or under WSL what the host's counters say.
-        rapl = parse_rapl(&read(Path::new(SENSORS).join("power")));
-        if rapl.is_empty() {
-            rapl = host.rapl;
-        }
-        if reads(Module::Cpu) {
-            let clocks = read_clocks(Path::new("/sys/devices/system/cpu/cpufreq"));
-            sample.cpu = read_cpu(before, &temperatures, &rapl, if clocks.is_empty() { host.clocks } else { clocks });
-        }
-        if reads(Module::Sensors) {
-            (sample.temperatures, sample.fans, sample.voltages, sample.critical, sample.chips) = (temperatures, fans, voltages, critical, chips);
-        }
-    }
+    let rapl = if reads(Module::Sensors) || reads(Module::Cpu) {
+        read_sensors_and_cpu(before, sample, reads(Module::Sensors), reads(Module::Cpu))
+    } else {
+        Vec::new()
+    };
     // How busy each process keeps a GPU, from 0 to 1: fdinfo's, and NVIDIA's monitor's.
     let mut gpu_busy = Vec::new();
     if reads(Module::Gpu) {
@@ -1817,9 +1798,9 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
         let procs = proc::read_procs();
         let windows: HashMap<i32, String> = WINDOWS.lock().map(|windows| windows.iter().cloned().collect()).unwrap_or_default();
         let owners = proc::owners(&procs, &windows);
-        sample.apps = owners.values().map(|app| app.to_string()).collect();
+        sample.apps = owners.values().map(std::string::ToString::to_string).collect();
         let named = |(pid, share): (i32, f64)| {
-            let name = owners.get(&pid).map(|app| app.to_string()).or_else(|| Some(procs.iter().find(|proc| proc.pid == pid)?.name.clone()))?;
+            let name = owners.get(&pid).map(std::string::ToString::to_string).or_else(|| Some(procs.iter().find(|proc| proc.pid == pid)?.name.clone()))?;
             Some((name, share * 100.0))
         };
         top_gpu.extend(gpu_busy.into_iter().filter_map(named));
@@ -1843,7 +1824,42 @@ fn read_sample(before: &mut Before, sample: &mut Sample, due: u32, asked: &Asked
         top_gpu.retain(|(_, percent)| *percent >= 0.05);
         sample.top_gpu = busiest(top_gpu, count(Module::Gpu));
     }
-    // What is no longer asked for goes.
+    drop_unasked(before, sample, asked);
+}
+
+/// Reads the sensors, the CPU, or both, into `sample`, as `sensors` and `cpu` say; returns
+/// the power RAPL reads, which both go by.
+fn read_sensors_and_cpu(before: &mut Before, sample: &mut Sample, sensors: bool, cpu: bool) -> Vec<(String, f64)> {
+    before.host.poll();
+    let host = before.host.reading.clone();
+    let (mut temperatures, fans, voltages, critical, chips) = read_sensors(Path::new(HWMON));
+    if temperatures.is_empty() {
+        temperatures = read_thermal_zones(Path::new("/sys/class/thermal"));
+    }
+    for (_, celsius) in &host.zones {
+        let name = numbered(&temperatures, "ACPI");
+        temperatures.push((name, *celsius));
+    }
+    // What nekoland-sensors publishes, or under WSL what the host's counters say.
+    let mut rapl = parse_rapl(&read(Path::new(SENSORS).join("power")));
+    if rapl.is_empty() {
+        rapl = host.rapl;
+    }
+    if cpu {
+        let clocks = read_clocks(Path::new("/sys/devices/system/cpu/cpufreq"));
+        sample.cpu = read_cpu(before, &temperatures, &rapl, if clocks.is_empty() { host.clocks } else { clocks });
+    }
+    if sensors {
+        (sample.temperatures, sample.fans, sample.voltages, sample.critical, sample.chips) = (temperatures, fans, voltages, critical, chips);
+    }
+    rapl
+}
+
+/// Drops from `sample` what is no longer asked for: the lists of the busiest not asked for,
+/// and the readings of the modules not wanted, with when each was read last.
+fn drop_unasked(before: &mut Before, sample: &mut Sample, asked: &Asked) {
+    let wants = |module: Module| asked.wanted & module.bit() != 0;
+    let count = |module: Module| asked.processes[module as usize].min(MAX_PROCESSES);
     for module in Module::ALL.into_iter().filter(|module| count(*module) == 0) {
         match module {
             Module::Cpu => sample.top_cpu.clear(),
@@ -2705,10 +2721,14 @@ impl Stats {
         }
     }
 
-    /// How far the newest reading has come in, from 0 to 1.
+    /// How far the newest reading has come in, from 0 to 1, in `SETTLE_STEPS` steps: the bar
+    /// and its panel are drawn again at each, not at every frame of each second's reading.
     fn progress(&self, animations: bool) -> f64 {
         match self.arrived {
-            Some(arrived) if animations => ease_out(arrived.elapsed().as_secs_f64() / SETTLE),
+            Some(arrived) if animations => {
+                let along = (arrived.elapsed().as_secs_f64() / SETTLE).min(1.0);
+                ease_out((along * SETTLE_STEPS).ceil() / SETTLE_STEPS)
+            }
             _ => 1.0,
         }
     }
@@ -2888,7 +2908,6 @@ impl Stats {
             return;
         };
         let progress = self.progress(config.animations);
-        let slide = self.slide(module, progress);
         let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
         let fraction = self.fraction(module, progress);
         let colored = |value: f64| if widget.color == StatsColor::Alert { level_color(value, ink) } else { ink };
@@ -2932,68 +2951,11 @@ impl Stats {
                 return;
             }
             StatsWidgetKind::Speed => {
-                let (down, up) = self.speeds_shown(module, widget, config, progress);
-                let (first, second) = if widget.reverse { ("↑", "↓") } else { ("↓", "↑") };
-                let (first_letter, second_letter) = if widget.reverse { ("O", "I") } else { ("I", "O") };
-                let symbol_width = |font: &pango::FontDescription| match widget.symbols {
-                    StatsSymbols::Arrows => f64::from(text_size("↓ ", font).0),
-                    StatsSymbols::Letters => f64::from(text_size("O ", font).0),
-                    StatsSymbols::Dots => STATE_DOT * 2.0 + 3.0,
-                    StatsSymbols::None => 0.0,
-                };
-                // A dot is full while it moves.
-                let symbol = |(left, y): (f64, f64), font: &pango::FontDescription, (arrow, letter): (&str, &str), speed: f64| match widget.symbols {
-                    StatsSymbols::Arrows => show_text(cr, arrow, font, left, y, ink),
-                    StatsSymbols::Letters => show_text(cr, letter, font, left, y, ink),
-                    StatsSymbols::Dots => {
-                        cr.arc(left + STATE_DOT, y, STATE_DOT - 0.5, 0.0, std::f64::consts::TAU);
-                        cr.set_source_rgba(ink.0, ink.1, ink.2, if speed > 0.0 { 1.0 } else { 0.3 });
-                        let _ = cr.fill();
-                    }
-                    StatsSymbols::None => {}
-                };
-                match widget.rows {
-                    StatsRows::Two => {
-                        let offset = symbol_width(&small);
-                        // The upload over the download, as Stats has them.
-                        for ((arrow, letter, speed), y) in [(second, second_letter, up), (first, first_letter, down)].into_iter().zip([center - 5.5, center + 5.5]) {
-                            symbol((x, y), &small, (arrow, letter), speed);
-                            show_text(cr, &rate(speed), &small, x + offset, y, ink);
-                        }
-                    }
-                    StatsRows::One => {
-                        let one = font("Medium", 9.0);
-                        let offset = symbol_width(&one);
-                        let half = (width - 6.0) / 2.0;
-                        for ((arrow, letter, speed), left) in [(first, first_letter, down), (second, second_letter, up)].into_iter().zip([x, x + half + 6.0]) {
-                            symbol((left, center), &one, (arrow, letter), speed);
-                            show_text(cr, &rate(speed), &one, left + offset, center, ink);
-                        }
-                    }
-                }
+                self.draw_speeds(cr, module, widget, (x, width), ink, config);
                 return;
             }
             StatsWidgetKind::Sensors => {
-                let readings = self.sensor_readings(config);
-                let mut left = x;
-                match widget.rows {
-                    StatsRows::Two => {
-                        for column in readings.chunks(2) {
-                            let rows: &[f64] = if column.len() == 2 { &[center - 5.5, center + 5.5] } else { &[center] };
-                            for (reading, y) in column.iter().zip(rows) {
-                                show_text(cr, &reading_text(reading), &small, left, *y, reading_color(reading));
-                            }
-                            left += column.iter().map(|reading| f64::from(text_size(reading.widest(), &small).0)).fold(0.0, f64::max) + 6.0;
-                        }
-                    }
-                    StatsRows::One => {
-                        let one = font("Medium", 10.0);
-                        for reading in &readings {
-                            show_text(cr, &reading_text(reading), &one, left, center, reading_color(reading));
-                            left += f64::from(text_size(reading.widest(), &one).0) + 6.0;
-                        }
-                    }
-                }
+                self.draw_sensors(cr, widget, x, ink, config);
                 return;
             }
             StatsWidgetKind::Text => {
@@ -3025,6 +2987,95 @@ impl Stats {
             }
             _ => {}
         }
+        self.draw_chart(cr, module, widget, (x, width), ink, config);
+    }
+
+    /// A speed widget: the network's or the disk's speeds, down and up, after their symbols,
+    /// in two rows or side by side.
+    fn draw_speeds(&self, cr: &Context, module: Module, widget: &StatsWidget, (x, width): (f64, f64), ink: Rgb, config: &Config) {
+        let progress = self.progress(config.animations);
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
+        let small = font("Medium", 8.0);
+        let bits = config.stats_network_bits && module == Module::Network;
+        let rate = |bytes: f64| if bits { bits_text(bytes) } else { speed_text(bytes) };
+        let (down, up) = self.speeds_shown(module, widget, config, progress);
+        let (first, second) = if widget.reverse { ("↑", "↓") } else { ("↓", "↑") };
+        let (first_letter, second_letter) = if widget.reverse { ("O", "I") } else { ("I", "O") };
+        let symbol_width = |font: &pango::FontDescription| match widget.symbols {
+            StatsSymbols::Arrows => f64::from(text_size("↓ ", font).0),
+            StatsSymbols::Letters => f64::from(text_size("O ", font).0),
+            StatsSymbols::Dots => STATE_DOT * 2.0 + 3.0,
+            StatsSymbols::None => 0.0,
+        };
+        // A dot is full while it moves.
+        let symbol = |(left, y): (f64, f64), font: &pango::FontDescription, (arrow, letter): (&str, &str), speed: f64| match widget.symbols {
+            StatsSymbols::Arrows => show_text(cr, arrow, font, left, y, ink),
+            StatsSymbols::Letters => show_text(cr, letter, font, left, y, ink),
+            StatsSymbols::Dots => {
+                cr.arc(left + STATE_DOT, y, STATE_DOT - 0.5, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(ink.0, ink.1, ink.2, if speed > 0.0 { 1.0 } else { 0.3 });
+                let _ = cr.fill();
+            }
+            StatsSymbols::None => {}
+        };
+        match widget.rows {
+            StatsRows::Two => {
+                let offset = symbol_width(&small);
+                // The upload over the download, as Stats has them.
+                for ((arrow, letter, speed), y) in [(second, second_letter, up), (first, first_letter, down)].into_iter().zip([center - 5.5, center + 5.5]) {
+                    symbol((x, y), &small, (arrow, letter), speed);
+                    show_text(cr, &rate(speed), &small, x + offset, y, ink);
+                }
+            }
+            StatsRows::One => {
+                let one = font("Medium", 9.0);
+                let offset = symbol_width(&one);
+                let half = (width - 6.0) / 2.0;
+                for ((arrow, letter, speed), left) in [(first, first_letter, down), (second, second_letter, up)].into_iter().zip([x, x + half + 6.0]) {
+                    symbol((left, center), &one, (arrow, letter), speed);
+                    show_text(cr, &rate(speed), &one, left + offset, center, ink);
+                }
+            }
+        }
+    }
+
+    /// A sensors widget: the readings chosen, in columns of two or in a row, each colored by
+    /// how near its limit it is where the widget is colored so.
+    fn draw_sensors(&self, cr: &Context, widget: &StatsWidget, x: f64, ink: Rgb, config: &Config) {
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
+        let small = font("Medium", 8.0);
+        let colored = |value: f64| if widget.color == StatsColor::Alert { level_color(value, ink) } else { ink };
+        let reading_text = |reading: &Reading| reading.text(reading.value, config.stats_fahrenheit, false);
+        let reading_color = |reading: &Reading| reading.fraction().map_or(ink, colored);
+        let readings = self.sensor_readings(config);
+        let mut left = x;
+        match widget.rows {
+            StatsRows::Two => {
+                for column in readings.chunks(2) {
+                    let rows: &[f64] = if column.len() == 2 { &[center - 5.5, center + 5.5] } else { &[center] };
+                    for (reading, y) in column.iter().zip(rows) {
+                        show_text(cr, &reading_text(reading), &small, left, *y, reading_color(reading));
+                    }
+                    left += column.iter().map(|reading| f64::from(text_size(reading.widest(), &small).0)).fold(0.0, f64::max) + 6.0;
+                }
+            }
+            StatsRows::One => {
+                let one = font("Medium", 10.0);
+                for reading in &readings {
+                    show_text(cr, &reading_text(reading), &one, left, center, reading_color(reading));
+                    left += f64::from(text_size(reading.widest(), &one).0) + 6.0;
+                }
+            }
+        }
+    }
+
+    /// A chart widget, with the name stood on end before it where the widget is labelled.
+    fn draw_chart(&self, cr: &Context, module: Module, widget: &StatsWidget, (x, width): (f64, f64), ink: Rgb, config: &Config) {
+        let progress = self.progress(config.animations);
+        let slide = self.slide(module, progress);
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
+        let fraction = self.fraction(module, progress);
+        let colored = |value: f64| if widget.color == StatsColor::Alert { level_color(value, ink) } else { ink };
         // The charts, with the name stood on end before them.
         let mut left = x;
         if widget.label {
@@ -3040,14 +3091,6 @@ impl Stats {
         }
         let (w, h) = (x + width - left, BAR_CHART.1);
         let top = center - h / 2.0;
-        let arc = |cr: &Context, (cx, cy, radius): (f64, f64, f64), (from, to): (f64, f64), color: Rgb, alpha: f64| {
-            cr.new_sub_path();
-            cr.arc(cx, cy, radius, from, to);
-            cr.set_source_rgba(color.0, color.1, color.2, alpha);
-            cr.set_line_width(ARC_WIDTH);
-            cr.set_line_cap(cairo::LineCap::Round);
-            let _ = cr.stroke();
-        };
         // What a chart is drawn on.
         let backing = |cr: &Context| match widget.frame {
             StatsFrame::None => {}
@@ -3063,57 +3106,10 @@ impl Stats {
                 let _ = cr.stroke();
             }
         };
-        use std::f64::consts::{FRAC_PI_2, PI, TAU};
         let dual = matches!(module, Module::Network | Module::Disk);
         match widget.kind {
-            StatsWidgetKind::PieChart => {
-                // A thick ring, its parts one after another from the top, the first colored by
-                // the whole's level and the rest fainter.
-                let thickness = RING * 0.3;
-                let (cx, radius) = (left + RING / 2.0, (RING - thickness) / 2.0);
-                cr.set_line_width(thickness);
-                cr.set_line_cap(cairo::LineCap::Butt);
-                cr.new_sub_path();
-                cr.arc(cx, center, radius, 0.0, TAU);
-                cr.set_source_rgba(ink.0, ink.1, ink.2, 0.15);
-                let _ = cr.stroke();
-                let mut angle = -FRAC_PI_2;
-                for (index, part) in self.parts(module, progress).into_iter().enumerate() {
-                    let sweep = TAU * part.clamp(0.0, 1.0 - (angle + FRAC_PI_2) / TAU);
-                    if sweep <= 0.0 {
-                        continue;
-                    }
-                    let (color, alpha) = if index == 0 { (colored(fraction), 1.0) } else { (ink, 0.55) };
-                    cr.new_sub_path();
-                    cr.arc(cx, center, radius, angle, angle + sweep);
-                    cr.set_source_rgba(color.0, color.1, color.2, alpha);
-                    let _ = cr.stroke();
-                    angle += sweep;
-                }
-            }
-            StatsWidgetKind::Ring => {
-                let circle = (left + RING / 2.0, center, (RING - ARC_WIDTH) / 2.0);
-                arc(cr, circle, (0.0, TAU), ink, 0.15);
-                if fraction > 0.0 {
-                    arc(cr, circle, (-FRAC_PI_2, -FRAC_PI_2 + TAU * fraction), colored(fraction), 1.0);
-                }
-            }
-            StatsWidgetKind::Tachometer => {
-                let radius = GAUGE.0 / 2.0 - ARC_WIDTH / 2.0;
-                let (cx, cy) = (left + GAUGE.0 / 2.0, center + GAUGE.1 / 2.0 - ARC_WIDTH / 2.0);
-                arc(cr, (cx, cy, radius), (PI, TAU), ink, 0.15);
-                if fraction > 0.0 {
-                    arc(cr, (cx, cy, radius), (PI, PI + PI * fraction), colored(fraction), 1.0);
-                }
-                // The needle points at the value.
-                let angle = PI + PI * fraction;
-                cr.move_to(cx, cy);
-                cr.line_to(cx + angle.cos() * (radius - 3.0), cy + angle.sin() * (radius - 3.0));
-                cr.set_source_rgb(ink.0, ink.1, ink.2);
-                cr.set_line_width(1.5);
-                let _ = cr.stroke();
-                cr.arc(cx, cy, 1.75, 0.0, TAU);
-                let _ = cr.fill();
+            StatsWidgetKind::PieChart | StatsWidgetKind::Ring | StatsWidgetKind::Tachometer => {
+                self.draw_gauge(cr, module, widget.kind, (left, center), (fraction, progress), (colored(fraction), ink));
             }
             StatsWidgetKind::LineChart | StatsWidgetKind::NetworkChart => {
                 backing(cr);
@@ -3158,6 +3154,80 @@ impl Stats {
         }
     }
 
+    /// A round chart from `left`, around the bar's `center`: a pie of the module's parts, a
+    /// ring filled to `fraction`, or a tachometer pointing at it, in `color` on `ink`.
+    fn draw_gauge(
+        &self,
+        cr: &Context,
+        module: Module,
+        kind: StatsWidgetKind,
+        (left, center): (f64, f64),
+        (fraction, progress): (f64, f64),
+        (color, ink): (Rgb, Rgb),
+    ) {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let arc = |cr: &Context, (cx, cy, radius): (f64, f64, f64), (from, to): (f64, f64), color: Rgb, alpha: f64| {
+            cr.new_sub_path();
+            cr.arc(cx, cy, radius, from, to);
+            cr.set_source_rgba(color.0, color.1, color.2, alpha);
+            cr.set_line_width(ARC_WIDTH);
+            cr.set_line_cap(cairo::LineCap::Round);
+            let _ = cr.stroke();
+        };
+        match kind {
+            StatsWidgetKind::PieChart => {
+                // A thick ring, its parts one after another from the top, the first colored by
+                // the whole's level and the rest fainter.
+                let thickness = RING * 0.3;
+                let (cx, radius) = (left + RING / 2.0, (RING - thickness) / 2.0);
+                cr.set_line_width(thickness);
+                cr.set_line_cap(cairo::LineCap::Butt);
+                cr.new_sub_path();
+                cr.arc(cx, center, radius, 0.0, TAU);
+                cr.set_source_rgba(ink.0, ink.1, ink.2, 0.15);
+                let _ = cr.stroke();
+                let mut angle = -FRAC_PI_2;
+                for (index, part) in self.parts(module, progress).into_iter().enumerate() {
+                    let sweep = TAU * part.clamp(0.0, 1.0 - (angle + FRAC_PI_2) / TAU);
+                    if sweep <= 0.0 {
+                        continue;
+                    }
+                    let (color, alpha) = if index == 0 { (color, 1.0) } else { (ink, 0.55) };
+                    cr.new_sub_path();
+                    cr.arc(cx, center, radius, angle, angle + sweep);
+                    cr.set_source_rgba(color.0, color.1, color.2, alpha);
+                    let _ = cr.stroke();
+                    angle += sweep;
+                }
+            }
+            StatsWidgetKind::Ring => {
+                let circle = (left + RING / 2.0, center, (RING - ARC_WIDTH) / 2.0);
+                arc(cr, circle, (0.0, TAU), ink, 0.15);
+                if fraction > 0.0 {
+                    arc(cr, circle, (-FRAC_PI_2, -FRAC_PI_2 + TAU * fraction), color, 1.0);
+                }
+            }
+            StatsWidgetKind::Tachometer => {
+                let radius = GAUGE.0 / 2.0 - ARC_WIDTH / 2.0;
+                let (cx, cy) = (left + GAUGE.0 / 2.0, center + GAUGE.1 / 2.0 - ARC_WIDTH / 2.0);
+                arc(cr, (cx, cy, radius), (PI, TAU), ink, 0.15);
+                if fraction > 0.0 {
+                    arc(cr, (cx, cy, radius), (PI, PI + PI * fraction), color, 1.0);
+                }
+                // The needle points at the value.
+                let angle = PI + PI * fraction;
+                cr.move_to(cx, cy);
+                cr.line_to(cx + angle.cos() * (radius - 3.0), cy + angle.sin() * (radius - 3.0));
+                cr.set_source_rgb(ink.0, ink.1, ink.2);
+                cr.set_line_width(1.5);
+                let _ = cr.stroke();
+                cr.arc(cx, cy, 1.75, 0.0, TAU);
+                let _ = cr.fill();
+            }
+            _ => {}
+        }
+    }
+
     /// The names the settings choose readings by, a line each, after its kind and a tab:
     /// `gpu`, and `temperature`, `fan`, `voltage` and `power` for the sensors, read now where
     /// they are not shown.
@@ -3178,7 +3248,11 @@ impl Stats {
         let fans = sample.fans.iter().map(|fan| ("fan", fan.name.as_str()));
         let voltages = sample.voltages.iter().map(|(name, _)| ("voltage", name.as_str()));
         let power = sample.power.iter().map(|_| ("power", "power"));
-        gpus.chain(temperatures).chain(fans).chain(voltages).chain(power).map(|(kind, name)| format!("{kind}\t{name}\n")).collect()
+        gpus.chain(temperatures).chain(fans).chain(voltages).chain(power).fold(String::new(), |mut names, (kind, name)| {
+            use std::fmt::Write;
+            let _ = writeln!(names, "{kind}\t{name}");
+            names
+        })
     }
 
     /// The sensors' block of the power drawn: in all, its parts one after another, and each
@@ -3218,365 +3292,420 @@ impl Stats {
     /// What the module's panel says.
     fn content(&self, module: Module, config: &Config, progress: f64, address: Option<String>) -> Option<Content> {
         let sample = self.sample.as_ref()?;
-        let fahrenheit = config.stats_fahrenheit;
+        match module {
+            Module::Cpu => self.cpu_content(sample, config, progress),
+            Module::Gpu => self.gpu_content(sample, config, progress),
+            Module::Ram => self.ram_content(sample, progress),
+            Module::Disk => self.disk_content(sample, config, progress),
+            Module::Network => self.network_content(sample, config, address),
+            Module::Sensors => self.sensors_content(sample, config, progress),
+        }
+    }
+
+    /// A share as it eases from the reading before to this one, and the two it eases between.
+    fn eased(&self, sample: &Sample, progress: f64, read: &dyn Fn(&Sample) -> Option<f64>) -> (f64, (f64, f64)) {
+        let now = read(sample).unwrap_or(0.0);
+        let before = self.previous.as_ref().and_then(read).unwrap_or(now);
+        (lerp(before, now, progress), (before, now))
+    }
+
+    /// The module's level in the reading before and in this one.
+    fn level_between(&self, sample: &Sample, module: Module) -> (f64, f64) {
+        let now = sample.fraction(module).unwrap_or(0.0);
+        (self.previous.as_ref().and_then(|previous| previous.fraction(module)).unwrap_or(now), now)
+    }
+
+    /// The module's shares, a reading each, for its chart.
+    fn history_fractions(&self, module: Module) -> Vec<f64> {
+        self.history(module).iter().map(|(value, _)| *value).collect::<Vec<_>>()
+    }
+
+    /// The two speeds' lines, and the peak their top stands for.
+    fn speed_chart(&self, module: Module, config: &Config, scale: StatsScale, reverse: bool) -> ((Vec<f64>, Option<Vec<f64>>), String) {
         let bits = config.stats_network_bits && module == Module::Network;
         let rate = |bytes: f64| if bits { bits_text(bytes) } else { speed_text(bytes) };
-        let temperature = |celsius: f64| temperature_text(celsius, fahrenheit, true);
-        // A share as it eases from the reading before to this one, and the two it eases between.
-        let eased = |read: &dyn Fn(&Sample) -> Option<f64>| {
-            let now = read(sample).unwrap_or(0.0);
-            let before = self.previous.as_ref().and_then(read).unwrap_or(now);
-            (lerp(before, now, progress), (before, now))
+        let history = self.history(module);
+        let recent = &history[history.len().saturating_sub(module.history(config) + 1)..];
+        let peak = recent.iter().fold(LEAST_SPEED, |most, (a, b)| most.max(*a).max(*b));
+        let (first, second) = scaled(recent, scale);
+        let (first, second) = if reverse { (second, first) } else { (first, second) };
+        ((first, Some(second)), format!("峰值 {}", rate(peak)))
+    }
+
+    /// The CPU's panel.
+    fn cpu_content(&self, sample: &Sample, config: &Config, progress: f64) -> Option<Content> {
+        let module = Module::Cpu;
+        let temperature = |celsius: f64| temperature_text(celsius, config.stats_fahrenheit, true);
+        let eased = |read: &dyn Fn(&Sample) -> Option<f64>| self.eased(sample, progress, read);
+        let level = || self.level_between(sample, module);
+        let cpu = sample.cpu.as_ref()?;
+        let meta = [cpu.mhz.map(|mhz| format!("{:.1} GHz", mhz / 1000.0)), cpu.temperature.map(temperature)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let (system, _) = eased(&|sample| Some(sample.cpu.as_ref()?.system));
+        let (user, _) = eased(&|sample| Some(sample.cpu.as_ref()?.user));
+        let mut usage = Rail::new("使用率", (format!("系統 {} · 使用者 ", percent(cpu.system)), percent(cpu.user), String::new()));
+        usage.parts = vec![system, user];
+        usage.level = level();
+        let mut rails = vec![usage];
+        let mut facts = vec![("平均負載", format!("{:.2}", cpu.load[0]))];
+        // Its limit comes with the power's reading; without it, the power is only a number.
+        match (cpu.power, sample.power.as_ref().and_then(|power| power.parts.iter().find(|part| part.0 == "CPU")?.2)) {
+            (Some(watts), Some(limit)) => {
+                let (shown, levels) = eased(&|sample| Some(sample.cpu.as_ref()?.power? / limit));
+                rails.push(Rail::new("功耗", of(format!("{watts:.0}"), format!(" / {}", watts_text(limit)))).filled(shown, levels));
+            }
+            (Some(watts), None) => facts.push(("功耗", watts_text(watts))),
+            _ => {}
+        }
+        if let Some((processes, threads)) = cpu.tasks {
+            facts.extend([("程序", processes.to_string()), ("執行緒", threads.to_string())]);
+        }
+        facts.push(("運作時間", uptime_text(cpu.uptime)));
+        let slowest = cpu.clocks.iter().copied().fold(f64::INFINITY, f64::min) / 1000.0;
+        let fastest = cpu.clocks.iter().copied().fold(0.0, f64::max) / 1000.0;
+        let cores_said = match cpu.clocks.len() {
+            0 => cpu.cores.len().to_string(),
+            _ => format!("{} · {slowest:.1}–{fastest:.1} GHz", cpu.cores.len()),
         };
-        let fractions = || self.history(module).iter().map(|(value, _)| *value).collect::<Vec<_>>();
-        // The two speeds' lines, and the peak their top stands for.
-        let speeds = |scale: StatsScale, reverse: bool| {
-            let history = self.history(module);
-            let recent = &history[history.len().saturating_sub(module.history(config) + 1)..];
-            let peak = recent.iter().fold(LEAST_SPEED, |most, (a, b)| most.max(*a).max(*b));
-            let (first, second) = scaled(recent, scale);
-            let (first, second) = if reverse { (second, first) } else { (first, second) };
-            ((first, Some(second)), format!("峰值 {}", rate(peak)))
-        };
-        let level = || {
-            let now = sample.fraction(module).unwrap_or(0.0);
-            Some((self.previous.as_ref().and_then(|previous| previous.fraction(module)).unwrap_or(now), now))
-        };
-        let processes = |heading: &'static str, list: &[(String, f64)], shown: fn(f64) -> String, whole: f64| {
-            (!list.is_empty()).then(|| {
-                let rows = list.iter().map(|(name, amount)| ProcessRow {
-                    name: name.clone(),
-                    amount: shown(*amount),
-                    share: (amount / whole).clamp(0.0, 1.0),
-                    icon: None,
-                });
-                (heading, rows.collect())
-            })
-        };
-        let of = |figure: String, rest: String| (String::new(), figure, rest);
-        Some(match module {
-            Module::Cpu => {
-                let cpu = sample.cpu.as_ref()?;
-                let meta = [cpu.mhz.map(|mhz| format!("{:.1} GHz", mhz / 1000.0)), cpu.temperature.map(temperature)]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let (system, _) = eased(&|sample| Some(sample.cpu.as_ref()?.system));
-                let (user, _) = eased(&|sample| Some(sample.cpu.as_ref()?.user));
-                let mut usage = Rail::new("使用率", (format!("系統 {} · 使用者 ", percent(cpu.system)), percent(cpu.user), String::new()));
-                usage.parts = vec![system, user];
-                usage.level = level().unwrap_or_default();
-                let mut rails = vec![usage];
-                let mut facts = vec![("平均負載", format!("{:.2}", cpu.load[0]))];
-                // Its limit comes with the power's reading; without it, the power is only a number.
-                match (cpu.power, sample.power.as_ref().and_then(|power| power.parts.iter().find(|part| part.0 == "CPU")?.2)) {
-                    (Some(watts), Some(limit)) => {
-                        let (shown, levels) = eased(&|sample| Some(sample.cpu.as_ref()?.power? / limit));
-                        rails.push(Rail::new("功耗", of(format!("{watts:.0}"), format!(" / {}", watts_text(limit)))).filled(shown, levels));
-                    }
-                    (Some(watts), None) => facts.push(("功耗", watts_text(watts))),
-                    _ => {}
-                }
-                if let Some((processes, threads)) = cpu.tasks {
-                    facts.extend([("程序", processes.to_string()), ("執行緒", threads.to_string())]);
-                }
-                facts.push(("運作時間", uptime_text(cpu.uptime)));
-                let slowest = cpu.clocks.iter().copied().fold(f64::INFINITY, f64::min) / 1000.0;
-                let fastest = cpu.clocks.iter().copied().fold(0.0, f64::max) / 1000.0;
-                let cores_said = match cpu.clocks.len() {
-                    0 => cpu.cores.len().to_string(),
-                    _ => format!("{} · {slowest:.1}–{fastest:.1} GHz", cpu.cores.len()),
-                };
-                Content {
-                    value: percent(self.fraction(module, progress)),
-                    value_level: level(),
-                    second: None,
-                    meta,
-                    chart: (fractions(), None),
-                    limit: "100%".into(),
-                    rails,
-                    blocks: vec![Block::facts(None, facts)],
-                    cards: Vec::new(),
-                    cores: config.stats_cpu_cores.then(|| (self.cores(progress), cores_said)),
-                    processes: processes("CPU", &sample.top_cpu, |amount| format!("{amount:.1}%"), 100.0),
-                    fans: Vec::new(),
-                }
-            }
-            Module::Gpu => {
-                let gpu = sample.gpu.as_ref()?;
-                let mut rails = Vec::new();
-                if let Some((used, total)) = gpu.memory {
-                    let (shown, levels) = eased(&|sample| sample.gpu.as_ref()?.memory.map(|(used, total)| used / total.max(1.0)));
-                    rails.push(Rail::new("顯示記憶體", of(size_text(used), format!(" / {}", size_text(total)))).filled(shown, levels));
-                }
-                let mut facts = Vec::new();
-                match (gpu.power, gpu.power_limit) {
-                    (Some(watts), Some(limit)) => {
-                        let (shown, levels) = eased(&|sample| Some(sample.gpu.as_ref()?.power? / limit));
-                        rails.push(Rail::new("功耗", of(format!("{watts:.0}"), format!(" / {}", watts_text(limit)))).filled(shown, levels));
-                    }
-                    (Some(watts), None) => facts.push(("功耗", watts_text(watts))),
-                    _ => {}
-                }
-                if let Some((core, memory)) = gpu.clocks {
-                    facts.push(("核心時脈", format!("{core:.0} MHz")));
-                    facts.push(("記憶體時脈", format!("{memory:.0} MHz")));
-                }
-                if let Some(fan) = gpu.fan {
-                    facts.push(("風扇", percent(fan)));
-                }
-                if let Some(load) = gpu.memory_load {
-                    facts.push(("記憶體控制器", percent(load)));
-                }
-                if let Some((encoder, decoder)) = gpu.video {
-                    facts.push(("編碼 · 解碼", format!("{} · {}", percent(encoder), percent(decoder))));
-                }
-                if let Some((generation, width)) = gpu.pcie {
-                    facts.push(("PCIe", format!("Gen {generation} ×{width}")));
-                }
-                let others = sample
-                    .other_gpus
-                    .iter()
-                    .enumerate()
-                    .map(|(index, other)| {
-                        let (shown, levels) = eased(&|sample| Some(sample.other_gpus.get(index)?.usage));
-                        Rail::new(&other.name, of(percent(other.usage), String::new())).filled(shown, levels)
-                    })
-                    .collect();
-                Content {
-                    value: percent(self.fraction(module, progress)),
-                    value_level: level(),
-                    second: None,
-                    meta: [Some(gpu.name.clone()), gpu.temperature.map(temperature)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
-                    chart: (fractions(), None),
-                    limit: "100%".into(),
-                    rails,
-                    blocks: vec![Block::facts(None, facts), Block { title: None, rails: others, facts: Vec::new() }],
-                    cards: Vec::new(),
-                    cores: None,
-                    processes: processes("GPU", &sample.top_gpu, |amount| format!("{amount:.1}%"), 100.0),
-                    fans: Vec::new(),
-                }
-            }
-            Module::Ram => {
-                let ram = sample.ram.as_ref()?;
-                let share = |read: fn(&Ram) -> f64| eased(&move |sample| sample.ram.as_ref().map(|ram| read(ram) / ram.total.max(1.0)));
-                let ((used, levels), (cached, _)) = (share(|ram| ram.used), share(|ram| ram.cached));
-                let mut made_of = Rail::new("組成", ("可用 ".into(), size_text(ram.total - ram.used), String::new()));
-                made_of.parts = vec![used, cached];
-                made_of.level = levels;
-                made_of.legend = vec![format!("已使用 {}", size_text(ram.used)), format!("快取 {}", size_text(ram.cached))];
-                let mut rails = vec![made_of];
-                if ram.swap.1 > 0.0 {
-                    let (shown, levels) = eased(&|sample| sample.ram.as_ref().map(|ram| ram.swap.0 / ram.swap.1.max(1.0)));
-                    rails.push(Rail::new("置換空間", of(size_text(ram.swap.0), format!(" / {}", size_text(ram.swap.1)))).filled(shown, levels));
-                }
-                let sized = |name: &'static str, bytes: f64| (bytes > 0.0).then(|| (name, size_text(bytes)));
-                let facts = [
-                    sized("應用程式", ram.apps),
-                    sized("核心", ram.kernel),
-                    sized("共享", ram.shared),
-                    sized("未使用", ram.free),
-                    sized("待寫入", ram.dirty),
-                    sized("已壓縮", ram.compressed),
-                    ram.pressure.map(|pressure| ("記憶體壓力", percent(pressure))),
-                    sized("已認可", ram.committed),
-                ];
-                Content {
-                    value: percent(self.fraction(module, progress)),
-                    value_level: level(),
-                    second: None,
-                    meta: format!("{} / {}", size_text(ram.used), size_text(ram.total)),
-                    chart: (fractions(), None),
-                    limit: size_text(ram.total),
-                    rails,
-                    blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
-                    cards: Vec::new(),
-                    cores: None,
-                    processes: processes("記憶體", &sample.top_ram, size_text, ram.total.max(1.0)),
-                    fans: Vec::new(),
-                }
-            }
-            Module::Disk => {
-                let disk = sample.disk.as_ref()?;
-                let (chart, limit) = speeds(config.stats_disk_chart_scale, false);
-                let mut cards: Vec<(u8, Card)> = disk
-                    .drives
-                    .iter()
-                    .map(|drive| {
-                        let rails: Vec<Rail> = drive
-                            .mounts
-                            .iter()
-                            .map(|(mount, total, free)| {
-                                let used = 1.0 - free / total.max(1.0);
-                                Rail::new(mount, (String::new(), size_text(*free), String::new())).filled(used, (used, used))
-                            })
-                            .collect();
-                        let health = drive.smart.as_ref().filter(|_| config.stats_disk_smart).map(|smart| match (smart.passed, smart.used) {
-                            (false, _) => ("異常".to_string(), 1.0),
-                            (true, Some(used)) => (percent(1.0 - used), used),
-                            (true, None) => ("正常".to_string(), 0.0),
-                        });
-                        let unmounted = if rails.is_empty() { "未掛載" } else { "" };
-                        let (state, level) = match health {
-                            Some((health, level)) => {
-                                let words = if unmounted.is_empty() { "健康 ".to_string() } else { format!("{unmounted} · 健康 ") };
-                                ((words, health), level)
-                            }
-                            None => ((unmounted.to_string(), String::new()), 0.0),
-                        };
-                        // A disk that is failing or full comes first.
-                        let worst = rails.iter().map(|rail| rail.level.1).fold(level, f64::max);
-                        let attention = u8::from(worst >= WARN) + u8::from(worst >= ALERT);
-                        let icon = if drive.external { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" };
-                        let smart = drive.smart.as_ref().filter(|_| config.stats_disk_smart);
-                        let facts = [
-                            drive.temperature.map(|celsius| ("溫度", temperature(celsius))),
-                            smart.and_then(|smart| smart.hours).map(|hours| ("通電時間", format!("{hours:.0} 小時"))),
-                            smart.and_then(|smart| smart.written).map(|bytes| ("已寫入", size_text(bytes))),
-                        ];
-                        let facts = facts.into_iter().flatten().map(|(name, value)| (name.to_string(), value)).collect();
-                        (attention, Card { icon, name: drive.model.clone(), state, level, rails, facts })
-                    })
-                    .collect();
-                cards.sort_by_key(|(attention, _)| std::cmp::Reverse(*attention));
-                let most = sample.top_disk.iter().fold(0.0_f64, |most, (_, amount)| most.max(*amount));
-                Content {
-                    value: percent(self.fraction(module, progress)),
-                    value_level: level(),
-                    second: None,
-                    meta: format!("{} / {}", size_text(disk.total - disk.free), size_text(disk.total)),
-                    chart,
-                    limit,
-                    rails: Vec::new(),
-                    blocks: vec![Block::facts(None, vec![("讀取", speed_text(disk.read)), ("寫入", speed_text(disk.write))])],
-                    cards: cards.into_iter().map(|(_, card)| card).collect(),
-                    cores: None,
-                    processes: processes("讀寫", &sample.top_disk, speed_text, most.max(1.0)),
-                    fans: Vec::new(),
-                }
-            }
-            Module::Network => {
-                let net = sample.network.as_ref()?;
-                let reverse = config.stats_network_reverse;
-                let (chart, limit) = speeds(config.stats_network_chart_scale, reverse);
-                let (down, up) = (format!("↓ {}", rate(net.received)), format!("↑ {}", rate(net.sent)));
-                let (value, second) = if reverse { (up, down) } else { (down, up) };
-                let link = net.link.map(|megabits| if megabits >= 1000.0 { format!("{} Gbps", megabits / 1000.0) } else { format!("{megabits:.0} Mbps") });
-                let facts = [
-                    address.map(|address| ("本機 IP", address)),
-                    sample.public_ip.as_ref().map(|(address, country)| {
-                        ("公用 IP", if country.is_empty() { address.clone() } else { format!("{address} · {country}") })
-                    }),
-                    Some(("已下載", size_text(net.received_total))),
-                    Some(("已上傳", size_text(net.sent_total))),
-                    (!net.mac.is_empty()).then(|| ("實體位址", net.mac.clone())),
-                    net.gateway.clone().map(|gateway| ("閘道", gateway)),
-                    net.dns.clone().map(|dns| ("DNS", dns)),
-                ];
-                Content {
-                    value,
-                    value_level: None,
-                    second: Some(second),
-                    meta: [Some(net.interface.clone()), link].into_iter().flatten().collect::<Vec<_>>().join(" · "),
-                    chart,
-                    limit,
-                    rails: Vec::new(),
-                    blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
-                    cards: Vec::new(),
-                    cores: None,
-                    // Only the way more goes, which is the one that matters.
-                    processes: (!sample.top_network.is_empty()).then(|| {
-                        let shown = sample
-                            .top_network
-                            .iter()
-                            .map(|(name, down, up)| {
-                                let shown = if up > down { format!("↑ {}", rate(*up)) } else { format!("↓ {}", rate(*down)) };
-                                ProcessRow { name: name.clone(), amount: shown, share: 0.0, icon: None }
-                            })
-                            .collect();
-                        ("流量", shown)
-                    }),
-                    fans: Vec::new(),
-                }
-            }
-            Module::Sensors => {
-                let (name, shown) = sample.bar_reading()?;
-                let critical = |name: &str| sample.critical(name);
-                // The two hottest that have a point they must not pass are measured to it.
-                let mut measured: Vec<&(String, f64)> = sample.temperatures.iter().filter(|(name, _)| critical(name).is_some()).collect();
-                measured.sort_by(|a, b| b.1.total_cmp(&a.1));
-                measured.truncate(2);
-                let rails = measured
-                    .iter()
-                    .map(|(name, celsius)| {
-                        let limit = critical(name).unwrap_or(100.0);
-                        let (shown, levels) = eased(&|sample| Some(sample.temperatures.iter().find(|(found, _)| found == name)?.1 / limit));
-                        Rail::new(name, of(temperature(*celsius), format!(" / {}", temperature(limit)))).filled(shown, levels)
-                    })
-                    .collect();
-                let others = sample
-                    .temperatures
-                    .iter()
-                    .filter(|(name, _)| !measured.iter().any(|(found, _)| found == name))
-                    .map(|(name, celsius)| (name.clone(), temperature(*celsius)))
-                    .collect();
-                let voltages = sample.voltages.iter().map(|(name, volts)| (name.clone(), format!("{volts:.3} V"))).collect();
-                let power = sample.power.as_ref().map(|power| self.power_block(power, progress));
-                let settable = self.fan_control && sample.fans.iter().any(|fan| fan.pwm.is_some());
-                let speed = |fan: &Fan| format!("{:.0} RPM", fan.rpm);
-                // With a fan that can be set, they are all kept together in the fans' list.
-                let mut fans = Vec::new();
-                // Each chip's other temperatures in a well of the chip's.
-                let chips = sample.chips.iter().map(|(chip, others)| {
-                    Block::facts(Some((chip.as_str(), "溫度")), others.iter().map(|(label, celsius)| (label.clone(), temperature(*celsius))).collect())
-                });
-                let battery = sample.battery.as_ref().map(|battery| {
-                    let (level, _) = eased(&|sample| Some(sample.battery.as_ref()?.level));
-                    let facts = [
-                        battery.health.map(|health| ("健康度", percent(health))),
-                        battery.cycles.map(|cycles| ("循環次數", cycles.to_string())),
-                        battery.volts.map(|volts| ("電壓", format!("{volts:.2} V"))),
-                    ];
-                    // Full is no warning: the rail is not coloured by how full it is.
-                    let rail = Rail::new("電量", of(percent(battery.level), String::new())).filled(level, (0.0, 0.0));
-                    Block { rails: vec![rail], ..Block::facts(Some(("電池", battery.status)), facts.into_iter().flatten().collect()) }
-                });
-                let mut blocks: Vec<Block> = [Block::facts(None, others)].into_iter().chain(chips).chain(power).chain(battery).collect();
-                blocks.push(Block::facts(Some(("電壓", "")), voltages));
-                if settable {
-                    for (index, fan) in sample.fans.iter().enumerate() {
-                        fans.push(match &fan.pwm {
-                            Some((_, duty, enable)) => {
-                                let duty = self.fan_drag.filter(|(dragged, _)| *dragged == index).map_or(*duty, |(_, level)| level);
-                                let manual = *enable == 1;
-                                (index, fan.name.clone(), speed(fan), Some(manual), duty, self.fan_reveal(index, manual))
-                            }
-                            None => (index, fan.name.clone(), speed(fan), None, 0.0, 0.0),
-                        });
-                    }
-                } else {
-                    blocks.push(Block::facts(Some(("風扇", "")), sample.fans.iter().map(|fan| (fan.name.clone(), speed(fan))).collect()));
-                }
-                let text = |value| shown.text(value, fahrenheit, true);
-                Content {
-                    value: text(shown.value),
-                    value_level: level(),
-                    second: None,
-                    meta: name,
-                    chart: (fractions(), None),
-                    limit: shown.limit.map(text).unwrap_or_default(),
-                    rails,
-                    blocks,
-                    cards: Vec::new(),
-                    cores: None,
-                    processes: None,
-                    fans,
-                }
-            }
+        Some(Content {
+            value: percent(self.fraction(module, progress)),
+            value_level: Some(level()),
+            second: None,
+            meta,
+            chart: (self.history_fractions(module), None),
+            limit: "100%".into(),
+            rails,
+            blocks: vec![Block::facts(None, facts)],
+            cards: Vec::new(),
+            cores: config.stats_cpu_cores.then(|| (self.cores(progress), cores_said)),
+            processes: process_rows("CPU", &sample.top_cpu, |amount| format!("{amount:.1}%"), 100.0),
+            fans: Vec::new(),
         })
     }
+
+    /// The GPU's panel, with the other GPUs' use under it.
+    fn gpu_content(&self, sample: &Sample, config: &Config, progress: f64) -> Option<Content> {
+        let module = Module::Gpu;
+        let temperature = |celsius: f64| temperature_text(celsius, config.stats_fahrenheit, true);
+        let eased = |read: &dyn Fn(&Sample) -> Option<f64>| self.eased(sample, progress, read);
+        let gpu = sample.gpu.as_ref()?;
+        let mut rails = Vec::new();
+        if let Some((used, total)) = gpu.memory {
+            let (shown, levels) = eased(&|sample| sample.gpu.as_ref()?.memory.map(|(used, total)| used / total.max(1.0)));
+            rails.push(Rail::new("顯示記憶體", of(size_text(used), format!(" / {}", size_text(total)))).filled(shown, levels));
+        }
+        let mut facts = Vec::new();
+        match (gpu.power, gpu.power_limit) {
+            (Some(watts), Some(limit)) => {
+                let (shown, levels) = eased(&|sample| Some(sample.gpu.as_ref()?.power? / limit));
+                rails.push(Rail::new("功耗", of(format!("{watts:.0}"), format!(" / {}", watts_text(limit)))).filled(shown, levels));
+            }
+            (Some(watts), None) => facts.push(("功耗", watts_text(watts))),
+            _ => {}
+        }
+        if let Some((core, memory)) = gpu.clocks {
+            facts.push(("核心時脈", format!("{core:.0} MHz")));
+            facts.push(("記憶體時脈", format!("{memory:.0} MHz")));
+        }
+        if let Some(fan) = gpu.fan {
+            facts.push(("風扇", percent(fan)));
+        }
+        if let Some(load) = gpu.memory_load {
+            facts.push(("記憶體控制器", percent(load)));
+        }
+        if let Some((encoder, decoder)) = gpu.video {
+            facts.push(("編碼 · 解碼", format!("{} · {}", percent(encoder), percent(decoder))));
+        }
+        if let Some((generation, width)) = gpu.pcie {
+            facts.push(("PCIe", format!("Gen {generation} ×{width}")));
+        }
+        let others = sample
+            .other_gpus
+            .iter()
+            .enumerate()
+            .map(|(index, other)| {
+                let (shown, levels) = eased(&|sample| Some(sample.other_gpus.get(index)?.usage));
+                Rail::new(&other.name, of(percent(other.usage), String::new())).filled(shown, levels)
+            })
+            .collect();
+        Some(Content {
+            value: percent(self.fraction(module, progress)),
+            value_level: Some(self.level_between(sample, module)),
+            second: None,
+            meta: [Some(gpu.name.clone()), gpu.temperature.map(temperature)].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+            chart: (self.history_fractions(module), None),
+            limit: "100%".into(),
+            rails,
+            blocks: vec![Block::facts(None, facts), Block { title: None, rails: others, facts: Vec::new() }],
+            cards: Vec::new(),
+            cores: None,
+            processes: process_rows("GPU", &sample.top_gpu, |amount| format!("{amount:.1}%"), 100.0),
+            fans: Vec::new(),
+        })
+    }
+
+    /// The memory's panel: what it is made of, the swap, and the programs that hold most.
+    fn ram_content(&self, sample: &Sample, progress: f64) -> Option<Content> {
+        let module = Module::Ram;
+        let eased = |read: &dyn Fn(&Sample) -> Option<f64>| self.eased(sample, progress, read);
+        let ram = sample.ram.as_ref()?;
+        let share = |read: fn(&Ram) -> f64| eased(&move |sample| sample.ram.as_ref().map(|ram| read(ram) / ram.total.max(1.0)));
+        let ((used, levels), (cached, _)) = (share(|ram| ram.used), share(|ram| ram.cached));
+        let mut made_of = Rail::new("組成", ("可用 ".into(), size_text(ram.total - ram.used), String::new()));
+        made_of.parts = vec![used, cached];
+        made_of.level = levels;
+        made_of.legend = vec![format!("已使用 {}", size_text(ram.used)), format!("快取 {}", size_text(ram.cached))];
+        let mut rails = vec![made_of];
+        if ram.swap.1 > 0.0 {
+            let (shown, levels) = eased(&|sample| sample.ram.as_ref().map(|ram| ram.swap.0 / ram.swap.1.max(1.0)));
+            rails.push(Rail::new("置換空間", of(size_text(ram.swap.0), format!(" / {}", size_text(ram.swap.1)))).filled(shown, levels));
+        }
+        let sized = |name: &'static str, bytes: f64| (bytes > 0.0).then(|| (name, size_text(bytes)));
+        let facts = [
+            sized("應用程式", ram.apps),
+            sized("核心", ram.kernel),
+            sized("共享", ram.shared),
+            sized("未使用", ram.free),
+            sized("待寫入", ram.dirty),
+            sized("已壓縮", ram.compressed),
+            ram.pressure.map(|pressure| ("記憶體壓力", percent(pressure))),
+            sized("已認可", ram.committed),
+        ];
+        Some(Content {
+            value: percent(self.fraction(module, progress)),
+            value_level: Some(self.level_between(sample, module)),
+            second: None,
+            meta: format!("{} / {}", size_text(ram.used), size_text(ram.total)),
+            chart: (self.history_fractions(module), None),
+            limit: size_text(ram.total),
+            rails,
+            blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
+            cards: Vec::new(),
+            cores: None,
+            processes: process_rows("記憶體", &sample.top_ram, size_text, ram.total.max(1.0)),
+            fans: Vec::new(),
+        })
+    }
+
+    /// The disks' panel: the speeds, and a card a drive, those that need attention first.
+    fn disk_content(&self, sample: &Sample, config: &Config, progress: f64) -> Option<Content> {
+        let module = Module::Disk;
+        let disk = sample.disk.as_ref()?;
+        let (chart, limit) = self.speed_chart(module, config, config.stats_disk_chart_scale, false);
+        let mut cards: Vec<(u8, Card)> = disk.drives.iter().map(|drive| drive_card(drive, config)).collect();
+        cards.sort_by_key(|(attention, _)| std::cmp::Reverse(*attention));
+        let most = sample.top_disk.iter().fold(0.0_f64, |most, (_, amount)| most.max(*amount));
+        Some(Content {
+            value: percent(self.fraction(module, progress)),
+            value_level: Some(self.level_between(sample, module)),
+            second: None,
+            meta: format!("{} / {}", size_text(disk.total - disk.free), size_text(disk.total)),
+            chart,
+            limit,
+            rails: Vec::new(),
+            blocks: vec![Block::facts(None, vec![("讀取", speed_text(disk.read)), ("寫入", speed_text(disk.write))])],
+            cards: cards.into_iter().map(|(_, card)| card).collect(),
+            cores: None,
+            processes: process_rows("讀寫", &sample.top_disk, speed_text, most.max(1.0)),
+            fans: Vec::new(),
+        })
+    }
+
+    /// The network's panel: the speeds, the addresses, and the programs that move most.
+    fn network_content(&self, sample: &Sample, config: &Config, address: Option<String>) -> Option<Content> {
+        let module = Module::Network;
+        let bits = config.stats_network_bits;
+        let rate = |bytes: f64| if bits { bits_text(bytes) } else { speed_text(bytes) };
+        let net = sample.network.as_ref()?;
+        let reverse = config.stats_network_reverse;
+        let (chart, limit) = self.speed_chart(module, config, config.stats_network_chart_scale, reverse);
+        let (down, up) = (format!("↓ {}", rate(net.received)), format!("↑ {}", rate(net.sent)));
+        let (value, second) = if reverse { (up, down) } else { (down, up) };
+        let link = net.link.map(|megabits| if megabits >= 1000.0 { format!("{} Gbps", megabits / 1000.0) } else { format!("{megabits:.0} Mbps") });
+        let facts = [
+            address.map(|address| ("本機 IP", address)),
+            sample.public_ip.as_ref().map(|(address, country)| {
+                ("公用 IP", if country.is_empty() { address.clone() } else { format!("{address} · {country}") })
+            }),
+            Some(("已下載", size_text(net.received_total))),
+            Some(("已上傳", size_text(net.sent_total))),
+            (!net.mac.is_empty()).then(|| ("實體位址", net.mac.clone())),
+            net.gateway.clone().map(|gateway| ("閘道", gateway)),
+            net.dns.clone().map(|dns| ("DNS", dns)),
+        ];
+        Some(Content {
+            value,
+            value_level: None,
+            second: Some(second),
+            meta: [Some(net.interface.clone()), link].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+            chart,
+            limit,
+            rails: Vec::new(),
+            blocks: vec![Block::facts(None, facts.into_iter().flatten().collect())],
+            cards: Vec::new(),
+            cores: None,
+            // Only the way more goes, which is the one that matters.
+            processes: (!sample.top_network.is_empty()).then(|| {
+                let shown = sample
+                    .top_network
+                    .iter()
+                    .map(|(name, down, up)| {
+                        let shown = if up > down { format!("↑ {}", rate(*up)) } else { format!("↓ {}", rate(*down)) };
+                        ProcessRow { name: name.clone(), amount: shown, share: 0.0, icon: None }
+                    })
+                    .collect();
+                ("流量", shown)
+            }),
+            fans: Vec::new(),
+        })
+    }
+
+    /// The sensors' panel: the temperatures, the hottest two measured to their limits, each
+    /// chip's, the power, the battery, the voltages and the fans.
+    fn sensors_content(&self, sample: &Sample, config: &Config, progress: f64) -> Option<Content> {
+        let module = Module::Sensors;
+        let fahrenheit = config.stats_fahrenheit;
+        let temperature = |celsius: f64| temperature_text(celsius, fahrenheit, true);
+        let eased = |read: &dyn Fn(&Sample) -> Option<f64>| self.eased(sample, progress, read);
+        let (name, shown) = sample.bar_reading()?;
+        let critical = |name: &str| sample.critical(name);
+        // The two hottest that have a point they must not pass are measured to it.
+        let mut measured: Vec<&(String, f64)> = sample.temperatures.iter().filter(|(name, _)| critical(name).is_some()).collect();
+        measured.sort_by(|a, b| b.1.total_cmp(&a.1));
+        measured.truncate(2);
+        let rails = measured
+            .iter()
+            .map(|(name, celsius)| {
+                let limit = critical(name).unwrap_or(100.0);
+                let (shown, levels) = eased(&|sample| Some(sample.temperatures.iter().find(|(found, _)| found == name)?.1 / limit));
+                Rail::new(name, of(temperature(*celsius), format!(" / {}", temperature(limit)))).filled(shown, levels)
+            })
+            .collect();
+        let others = sample
+            .temperatures
+            .iter()
+            .filter(|(name, _)| !measured.iter().any(|(found, _)| found == name))
+            .map(|(name, celsius)| (name.clone(), temperature(*celsius)))
+            .collect();
+        let voltages = sample.voltages.iter().map(|(name, volts)| (name.clone(), format!("{volts:.3} V"))).collect();
+        let power = sample.power.as_ref().map(|power| self.power_block(power, progress));
+        let settable = self.fan_control && sample.fans.iter().any(|fan| fan.pwm.is_some());
+        let speed = |fan: &Fan| format!("{:.0} RPM", fan.rpm);
+        // With a fan that can be set, they are all kept together in the fans' list.
+        let mut fans = Vec::new();
+        // Each chip's other temperatures in a well of the chip's.
+        let chips = sample.chips.iter().map(|(chip, others)| {
+            Block::facts(Some((chip.as_str(), "溫度")), others.iter().map(|(label, celsius)| (label.clone(), temperature(*celsius))).collect())
+        });
+        let battery = sample.battery.as_ref().map(|battery| {
+            let (level, _) = eased(&|sample| Some(sample.battery.as_ref()?.level));
+            let facts = [
+                battery.health.map(|health| ("健康度", percent(health))),
+                battery.cycles.map(|cycles| ("循環次數", cycles.to_string())),
+                battery.volts.map(|volts| ("電壓", format!("{volts:.2} V"))),
+            ];
+            // Full is no warning: the rail is not coloured by how full it is.
+            let rail = Rail::new("電量", of(percent(battery.level), String::new())).filled(level, (0.0, 0.0));
+            Block { rails: vec![rail], ..Block::facts(Some(("電池", battery.status)), facts.into_iter().flatten().collect()) }
+        });
+        let mut blocks: Vec<Block> = std::iter::once(Block::facts(None, others)).chain(chips).chain(power).chain(battery).collect();
+        blocks.push(Block::facts(Some(("電壓", "")), voltages));
+        if settable {
+            for (index, fan) in sample.fans.iter().enumerate() {
+                fans.push(match &fan.pwm {
+                    Some((_, duty, enable)) => {
+                        let duty = self.fan_drag.filter(|(dragged, _)| *dragged == index).map_or(*duty, |(_, level)| level);
+                        let manual = *enable == 1;
+                        (index, fan.name.clone(), speed(fan), Some(manual), duty, self.fan_reveal(index, manual))
+                    }
+                    None => (index, fan.name.clone(), speed(fan), None, 0.0, 0.0),
+                });
+            }
+        } else {
+            blocks.push(Block::facts(Some(("風扇", "")), sample.fans.iter().map(|fan| (fan.name.clone(), speed(fan))).collect()));
+        }
+        let text = |value| shown.text(value, fahrenheit, true);
+        Some(Content {
+            value: text(shown.value),
+            value_level: Some(self.level_between(sample, module)),
+            second: None,
+            meta: name,
+            chart: (self.history_fractions(module), None),
+            limit: shown.limit.map(text).unwrap_or_default(),
+            rails,
+            blocks,
+            cards: Vec::new(),
+            cores: None,
+            processes: None,
+            fans,
+        })
+    }
+}
+
+/// A rail's value: no words before it, its figure, and what follows it.
+fn of(figure: String, rest: String) -> (String, String, String) {
+    (String::new(), figure, rest)
+}
+
+/// The busiest processes' rows under `heading`, each `amount` written by `shown` and its
+/// share of `whole`; none when there are none.
+fn process_rows(
+    heading: &'static str,
+    list: &[(String, f64)],
+    shown: fn(f64) -> String,
+    whole: f64,
+) -> Option<(&'static str, Vec<ProcessRow>)> {
+    (!list.is_empty()).then(|| {
+        let rows = list.iter().map(|(name, amount)| ProcessRow {
+            name: name.clone(),
+            amount: shown(*amount),
+            share: (amount / whole).clamp(0.0, 1.0),
+            icon: None,
+        });
+        (heading, rows.collect())
+    })
+}
+
+/// A drive's card in the disks' panel: how full each of its mounts is, its health where
+/// S.M.A.R.T. is read, and how much it needs attention, a failing or full disk the most.
+fn drive_card(drive: &Drive, config: &Config) -> (u8, Card) {
+    let temperature = |celsius: f64| temperature_text(celsius, config.stats_fahrenheit, true);
+    let rails: Vec<Rail> = drive
+        .mounts
+        .iter()
+        .map(|(mount, total, free)| {
+            let used = 1.0 - free / total.max(1.0);
+            Rail::new(mount, (String::new(), size_text(*free), String::new())).filled(used, (used, used))
+        })
+        .collect();
+    let health = drive.smart.as_ref().filter(|_| config.stats_disk_smart).map(|smart| match (smart.passed, smart.used) {
+        (false, _) => ("異常".to_string(), 1.0),
+        (true, Some(used)) => (percent(1.0 - used), used),
+        (true, None) => ("正常".to_string(), 0.0),
+    });
+    let unmounted = if rails.is_empty() { "未掛載" } else { "" };
+    let (state, level) = match health {
+        Some((health, level)) => {
+            let words = if unmounted.is_empty() { "健康 ".to_string() } else { format!("{unmounted} · 健康 ") };
+            ((words, health), level)
+        }
+        None => ((unmounted.to_string(), String::new()), 0.0),
+    };
+    // A disk that is failing or full comes first.
+    let worst = rails.iter().map(|rail| rail.level.1).fold(level, f64::max);
+    let attention = u8::from(worst >= WARN) + u8::from(worst >= ALERT);
+    let icon = if drive.external { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" };
+    let smart = drive.smart.as_ref().filter(|_| config.stats_disk_smart);
+    let facts = [
+        drive.temperature.map(|celsius| ("溫度", temperature(celsius))),
+        smart.and_then(|smart| smart.hours).map(|hours| ("通電時間", format!("{hours:.0} 小時"))),
+        smart.and_then(|smart| smart.written).map(|bytes| ("已寫入", size_text(bytes))),
+    ];
+    let facts = facts.into_iter().flatten().map(|(name, value)| (name.to_string(), value)).collect();
+    (attention, Card { icon, name: drive.model.clone(), state, level, rails, facts })
 }
 
 fn label_font() -> pango::FontDescription {
@@ -3586,6 +3715,155 @@ fn label_font() -> pango::FontDescription {
 /// A name stood on end beside a line or bars, a letter a line.
 fn standing_font() -> pango::FontDescription {
     font("Bold", 6.0)
+}
+
+/// Where the text in a well starts, its padding in from its left edge.
+fn text_left(well: Rectangle<i32, Logical>) -> f64 {
+    f64::from(well.loc.x + PADDING)
+}
+
+/// Where the text in a well ends, its padding in from its right edge.
+fn text_right(well: Rectangle<i32, Logical>) -> f64 {
+    f64::from(well.loc.x + well.size.w - PADDING)
+}
+
+/// A well's title: words at its left and at its right, small and faint.
+fn well_title(cr: &Context, colors: &Colors, well: Rectangle<i32, Logical>, left: &str, right: &str) {
+    let small = font("", 9.0);
+    let center = f64::from(well.loc.y + 18);
+    show_text(cr, left, &small, text_left(well), center, colors.ink_3);
+    show_right(cr, right, &small, (text_right(well), center), colors.ink_3);
+}
+
+/// The readings without a most, a name over its value, `columns` to a row from `left`, in
+/// cells across `width`.
+fn draw_cells(cr: &Context, colors: &Colors, facts: &[(String, String)], columns: usize, (left, top): (f64, f64), width: f64) {
+    let (small, label) = (font("", 9.0), font("", 10.0));
+    let cell = width / columns as f64;
+    for (index, (name, value)) in facts.iter().enumerate() {
+        let at = left + cell * (index % columns) as f64;
+        let top = top + f64::from(FACT_ROW) * (index / columns) as f64;
+        show_line(cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
+        show_line(cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
+    }
+}
+
+/// A module's panel's first well: its title, its value, its line under the most it may be,
+/// sliding as far as `slide` and holding `capacity` readings, and its rails.
+fn draw_hero(cr: &Context, colors: &Colors, module: Module, content: &Content, hero: Rectangle<i32, Logical>, (slide, capacity): (f64, usize)) {
+    let inner = WIDTH - PADDING * 2;
+    let (small, label, big) = (font("", 9.0), font("", 10.0), font("600", 20.0));
+    draw_well(cr, colors, hero, f64::from(radius::WELL));
+    well_title(cr, colors, hero, module.title(), &content.meta);
+    let value_center = f64::from(hero.loc.y + TITLE_ROW + 14);
+    let value_color = content.value_level.map_or(colors.ink, |level| level_mix(level, slide, colors.ink));
+    show_text(cr, &content.value, &big, text_left(hero), value_center, value_color);
+    if let Some(second) = &content.second {
+        let at = text_left(hero) + f64::from(text_size(&content.value, &big).0) + 12.0;
+        show_text(cr, second, &label, at, value_center + 3.0, colors.ink_3);
+    }
+    // The line's top is the most it may be, said over it, as the rails under it are measured.
+    let chart = rect(hero.loc.x + PADDING, hero.loc.y + TITLE_ROW + 32 + LIMIT_ROW, inner - PADDING * 2, HERO_CHART);
+    let (x, cy, w, h) = to_f64(chart);
+    show_text(cr, &content.limit, &small, x, cy - 8.0, colors.ink_3);
+    cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.2);
+    cr.set_line_width(1.0);
+    cr.set_dash(&[2.0, 3.0], 0.0);
+    cr.move_to(x, cy + 0.5);
+    cr.line_to(x + w, cy + 0.5);
+    let _ = cr.stroke();
+    cr.set_dash(&[], 0.0);
+    let area = (x, cy + 2.0, w, h - 2.0);
+    if let Some(second) = &content.chart.1 {
+        draw_line(cr, area, second, capacity, slide, colors.ink_3, 1.5, false);
+    }
+    draw_line(cr, area, &content.chart.0, capacity, slide, colors.ink, 1.5, true);
+    let mut rail_y = cy + h + f64::from(GAP);
+    for rail in &content.rails {
+        draw_rail(cr, colors, rail, (x, rail_y, w), slide);
+        rail_y += f64::from(rail.height());
+    }
+}
+
+/// A block's well: its title, its rails as far as `slide`, and its readings in cells across
+/// `cell_width`.
+fn draw_block(cr: &Context, colors: &Colors, block: &Block, well: Rectangle<i32, Logical>, (slide, cell_width): (f64, f64)) {
+    let label = font("", 10.0);
+    draw_well(cr, colors, well, f64::from(radius::WELL));
+    if let Some((left, right)) = &block.title {
+        well_title(cr, colors, well, left, right);
+    }
+    let mut block_y = f64::from(well.loc.y + if block.title.is_some() { TITLE_ROW } else { 6 });
+    for rail in &block.rails {
+        draw_rail(cr, colors, rail, (text_left(well), block_y, cell_width), slide);
+        block_y += f64::from(rail.height());
+    }
+    draw_cells(cr, colors, &block.facts, block.columns(cell_width, &label), (text_left(well), block_y), cell_width);
+}
+
+/// A drive's card: its icon and name, its state and health at the right, colored when it
+/// needs attention, its mounts' rails as far as `slide`, and its readings.
+fn draw_card(cr: &Context, colors: &Colors, card: &Card, well: Rectangle<i32, Logical>, (slide, cell_width): (f64, f64)) {
+    let small = font("", 9.0);
+    draw_well(cr, colors, well, f64::from(radius::WELL));
+    let center = f64::from(well.loc.y + 18);
+    let (words, figure) = &card.state;
+    let figure_color = if card.level >= WARN { level_color(card.level, colors.ink) } else { colors.ink_3 };
+    let mut right = text_right(well);
+    show_right(cr, figure, &small, (right, center), figure_color);
+    right -= f64::from(text_size(figure, &small).0);
+    show_right(cr, words, &small, (right, center), colors.ink_3);
+    right -= f64::from(text_size(words, &small).0);
+    let icon_size = f64::from(DRIVE_ICON);
+    if let Some(icon) = text::named_icon(card.icon, "", DRIVE_ICON, colors.ink_3) {
+        cr.save().ok();
+        cr.translate(text_left(well), center - icon_size / 2.0);
+        crate::stacks::paint_fitted(cr, &icon, icon_size, 1.0);
+        cr.restore().ok();
+    }
+    let name_left = text_left(well) + icon_size + 6.0;
+    show_line(cr, &card.name, &small, (name_left, center, right - name_left - 8.0), colors.ink_3);
+    let mut rail_y = f64::from(well.loc.y + TITLE_ROW);
+    for rail in &card.rails {
+        draw_rail(cr, colors, rail, (text_left(well), rail_y, cell_width), slide);
+        rail_y += f64::from(rail.height());
+    }
+    draw_cells(cr, colors, &card.facts, 3, (text_left(well), rail_y), cell_width);
+}
+
+/// The busiest processes' well under `heading`: each one's icon, name and amount, its share
+/// drawn as the row's length, as the task manager draws it.
+fn draw_process_rows(cr: &Context, colors: &Colors, well: Rectangle<i32, Logical>, heading: &str, rows: &[ProcessRow]) {
+    let inner = WIDTH - PADDING * 2;
+    let label = font("", 10.0);
+    draw_well(cr, colors, well, f64::from(radius::WELL));
+    well_title(cr, colors, well, "程序", heading);
+    for (index, row) in rows.iter().enumerate() {
+        let ProcessRow { name, amount: value, share, icon } = row;
+        let row = rect(well.loc.x + INSET, well.loc.y + TITLE_ROW + DETAIL_ROW * index as i32 + 1, inner - INSET * 2, DETAIL_ROW - 2);
+        let (x, top, w, h) = to_f64(row);
+        let length = w * share;
+        if length >= 1.0 {
+            text::rounded_rectangle(cr, x, top, length, h, f64::from(radius::INNER).min(length / 2.0));
+            cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.08);
+            let _ = cr.fill();
+        }
+        let center = top + h / 2.0;
+        let icon_size = f64::from(PROCESS_ICON);
+        // An application's icon, as the Dock draws it; a process of none, the task
+        // manager's icon for a process.
+        let process = || text::named_icon(PROCESS_SYMBOL, "", PROCESS_ICON, colors.ink_3);
+        if let Some(icon) = icon.clone().or_else(process) {
+            cr.save().ok();
+            cr.translate(text_left(well), center - icon_size / 2.0);
+            crate::stacks::paint_fitted(cr, &icon, icon_size, 1.0);
+            cr.restore().ok();
+        }
+        let name_left = text_left(well) + icon_size + 8.0;
+        let value_width = f64::from(text_size(value, &label).0);
+        show_line(cr, name, &label, (name_left, center, text_right(well) - name_left - value_width - 8.0), colors.ink);
+        show_right(cr, value, &label, (text_right(well), center), colors.ink_3);
+    }
 }
 
 impl Panel {
@@ -3614,9 +3892,7 @@ impl Panel {
     fn draw(&mut self, module: Module, content: &Content, shown: &Shown, (slide, capacity): (f64, usize)) {
         let colors = colors(shown.dark);
         let inner = WIDTH - PADDING * 2;
-        let small = font("", 9.0);
         let label = font("", 10.0);
-        let big = font("600", 20.0);
         let cell_width = f64::from(inner - PADDING * 2);
 
         // Measured first: each well's place.
@@ -3656,20 +3932,7 @@ impl Panel {
             y += well.size.h + GAP;
             well
         });
-        self.parts.retain(|(part, _)| !matches!(part, Part::FanMode(_) | Part::FanSpeed(_)));
-        if let Some(well) = fans {
-            let mut row_y = well.loc.y + TITLE_ROW;
-            for (index, .., reveal) in &content.fans {
-                let row = |at: i32, height: i32| rect(well.loc.x + INSET, at, inner - INSET * 2, height);
-                self.parts.push((Part::FanMode(*index), row(row_y, LIST_ROW)));
-                row_y += LIST_ROW;
-                let height = slider_height(*reveal);
-                if height > 0 {
-                    self.parts.push((Part::FanSpeed(*index), row(row_y, height)));
-                    row_y += height;
-                }
-            }
-        }
+        self.place_fan_rows(content, fans);
         let processes = content.processes.as_ref().map(|(_, rows)| {
             let well = rect(PADDING, y, inner, TITLE_ROW + DETAIL_ROW * rows.len() as i32 + INSET);
             y += well.size.h + GAP;
@@ -3678,7 +3941,7 @@ impl Panel {
         // Kept to the screen under the bar by scrolling from the disks, else the processes,
         // else all under the line, down to the footer.
         let below_hero = hero.loc.y + hero.size.h + GAP;
-        let top = cards.first().map(|(_, well)| well.loc.y).or(processes.map(|well| well.loc.y)).unwrap_or(below_hero);
+        let top = cards.first().map(|(_, well)| well.loc.y).or_else(|| processes.map(|well| well.loc.y)).unwrap_or(below_hero);
         let bottom = (y - GAP).max(top);
         let cut = (self.footer_at(y) - shown.room).clamp(0, (bottom - top - LIST_ROW * 2).max(0));
         self.scroll = self.scroll.clamp(0, cut);
@@ -3687,181 +3950,26 @@ impl Panel {
         let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, radius::PANEL) else {
             return;
         };
-        let text_left = |well: Rectangle<i32, Logical>| f64::from(well.loc.x + PADDING);
-        let text_right = |well: Rectangle<i32, Logical>| f64::from(well.loc.x + well.size.w - PADDING);
-        let title = |well: Rectangle<i32, Logical>, left: &str, right: &str| {
-            let center = f64::from(well.loc.y + 18);
-            show_text(&cr, left, &small, text_left(well), center, colors.ink_3);
-            show_right(&cr, right, &small, (text_right(well), center), colors.ink_3);
-        };
-        // The readings without a most, a name over its value, `columns` to a row from `left`.
-        let cells = |facts: &[(String, String)], columns: usize, left: f64, top: f64| {
-            let cell = cell_width / columns as f64;
-            for (index, (name, value)) in facts.iter().enumerate() {
-                let at = left + cell * (index % columns) as f64;
-                let top = top + f64::from(FACT_ROW) * (index / columns) as f64;
-                show_line(&cr, name, &small, (at, top + 11.0, cell - 8.0), colors.ink_3);
-                show_line(&cr, value, &label, (at, top + 27.0, cell - 8.0), colors.ink);
-            }
-        };
-
-        draw_well(&cr, &colors, hero, f64::from(radius::WELL));
-        title(hero, module.title(), &content.meta);
-        let value_center = f64::from(hero.loc.y + TITLE_ROW + 14);
-        let value_color = content.value_level.map_or(colors.ink, |level| level_mix(level, slide, colors.ink));
-        show_text(&cr, &content.value, &big, text_left(hero), value_center, value_color);
-        if let Some(second) = &content.second {
-            let at = text_left(hero) + f64::from(text_size(&content.value, &big).0) + 12.0;
-            show_text(&cr, second, &label, at, value_center + 3.0, colors.ink_3);
-        }
-        // The line's top is the most it may be, said over it, as the rails under it are measured.
-        let chart = rect(hero.loc.x + PADDING, hero.loc.y + TITLE_ROW + 32 + LIMIT_ROW, inner - PADDING * 2, HERO_CHART);
-        let (x, cy, w, h) = to_f64(chart);
-        show_text(&cr, &content.limit, &small, x, cy - 8.0, colors.ink_3);
-        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.2);
-        cr.set_line_width(1.0);
-        cr.set_dash(&[2.0, 3.0], 0.0);
-        cr.move_to(x, cy + 0.5);
-        cr.line_to(x + w, cy + 0.5);
-        let _ = cr.stroke();
-        cr.set_dash(&[], 0.0);
-        let area = (x, cy + 2.0, w, h - 2.0);
-        if let Some(second) = &content.chart.1 {
-            draw_line(&cr, area, second, capacity, slide, colors.ink_3, 1.5, false);
-        }
-        draw_line(&cr, area, &content.chart.0, capacity, slide, colors.ink, 1.5, true);
-        let mut rail_y = cy + h + f64::from(GAP);
-        for rail in &content.rails {
-            draw_rail(&cr, &colors, rail, (x, rail_y, w), slide);
-            rail_y += f64::from(rail.height());
-        }
-
+        draw_hero(&cr, &colors, module, content, hero, (slide, capacity));
         for (block, well) in &blocks {
-            paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, *well, f64::from(radius::WELL));
-                if let Some((left, right)) = &block.title {
-                    title(*well, left, right);
-                }
-                let mut block_y = f64::from(well.loc.y + if block.title.is_some() { TITLE_ROW } else { 6 });
-                for rail in &block.rails {
-                    draw_rail(&cr, &colors, rail, (text_left(*well), block_y, cell_width), slide);
-                    block_y += f64::from(rail.height());
-                }
-                cells(&block.facts, block.columns(cell_width, &label), text_left(*well), block_y);
-            });
+            paint_well(&cr, scrolled, well.loc.y, || draw_block(&cr, &colors, block, *well, (slide, cell_width)));
         }
         for (card, well) in &cards {
-            paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, *well, f64::from(radius::WELL));
-                let center = f64::from(well.loc.y + 18);
-                let (words, figure) = &card.state;
-                let figure_color = if card.level >= WARN { level_color(card.level, colors.ink) } else { colors.ink_3 };
-                let mut right = text_right(*well);
-                show_right(&cr, figure, &small, (right, center), figure_color);
-                right -= f64::from(text_size(figure, &small).0);
-                show_right(&cr, words, &small, (right, center), colors.ink_3);
-                right -= f64::from(text_size(words, &small).0);
-                let icon_size = f64::from(DRIVE_ICON);
-                if let Some(icon) = text::named_icon(card.icon, "", DRIVE_ICON, colors.ink_3) {
-                    cr.save().ok();
-                    cr.translate(text_left(*well), center - icon_size / 2.0);
-                    crate::stacks::paint_fitted(&cr, &icon, icon_size, 1.0);
-                    cr.restore().ok();
-                }
-                let name_left = text_left(*well) + icon_size + 6.0;
-                show_line(&cr, &card.name, &small, (name_left, center, right - name_left - 8.0), colors.ink_3);
-                let mut rail_y = f64::from(well.loc.y + TITLE_ROW);
-                for rail in &card.rails {
-                    draw_rail(&cr, &colors, rail, (text_left(*well), rail_y, cell_width), slide);
-                    rail_y += f64::from(rail.height());
-                }
-                cells(&card.facts, 3, text_left(*well), rail_y);
-            });
+            paint_well(&cr, scrolled, well.loc.y, || draw_card(&cr, &colors, card, *well, (slide, cell_width)));
         }
         if let (Some(well), Some((values, said))) = (cores, &content.cores) {
             paint_well(&cr, scrolled, well.loc.y, || {
                 draw_well(&cr, &colors, well, f64::from(radius::WELL));
-                title(well, "核心", said);
+                well_title(&cr, &colors, well, "核心", said);
                 let area = rect(well.loc.x + PADDING, well.loc.y + TITLE_ROW, inner - PADDING * 2, CORES_HEIGHT);
                 draw_columns(&cr, to_f64(area), values, 2.0, colors.ink, true);
             });
         }
         if let Some(well) = fans {
-            paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, well, f64::from(radius::WELL));
-                title(well, "風扇", "");
-                for (part, area) in &self.parts {
-                    let (index, center) = (match part {
-                        Part::FanMode(index) | Part::FanSpeed(index) => *index,
-                        _ => continue,
-                    }, f64::from(area.loc.y + area.size.h / 2));
-                    let Some((_, name, speed, manual, duty, reveal)) = content.fans.iter().find(|fan| fan.0 == index) else {
-                        continue;
-                    };
-                    let left = f64::from(area.loc.x + PADDING - INSET);
-                    let right = f64::from(area.loc.x + area.size.w - PADDING + INSET);
-                    if let Part::FanSpeed(_) = part {
-                        // Grown open from under its fan's row, clipped to how far it has come and
-                        // fading in with it.
-                        let (x, top, w, h) = to_f64(*area);
-                        let center = top + f64::from(LIST_ROW) / 2.0 - f64::from(LIST_ROW) * (1.0 - reveal) / 2.0;
-                        cr.save().ok();
-                        cr.rectangle(x, top, w, h);
-                        cr.clip();
-                        cr.push_group();
-                        let value = percent(*duty);
-                        let value_width = f64::from(text_size("100%", &label).0);
-                        show_right(&cr, &value, &label, (right, center), colors.ink_3);
-                        let track = right - value_width - 12.0 - f64::from(FAN_KNOB) - left - f64::from(FAN_KNOB);
-                        draw_slider(&cr, &colors, shown.dark, (left + f64::from(FAN_KNOB), center, track), *duty);
-                        let _ = cr.pop_group_to_source();
-                        let _ = cr.paint_with_alpha(*reveal);
-                        cr.restore().ok();
-                        continue;
-                    }
-                    let color = draw_list_row(&cr, &colors, *area, manual.is_some() && shown.hovered == Some(*part));
-                    show_text(&cr, name, &label, left, center, color);
-                    let shown_speed = match manual {
-                        Some(true) => format!("{speed} · 手動"),
-                        Some(false) => format!("{speed} · 自動"),
-                        None => speed.clone(),
-                    };
-                    show_right(&cr, &shown_speed, &label, (right, center), color);
-                }
-            });
+            paint_well(&cr, scrolled, well.loc.y, || self.draw_fan_rows(&cr, &colors, content, well, shown));
         }
         if let (Some(well), Some((heading, rows))) = (processes, &content.processes) {
-            paint_well(&cr, scrolled, well.loc.y, || {
-                draw_well(&cr, &colors, well, f64::from(radius::WELL));
-                title(well, "程序", heading);
-                // Each one's share drawn as the row's length, as the task manager draws it.
-                for (index, row) in rows.iter().enumerate() {
-                    let ProcessRow { name, amount: value, share, icon } = row;
-                    let row = rect(well.loc.x + INSET, well.loc.y + TITLE_ROW + DETAIL_ROW * index as i32 + 1, inner - INSET * 2, DETAIL_ROW - 2);
-                    let (x, top, w, h) = to_f64(row);
-                    let length = w * share;
-                    if length >= 1.0 {
-                        text::rounded_rectangle(&cr, x, top, length, h, f64::from(radius::INNER).min(length / 2.0));
-                        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.08);
-                        let _ = cr.fill();
-                    }
-                    let center = top + h / 2.0;
-                    let icon_size = f64::from(PROCESS_ICON);
-                    // An application's icon, as the Dock draws it; a process of none, the task
-                    // manager's icon for a process.
-                    let process = || text::named_icon(PROCESS_SYMBOL, "", PROCESS_ICON, colors.ink_3);
-                    if let Some(icon) = icon.clone().or_else(process) {
-                        cr.save().ok();
-                        cr.translate(text_left(well), center - icon_size / 2.0);
-                        crate::stacks::paint_fitted(&cr, &icon, icon_size, 1.0);
-                        cr.restore().ok();
-                    }
-                    let name_left = text_left(well) + icon_size + 8.0;
-                    let value_width = f64::from(text_size(value, &label).0);
-                    show_line(&cr, name, &label, (name_left, center, text_right(well) - name_left - value_width - 8.0), colors.ink);
-                    show_right(&cr, value, &label, (text_right(well), center), colors.ink_3);
-                }
-            });
+            paint_well(&cr, scrolled, well.loc.y, || draw_process_rows(&cr, &colors, well, heading, rows));
         }
         if scrolled.cut() > 0 {
             let (length, view) = (f64::from(bottom - top), f64::from(scrolled.view));
@@ -3885,6 +3993,73 @@ impl Panel {
         self.draw_footer(&cr, shown);
         drop(cr);
         self.picture = text::picture(surface);
+    }
+
+    /// Puts the fans' rows among the parts, in the fans' `well` where there is one: each fan's
+    /// row, and under it its slider as far as it has opened.
+    fn place_fan_rows(&mut self, content: &Content, fans: Option<Rectangle<i32, Logical>>) {
+        let inner = WIDTH - PADDING * 2;
+        let slider_height = |reveal: f64| (f64::from(LIST_ROW) * reveal).round() as i32;
+        self.parts.retain(|(part, _)| !matches!(part, Part::FanMode(_) | Part::FanSpeed(_)));
+        if let Some(well) = fans {
+            let mut row_y = well.loc.y + TITLE_ROW;
+            for (index, .., reveal) in &content.fans {
+                let row = |at: i32, height: i32| rect(well.loc.x + INSET, at, inner - INSET * 2, height);
+                self.parts.push((Part::FanMode(*index), row(row_y, LIST_ROW)));
+                row_y += LIST_ROW;
+                let height = slider_height(*reveal);
+                if height > 0 {
+                    self.parts.push((Part::FanSpeed(*index), row(row_y, height)));
+                    row_y += height;
+                }
+            }
+        }
+    }
+
+    /// The fans' well: each fan's row, which sets it by hand or lets it be, and under one set by
+    /// hand its slider, grown open from under its row.
+    fn draw_fan_rows(&self, cr: &Context, colors: &Colors, content: &Content, well: Rectangle<i32, Logical>, shown: &Shown) {
+        let label = font("", 10.0);
+        draw_well(cr, colors, well, f64::from(radius::WELL));
+        well_title(cr, colors, well, "風扇", "");
+        for (part, area) in &self.parts {
+            let (index, center) = (match part {
+                Part::FanMode(index) | Part::FanSpeed(index) => *index,
+                _ => continue,
+            }, f64::from(area.loc.y + area.size.h / 2));
+            let Some((_, name, speed, manual, duty, reveal)) = content.fans.iter().find(|fan| fan.0 == index) else {
+                continue;
+            };
+            let left = f64::from(area.loc.x + PADDING - INSET);
+            let right = f64::from(area.loc.x + area.size.w - PADDING + INSET);
+            if let Part::FanSpeed(_) = part {
+                // Grown open from under its fan's row, clipped to how far it has come and
+                // fading in with it.
+                let (x, top, w, h) = to_f64(*area);
+                let center = top + f64::from(LIST_ROW) / 2.0 - f64::from(LIST_ROW) * (1.0 - reveal) / 2.0;
+                cr.save().ok();
+                cr.rectangle(x, top, w, h);
+                cr.clip();
+                cr.push_group();
+                let value = percent(*duty);
+                let value_width = f64::from(text_size("100%", &label).0);
+                show_right(cr, &value, &label, (right, center), colors.ink_3);
+                let track = right - value_width - 12.0 - f64::from(FAN_KNOB) - left - f64::from(FAN_KNOB);
+                draw_slider(cr, colors, shown.dark, (left + f64::from(FAN_KNOB), center, track), *duty);
+                let _ = cr.pop_group_to_source();
+                let _ = cr.paint_with_alpha(*reveal);
+                cr.restore().ok();
+                continue;
+            }
+            let color = draw_list_row(cr, colors, *area, manual.is_some() && shown.hovered == Some(*part));
+            show_text(cr, name, &label, left, center, color);
+            let shown_speed = match manual {
+                Some(true) => format!("{speed} · 手動"),
+                Some(false) => format!("{speed} · 自動"),
+                None => speed.clone(),
+            };
+            show_right(cr, &shown_speed, &label, (right, center), color);
+        }
     }
 
     /// The footer's two actions side by side at `y`, put among the parts, and the panel's
@@ -3989,25 +4164,8 @@ impl Nekoland {
     /// Passes the settings to the reading thread, takes in what it read, and draws the open
     /// panel again when anything it shows changed.
     pub(crate) fn refresh_stats(&mut self) {
+        let wanted = self.ask_stats_reader();
         let config = &self.config;
-        let wanted = Module::ALL.into_iter().filter(|module| module.enabled(config)).fold(0, |bits, module| bits | module.bit());
-        let asked = Asked {
-            wanted,
-            intervals: Module::ALL.map(|module| module.interval(config)),
-            processes: Module::ALL.map(|module| module.processes(config) as usize),
-            gpu_shown: self.stats_panel_view() == Some(View::Module(Module::Gpu)),
-            listing: self.stats_panel_view().is_some(),
-            public_ip: config.stats_network_public_ip,
-            interface: config.stats_network_interface.clone(),
-            gpu: config.stats_gpu_shown.clone(),
-            mount: config.stats_disk_mount.clone(),
-            sensor: config.stats_sensors_shown.first().cloned().unwrap_or_else(|| "hottest".into()),
-        };
-        if let Ok(mut shared) = ASKED.lock() {
-            if *shared != asked {
-                *shared = asked;
-            }
-        }
         let combined = config.stats_combined || !config.stats_text.is_empty();
         let animations = config.animations;
         let fahrenheit = config.stats_fahrenheit;
@@ -4100,6 +4258,31 @@ impl Nekoland {
         let shown = Shown { scroll: panel.scroll, ..shown };
         panel.shown = (text::icon_waits() == waits).then_some(shown);
         self.menu_bar.popup = Some(Popup::Stats(panel));
+    }
+
+    /// Passes the settings to the reading thread: what to read, how often and how much of it.
+    /// Returns the modules wanted, a bit each.
+    fn ask_stats_reader(&self) -> u32 {
+        let config = &self.config;
+        let wanted = Module::ALL.into_iter().filter(|module| module.enabled(config)).fold(0, |bits, module| bits | module.bit());
+        let asked = Asked {
+            wanted,
+            intervals: Module::ALL.map(|module| module.interval(config)),
+            processes: Module::ALL.map(|module| module.processes(config) as usize),
+            gpu_shown: self.stats_panel_view() == Some(View::Module(Module::Gpu)),
+            listing: self.stats_panel_view().is_some(),
+            public_ip: config.stats_network_public_ip,
+            interface: config.stats_network_interface.clone(),
+            gpu: config.stats_gpu_shown.clone(),
+            mount: config.stats_disk_mount.clone(),
+            sensor: config.stats_sensors_shown.first().cloned().unwrap_or_else(|| "hottest".into()),
+        };
+        if let Ok(mut shared) = ASKED.lock() {
+            if *shared != asked {
+                *shared = asked;
+            }
+        }
+        wanted
     }
 
     /// Opens a panel under its place in the bar, or closes it if it is open.
@@ -4243,7 +4426,6 @@ impl Nekoland {
                 self.set_fan(index, None);
                 return;
             }
-            Some(Part::FanSpeed(_)) => return,
             // The reading's own panel takes the place of them all's.
             Some(Part::Row(module)) => {
                 let x = panel.x;
@@ -4253,7 +4435,7 @@ impl Nekoland {
             }
             Some(Part::Tasks) => config::spawn(TASKS_COMMAND),
             Some(Part::Settings) => config::spawn(&format!("NEKOLAND_SETTINGS_PAGE={SETTINGS_PAGE} nekoland-settings")),
-            None => return,
+            Some(Part::FanSpeed(_)) | None => return,
         }
         self.close_menu();
     }
@@ -4366,7 +4548,7 @@ mod tests {
         assert_eq!(desktop.parts[0], ("CPU".to_string(), 31.438, Some(190.0)));
         assert_eq!(desktop.parts.last().unwrap(), &("GPU".to_string(), 38.0, Some(285.0)));
         // Intel's platform domain, or a battery running the machine, is all of it.
-        let mut laptop = rapl.clone();
+        let mut laptop = rapl;
         laptop.push(("psys".into(), 12.5));
         assert_eq!(power_of(&laptop, Some(9.0), None, None).map(|power| (power.total, power.whole)), Some((12.5, true)));
         assert_eq!(power_of(&[], Some(9.0), None, None).map(|power| (power.total, power.whole)), Some((9.0, true)));

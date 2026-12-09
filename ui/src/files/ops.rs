@@ -99,22 +99,7 @@ pub fn menu(
         return (menu, Vec::new());
     }
 
-    let first = gio::Menu::new();
-    first.append(Some("打開"), Some("win.open"));
-    if let [info] = chosen {
-        if is_dir(info) {
-            first.append(Some("在新分頁打開"), Some("win.open-tab"));
-        } else {
-            let apps = open_with_menu(info);
-            if apps.n_items() > 0 {
-                first.append_submenu(Some("打開檔案的應用程式"), &apps);
-            }
-        }
-        if let Some(path) = info_file(info).and_then(|file| file.path()) {
-            add_windows_menu(&first, &path);
-        }
-    }
-    menu.append_section(None, &first);
+    menu.append_section(None, &opening_section(chosen));
     menu.append_section(None, &section(&[("丟到垃圾桶", "win.trash")]));
 
     let rename_label = match chosen.len() {
@@ -152,6 +137,35 @@ pub fn menu(
     tag_section.append(Some("標籤⋯"), Some("win.all-tags"));
     menu.append_section(None, &tag_section);
 
+    let last = last_section(pane, &here, chosen);
+    if last.n_items() > 0 {
+        menu.append_section(None, &last);
+    }
+    (menu, vec![("tags".to_string(), tag_dots(win, chosen).upcast())])
+}
+
+/// The first section for what is chosen: opening it, and the programs that open one file.
+fn opening_section(chosen: &[gio::FileInfo]) -> gio::Menu {
+    let first = gio::Menu::new();
+    first.append(Some("打開"), Some("win.open"));
+    if let [info] = chosen {
+        if is_dir(info) {
+            first.append(Some("在新分頁打開"), Some("win.open-tab"));
+        } else {
+            let apps = open_with_menu(info);
+            if apps.n_items() > 0 {
+                first.append_submenu(Some("打開檔案的應用程式"), &apps);
+            }
+        }
+        if let Some(path) = info_file(info).and_then(|file| file.path()) {
+            add_windows_menu(&first, &path);
+        }
+    }
+    first
+}
+
+/// The last section for what is chosen: its folder, the sidebar, and what is done to pictures; empty when none of it fits.
+fn last_section(pane: &Pane, here: &Where, chosen: &[gio::FileInfo]) -> gio::Menu {
     let last = gio::Menu::new();
     if pane.is_searching() || matches!(here, Where::Recent | Where::Tag(_)) {
         last.append(Some("顯示所在檔案夾"), Some("win.reveal"));
@@ -171,10 +185,7 @@ pub fn menu(
             last.append(Some("向左旋轉"), Some("win.rotate"));
         }
     }
-    if last.n_items() > 0 {
-        menu.append_section(None, &last);
-    }
-    (menu, vec![("tags".to_string(), tag_dots(win, chosen).upcast())])
+    last
 }
 
 /// One button a tag, in its colour, ringed when every chosen item has it.
@@ -654,7 +665,7 @@ pub fn drop_into(files: &[gio::File], folder: &gio::File, target: &gtk::DropTarg
     let movable = target
         .current_drop()
         .is_none_or(|drop| drop.actions().contains(gdk::DragAction::MOVE));
-    let paths: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
+    let paths: Vec<PathBuf> = files.iter().filter_map(gio::prelude::FileExt::path).collect();
     let device = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
     let same_drive = paths
         .iter()
@@ -739,7 +750,7 @@ pub fn copy_to_clipboard(win: &Window, files: &[gio::File], cut: bool) {
     }
     let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
     let copied = format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n"));
-    let list = uris.iter().map(|u| format!("{u}\r\n")).collect::<String>();
+    let list = uris.iter().flat_map(|u| [u.as_str(), "\r\n"]).collect::<String>();
     let provider = gdk::ContentProvider::new_union(&[
         gdk::ContentProvider::for_bytes(COPIED_FILES, &glib::Bytes::from_owned(copied.into_bytes())),
         gdk::ContentProvider::for_bytes(URI_LIST, &glib::Bytes::from_owned(list.into_bytes())),
@@ -765,7 +776,7 @@ pub fn copy_paths(win: &Window, files: &[gio::File]) {
 }
 
 /// Files copied or cut anywhere go into `folder`: copied, or moved when they were cut.
-pub fn paste(win: &Rc<Window>, folder: gio::File) {
+pub fn paste(win: &Rc<Window>, folder: &gio::File) {
     let Some(into) = folder.path() else { return };
     let clipboard = win.window.clipboard();
     clipboard.read_async(
@@ -1094,7 +1105,7 @@ pub fn rename(win: &Rc<Window>, files: Vec<gio::File>) {
         1 => rename_one(win, files.into_iter().next().expect("one")),
         _ => {
             let weak = Rc::downgrade(win);
-            let before: Vec<Option<PathBuf>> = files.iter().map(|f| f.path()).collect();
+            let before: Vec<Option<PathBuf>> = files.iter().map(gio::prelude::FileExt::path).collect();
             rename::ask(&win.window, files, move |done| match done {
                 Ok(renamed) => undo::record(Change::Renamed(
                     before
@@ -1141,10 +1152,10 @@ pub fn make_links(win: &Rc<Window>, files: &[gio::File]) {
 /// A ZIP archive of what is chosen, beside it, by bsdtar or zip; its row shows how far
 /// along it is.
 pub fn compress(win: &Rc<Window>, pane: &Rc<Pane>, files: &[gio::File]) {
-    let Some(folder) = files.first().and_then(|f| f.parent()).and_then(|p| p.path()) else {
+    let Some(folder) = files.first().and_then(gio::prelude::FileExt::parent).and_then(|p| p.path()) else {
         return;
     };
-    let names: Vec<PathBuf> = files.iter().filter_map(|f| f.basename()).collect();
+    let names: Vec<PathBuf> = files.iter().filter_map(gio::prelude::FileExt::basename).collect();
     let name = match names.as_slice() {
         [one] => {
             let mut name = one.clone().into_os_string();
@@ -1160,7 +1171,7 @@ pub fn compress(win: &Rc<Window>, pane: &Rc<Pane>, files: &[gio::File]) {
         target
     };
     // Weighed away from the window's thread: a large folder takes a while to walk.
-    let paths: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
+    let paths: Vec<PathBuf> = files.iter().filter_map(gio::prelude::FileExt::path).collect();
     let (sender, sized) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = sender.send(paths.iter().map(|p| size_of(p)).sum::<u64>().max(1));
@@ -1475,7 +1486,7 @@ pub fn set_wallpaper(win: &Rc<Window>, file: &gio::File) {
 pub fn rotate_left(win: &Rc<Window>, files: Vec<gio::File>) {
     let (sender, receiver) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
-        for path in files.iter().filter_map(|f| f.path()) {
+        for path in files.iter().filter_map(gio::prelude::FileExt::path) {
             if let Err(err) = rotate(&path) {
                 let name = path
                     .file_name()
@@ -1579,7 +1590,7 @@ pub fn remove_bookmark(win: &Rc<Window>, folder: &gio::File) {
     let kept: String = text
         .lines()
         .filter(|line| line.split(' ').next() != Some(uri.as_str()))
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line, "\n"])
         .collect();
     write_bookmarks(win, &path, &kept);
 }
@@ -1589,7 +1600,7 @@ pub fn remove_bookmark(win: &Rc<Window>, folder: &gio::File) {
 pub fn place_bookmark(win: &Rc<Window>, folder: &gio::File, before: Option<&gio::File>) {
     let path = bookmarks_path();
     let Some(text) = read_bookmarks(win, &path) else { return };
-    let before = before.map(|b| b.uri());
+    let before = before.map(gio::prelude::FileExt::uri);
     write_bookmarks(win, &path, &bookmarks_placed(&text, &folder.uri(), before.as_deref()));
 }
 
@@ -1605,7 +1616,7 @@ fn bookmarks_placed(text: &str, uri: &str, before: Option<&str>) -> String {
         .and_then(|before| lines.iter().position(|l| is_of(l, before)))
         .unwrap_or(lines.len());
     lines.insert(at, line);
-    lines.iter().map(|line| format!("{line}\n")).collect()
+    lines.iter().flat_map(|line| [*line, "\n"]).collect()
 }
 
 /// The bookmarks file's text, empty when there is none yet. One that cannot be read is not

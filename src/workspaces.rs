@@ -217,7 +217,9 @@ impl Nekoland {
             .filter(|window| !self.workspaces.is_sticky(window))
             .cloned()
             .collect();
-        leaving.iter().for_each(|window| self.space.unmap_elem(window));
+        for window in &leaving {
+            self.space.unmap_elem(window);
+        }
         self.hover_dismiss();
 
         let wallpaper = self.desktop_wallpaper(self.workspaces.active);

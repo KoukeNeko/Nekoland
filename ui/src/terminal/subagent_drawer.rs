@@ -238,7 +238,7 @@ impl Drawer {
         let file = subagents::transcript_of(folder, None, id);
         let detail = self.detail_of(file.clone());
         let reply = agent.reply.clone().or_else(|| detail.reply.clone().filter(|_| agent.finished.is_some()));
-        self.show_detail(&detail, reply, tr("回覆"), file);
+        self.show_detail(&detail, reply.as_deref(), tr("回覆"), file);
         true
     }
 
@@ -253,13 +253,13 @@ impl Drawer {
         let file = subagents::transcript_of(folder, Some(run), id);
         let detail = self.detail_of(file.clone());
         let result = step.result.clone().or_else(|| detail.reply.clone().filter(|_| step.state != State::Running));
-        self.show_detail(&detail, result, tr("結果"), file);
+        self.show_detail(&detail, result.as_deref(), tr("結果"), file);
         true
     }
 
     /// What a subagent said last, what it was asked and the tools it called, and the foot's buttons for them.
-    fn show_detail(&self, detail: &Detail, reply: Option<String>, reply_heading: &str, transcript: PathBuf) {
-        if let Some(reply) = &reply {
+    fn show_detail(&self, detail: &Detail, reply: Option<&str>, reply_heading: &str, transcript: PathBuf) {
+        if let Some(reply) = reply {
             self.body.append(&section(reply_heading, reply, true));
             self.foot.append(&copy_button(reply));
         }

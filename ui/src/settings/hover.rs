@@ -162,19 +162,13 @@ pub(crate) fn hover_page(config: &Config) -> adw::PreferencesPage {
     page
 }
 
+/// The first entry of the fields dialog's list: the panel's parts and the fields every kind has.
+const BASIC: &str = "基本資訊";
+
 /// The hover panel's parts and every kind's fields, each to show or leave out, beside the
 /// panel as the compositor draws it, as FinderHover's display settings.
 pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Vec<String>>>) {
-    const BASIC: &str = "基本資訊";
-    // A line a part: its name, then its fields' labels, by tabs.
-    let catalogue: Vec<(String, Vec<String>)> = output("nekoland", &["msg", "hover fields"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split('\t');
-            Some((words.next()?.to_string(), words.map(String::from).collect()))
-        })
-        .collect();
+    let catalogue = hover_catalogue();
     let labels_of = |name: &str| {
         catalogue
             .iter()
@@ -191,74 +185,16 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
         .filter(|(name, _)| name != "dates" && name != "file")
         .cloned()
         .collect();
-    let is_hidden = {
+    let is_hidden: Rc<dyn Fn(&str) -> bool> = Rc::new({
         let hidden = hidden.clone();
         move |name: &str| hidden.borrow().iter().any(|hidden| hidden == name)
-    };
+    });
 
-    let picture = gtk::Picture::builder()
-        .can_shrink(true)
-        .content_fit(gtk::ContentFit::Contain)
-        .halign(gtk::Align::Center)
-        .valign(gtk::Align::Start)
-        .margin_top(24)
-        .margin_bottom(24)
-        .margin_start(16)
-        .margin_end(16)
-        .build();
     let selected = Rc::new(RefCell::new(BASIC.to_string()));
-    let show_preview: Rc<dyn Fn()> = Rc::new({
-        let (picture, selected) = (picture.clone(), selected.clone());
-        move || {
-            let command = format!("hover preview {}", selected.borrow());
-            let Some(reply) = output("nekoland", &["msg", &command]) else {
-                return;
-            };
-            let words: Vec<&str> = reply.trim().split('\t').collect();
-            let [path, width, height] = words[..] else {
-                return;
-            };
-            match gdk::Texture::from_filename(path) {
-                Ok(texture) => {
-                    picture.set_paintable(Some(&texture));
-                    // In points: the PNG is drawn at the screen's scale.
-                    picture.set_size_request(width.parse().unwrap_or(-1), height.parse().unwrap_or(-1));
-                }
-                Err(err) => eprintln!("{path}: {err}"),
-            }
-        }
-    });
-
-    // Each kind in the list says how many of its fields show, or that it is off.
-    let summaries: Rc<Vec<(String, Vec<String>, gtk::Label)>> = Rc::new(
-        kinds
-            .iter()
-            .map(|(name, labels)| {
-                let label = gtk::Label::builder()
-                    .css_classes(["dim-label", "numeric"])
-                    .build();
-                (name.clone(), labels.clone(), label)
-            })
-            .collect(),
-    );
-    let summarize: Rc<dyn Fn()> = Rc::new({
-        let (summaries, is_hidden) = (summaries.clone(), is_hidden.clone());
-        move || {
-            for (name, labels, label) in summaries.iter() {
-                if is_hidden(name) || is_hidden("type") {
-                    label.set_label("關閉");
-                } else {
-                    let shown = labels
-                        .iter()
-                        .filter(|field| !is_hidden(&format!("{name}/{field}")))
-                        .count();
-                    label.set_label(&format!("{shown}/{}", labels.len()));
-                }
-            }
-        }
-    });
+    let (picture, show_preview) = hover_preview(&selected);
+    let (summaries, summarize) = kind_summaries(&kinds, &is_hidden);
     let toggle: Rc<dyn Fn(&str, bool)> = Rc::new({
-        let (hidden, summarize, show_preview) = (hidden.clone(), summarize.clone(), show_preview.clone());
+        let (hidden, summarize, show_preview) = (hidden, summarize.clone(), show_preview.clone());
         move |name, shown| {
             {
                 let mut hidden = hidden.borrow_mut();
@@ -276,18 +212,6 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
             show_preview();
         }
     });
-    let switch = {
-        let (toggle, is_hidden) = (toggle.clone(), is_hidden.clone());
-        move |title: &str, name: String| {
-            let row = adw::SwitchRow::builder()
-                .title(title)
-                .active(!is_hidden(&name))
-                .build();
-            let toggle = toggle.clone();
-            row.connect_active_notify(move |row| toggle(&name, row.is_active()));
-            row
-        }
-    };
 
     let inspector = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -300,47 +224,7 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
     let fill_inspector = {
         let (inspector, toggle, is_hidden) = (inspector.clone(), toggle.clone(), is_hidden.clone());
         let kinds = kinds.clone();
-        move |name: &str| {
-            while let Some(child) = inspector.first_child() {
-                inspector.remove(&child);
-            }
-            if name == BASIC {
-                let sections = group(BASIC);
-                for (title, section) in HOVER_SECTIONS {
-                    sections.add(&switch(title, section.to_string()));
-                }
-                inspector.append(&sections);
-                for (part, title, labels) in &basic {
-                    let fields = group(title);
-                    for label in labels {
-                        fields.add(&switch(label, format!("{part}/{label}")));
-                    }
-                    inspector.append(&fields);
-                }
-                return;
-            }
-            let Some((_, labels)) = kinds.iter().find(|(kind, _)| kind == name) else {
-                return;
-            };
-            let fields = group(name);
-            let master = gtk::Switch::builder()
-                .active(!is_hidden(name))
-                .valign(gtk::Align::Center)
-                .build();
-            master.update_property(&[gtk::accessible::Property::Label(name)]);
-            fields.set_header_suffix(Some(&master));
-            for label in labels {
-                let row = switch(label, format!("{name}/{label}"));
-                master
-                    .bind_property("active", &row, "sensitive")
-                    .sync_create()
-                    .build();
-                fields.add(&row);
-            }
-            let (toggle, kind) = (toggle.clone(), name.to_string());
-            master.connect_active_notify(move |master| toggle(&kind, master.is_active()));
-            inspector.append(&fields);
-        }
+        move |name: &str| show_part_fields(&inspector, name, &basic, &kinds, &toggle, &is_hidden)
     };
 
     let list = gtk::ListBox::builder()
@@ -372,13 +256,173 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
         show_preview();
     });
 
+    hover_fields_layout(&list, &picture, &inspector).present(Some(parent));
+    list.select_row(list.row_at_index(0).as_ref());
+}
+
+/// The panel's parts as the compositor lists them, a line a part: its name, then its fields'
+/// labels, by tabs.
+fn hover_catalogue() -> Vec<(String, Vec<String>)> {
+    output("nekoland", &["msg", "hover fields"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split('\t');
+            Some((words.next()?.to_string(), words.map(String::from).collect()))
+        })
+        .collect()
+}
+
+/// The panel as the compositor draws it for the entry `selected`, and what draws it again.
+fn hover_preview(selected: &Rc<RefCell<String>>) -> (gtk::Picture, Rc<dyn Fn()>) {
+    let picture = gtk::Picture::builder()
+        .can_shrink(true)
+        .content_fit(gtk::ContentFit::Contain)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
+        .margin_top(24)
+        .margin_bottom(24)
+        .margin_start(16)
+        .margin_end(16)
+        .build();
+    let show_preview: Rc<dyn Fn()> = Rc::new({
+        let (picture, selected) = (picture.clone(), selected.clone());
+        move || {
+            let command = format!("hover preview {}", selected.borrow());
+            let Some(reply) = output("nekoland", &["msg", &command]) else {
+                return;
+            };
+            let words: Vec<&str> = reply.trim().split('\t').collect();
+            let [path, width, height] = words[..] else {
+                return;
+            };
+            match gdk::Texture::from_filename(path) {
+                Ok(texture) => {
+                    picture.set_paintable(Some(&texture));
+                    // In points: the PNG is drawn at the screen's scale.
+                    picture.set_size_request(width.parse().unwrap_or(-1), height.parse().unwrap_or(-1));
+                }
+                Err(err) => eprintln!("{path}: {err}"),
+            }
+        }
+    });
+    (picture, show_preview)
+}
+
+/// Each kind with its fields and the label in the list that says how many of them show, or
+/// that it is off, and what says it again.
+fn kind_summaries(
+    kinds: &[(String, Vec<String>)],
+    is_hidden: &Rc<dyn Fn(&str) -> bool>,
+) -> (Rc<Vec<(String, Vec<String>, gtk::Label)>>, Rc<dyn Fn()>) {
+    // Each kind in the list says how many of its fields show, or that it is off.
+    let summaries: Rc<Vec<(String, Vec<String>, gtk::Label)>> = Rc::new(
+        kinds
+            .iter()
+            .map(|(name, labels)| {
+                let label = gtk::Label::builder()
+                    .css_classes(["dim-label", "numeric"])
+                    .build();
+                (name.clone(), labels.clone(), label)
+            })
+            .collect(),
+    );
+    let summarize: Rc<dyn Fn()> = Rc::new({
+        let (summaries, is_hidden) = (summaries.clone(), is_hidden.clone());
+        move || {
+            for (name, labels, label) in summaries.iter() {
+                if is_hidden(name) || is_hidden("type") {
+                    label.set_label("關閉");
+                } else {
+                    let shown = labels
+                        .iter()
+                        .filter(|field| !is_hidden(&format!("{name}/{field}")))
+                        .count();
+                    label.set_label(&format!("{shown}/{}", labels.len()));
+                }
+            }
+        }
+    });
+    (summaries, summarize)
+}
+
+/// A switch for the part or field `name`, on while it shows.
+fn field_switch(
+    title: &str,
+    name: String,
+    toggle: &Rc<dyn Fn(&str, bool)>,
+    is_hidden: &Rc<dyn Fn(&str) -> bool>,
+) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(title)
+        .active(!is_hidden(&name))
+        .build();
+    let toggle = toggle.clone();
+    row.connect_active_notify(move |row| toggle(&name, row.is_active()));
+    row
+}
+
+/// Puts in the inspector the switches of the entry `name`: the panel's parts and the fields
+/// every kind has for `BASIC`, else the kind's own fields under a switch for the whole kind.
+fn show_part_fields(
+    inspector: &gtk::Box,
+    name: &str,
+    basic: &[(&str, &str, Vec<String>)],
+    kinds: &[(String, Vec<String>)],
+    toggle: &Rc<dyn Fn(&str, bool)>,
+    is_hidden: &Rc<dyn Fn(&str) -> bool>,
+) {
+    let switch = |title: &str, name: String| field_switch(title, name, toggle, is_hidden);
+    while let Some(child) = inspector.first_child() {
+        inspector.remove(&child);
+    }
+    if name == BASIC {
+        let sections = group(BASIC);
+        for (title, section) in HOVER_SECTIONS {
+            sections.add(&switch(title, section.to_string()));
+        }
+        inspector.append(&sections);
+        for (part, title, labels) in basic {
+            let fields = group(title);
+            for label in labels {
+                fields.add(&switch(label, format!("{part}/{label}")));
+            }
+            inspector.append(&fields);
+        }
+        return;
+    }
+    let Some((_, labels)) = kinds.iter().find(|(kind, _)| kind == name) else {
+        return;
+    };
+    let fields = group(name);
+    let master = gtk::Switch::builder()
+        .active(!is_hidden(name))
+        .valign(gtk::Align::Center)
+        .build();
+    master.update_property(&[gtk::accessible::Property::Label(name)]);
+    fields.set_header_suffix(Some(&master));
+    for label in labels {
+        let row = switch(label, format!("{name}/{label}"));
+        master
+            .bind_property("active", &row, "sensitive")
+            .sync_create()
+            .build();
+        fields.add(&row);
+    }
+    let (toggle, kind) = (toggle.clone(), name.to_string());
+    master.connect_active_notify(move |master| toggle(&kind, master.is_active()));
+    inspector.append(&fields);
+}
+
+/// The fields dialog: the list, the panel and the inspector side by side.
+fn hover_fields_layout(list: &gtk::ListBox, picture: &gtk::Picture, inspector: &gtk::Box) -> adw::Dialog {
     let body = gtk::Box::builder().build();
     body.append(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(false)
             .width_request(160)
-            .child(&list)
+            .child(list)
             .build(),
     );
     body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -386,7 +430,7 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
         &gtk::ScrolledWindow::builder()
             .hexpand(true)
             .css_classes(["view"])
-            .child(&picture)
+            .child(picture)
             .build(),
     );
     body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -395,18 +439,16 @@ pub(crate) fn hover_fields_dialog(parent: &adw::ActionRow, hidden: Rc<RefCell<Ve
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(false)
             .width_request(260)
-            .child(&inspector)
+            .child(inspector)
             .build(),
     );
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&body));
-    let dialog = adw::Dialog::builder()
+    adw::Dialog::builder()
         .title("欄位")
         .content_width(1040)
         .content_height(720)
         .child(&view)
-        .build();
-    dialog.present(Some(parent));
-    list.select_row(list.row_at_index(0).as_ref());
+        .build()
 }

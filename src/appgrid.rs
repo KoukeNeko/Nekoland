@@ -594,7 +594,7 @@ fn list_installed() -> Vec<GridApp> {
 fn installed() -> Vec<GridApp> {
     let mut apps: Vec<GridApp> = gio::AppInfo::all()
         .into_iter()
-        .filter(|app| app.should_show())
+        .filter(gio::prelude::AppInfoExt::should_show)
         .filter_map(|app| app.downcast::<gio::DesktopAppInfo>().ok())
         .filter_map(|info| {
             let id = info.id()?.trim_end_matches(".desktop").to_string();
@@ -607,7 +607,7 @@ fn installed() -> Vec<GridApp> {
                     .unwrap_or_default(),
                 info.keywords()
                     .iter()
-                    .map(|word| word.to_string())
+                    .map(std::string::ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(" "),
                 info.executable().display().to_string(),
@@ -710,7 +710,7 @@ impl AppGrid {
         let (entries, folders) = arrange(&ids, &kept);
         Self {
             style,
-            recent: kept.recent.clone(),
+            recent: kept.recent,
             scroll: 0.0,
             category: 0,
             focus: None,
@@ -1000,8 +1000,8 @@ impl AppGrid {
     }
 
     /// Lets a dragged icon go where it is aimed, and keeps the new arrangement.
-    fn drop_held(&mut self, held: Held) {
-        let Held { entry, from, .. } = held;
+    fn drop_held(&mut self, held: &Held) {
+        let Held { entry, from, .. } = *held;
         if self.target == Target::Nowhere {
             return;
         }
@@ -1031,8 +1031,9 @@ impl AppGrid {
             Target::Onto(at) => match entries.get(at).copied() {
                 Some(Entry::Folder(folder)) => self.folders[folder].apps.push(app),
                 Some(Entry::App(other)) => {
-                    let id = (0..)
-                        .map(|n: usize| format!("folder-{n}"))
+                    // One more name than there are folders: one of them is free.
+                    let id = (0..=self.folders.len())
+                        .map(|n| format!("folder-{n}"))
                         .find(|id| self.folders.iter().all(|folder| folder.id != *id))
                         .unwrap_or_default();
                     self.folders.push(Folder {
@@ -1051,6 +1052,50 @@ impl AppGrid {
             .retain(|entry| !matches!(entry, Entry::Folder(folder) if self.folders[*folder].apps.is_empty()));
         self.entries = entries;
         self.save();
+    }
+
+    /// Turns the page toward the side of the grid a dragged icon has rested at long enough.
+    fn turn_at_edge(&mut self, layout: &Layout, pointer: Option<Point<f64, Logical>>, pages: usize, now: Instant) {
+        if let (Some(_), Some(pos), None) = (&self.held, pointer, &self.open) {
+            let grid = layout.grid.to_f64();
+            let side = if pos.x < grid.loc.x + EDGE {
+                Some(false)
+            } else if pos.x > grid.loc.x + grid.size.w - EDGE {
+                Some(true)
+            } else {
+                None
+            };
+            self.edge = match (side, self.edge) {
+                (Some(side), Some((was, since))) if side == was => {
+                    if since.elapsed().as_secs_f64() >= EDGE_TIME {
+                        self.page = if side {
+                            (self.page + 1).min(pages)
+                        } else {
+                            self.page.saturating_sub(1)
+                        };
+                        Some((side, now))
+                    } else {
+                        Some((was, since))
+                    }
+                }
+                (Some(side), _) => Some((side, now)),
+                (None, _) => None,
+            };
+        }
+    }
+
+    /// The sprites wanted for what is on the pages in sight, and for what is held.
+    fn wanted_near(&self, per_page: usize) -> Vec<Wanted> {
+        let near = |index: usize| ((index / per_page.max(1)) as f64 - self.shown).abs() < 1.5;
+        let mut wanted: Vec<Wanted> = (self.cells.iter().enumerate())
+            .filter(|(index, _)| near(*index))
+            .filter_map(|(_, cell)| match cell {
+                Cell::Entry(entry) => Some(self.wanted(*entry)),
+                Cell::Gap => None,
+            })
+            .collect();
+        wanted.extend(self.held.as_ref().map(|held| self.wanted(held.entry)));
+        wanted
     }
 }
 
@@ -1241,32 +1286,7 @@ impl Nekoland {
 
         // A dragged icon resting at the grid's side turns the page that way.
         let mut pages = apps.pages(&layout);
-        if let (Some(_), Some(pos), None) = (&apps.held, pointer, &apps.open) {
-            let grid = layout.grid.to_f64();
-            let side = if pos.x < grid.loc.x + EDGE {
-                Some(false)
-            } else if pos.x > grid.loc.x + grid.size.w - EDGE {
-                Some(true)
-            } else {
-                None
-            };
-            apps.edge = match (side, apps.edge) {
-                (Some(side), Some((was, since))) if side == was => {
-                    if since.elapsed().as_secs_f64() >= EDGE_TIME {
-                        apps.page = if side {
-                            (apps.page + 1).min(pages)
-                        } else {
-                            apps.page.saturating_sub(1)
-                        };
-                        Some((side, now))
-                    } else {
-                        Some((was, since))
-                    }
-                }
-                (Some(side), _) => Some((side, now)),
-                (None, _) => None,
-            };
-        }
+        apps.turn_at_edge(&layout, pointer, pages, now);
         pages = pages.max(apps.page + 1);
         apps.page = apps.page.min(pages - 1);
         let target = apps.page as f64;
@@ -1319,15 +1339,7 @@ impl Nekoland {
         }
 
         // The sprites of what is on the pages in sight, and of what is held.
-        let near = |index: usize| ((index / per_page.max(1)) as f64 - apps.shown).abs() < 1.5;
-        let mut wanted: Vec<Wanted> = (apps.cells.iter().enumerate())
-            .filter(|(index, _)| near(*index))
-            .filter_map(|(_, cell)| match cell {
-                Cell::Entry(entry) => Some(apps.wanted(*entry)),
-                Cell::Gap => None,
-            })
-            .collect();
-        wanted.extend(apps.held.as_ref().map(|held| apps.wanted(held.entry)));
+        let wanted = apps.wanted_near(per_page);
         for wanted in &wanted {
             self.stock(wanted);
         }
@@ -1417,7 +1429,7 @@ impl Nekoland {
         // Out as it came in: with the overview it is part of, as that closes.
         let leaving = (self.overview.as_ref())
             .filter(|overview| overview.closing)
-            .map(|overview| overview.progress());
+            .map(super::overview::Overview::progress);
         let fade = apps.fade().min(leaving.map_or(1.0, |leaving| leaving as f32));
         let stock = &self.app_stock;
         let seen = (f64::from(area.loc.x), f64::from(area.loc.x + area.size.w));
@@ -1463,165 +1475,234 @@ impl Nekoland {
             });
         let folder_fade = folder.as_ref().map_or(0.0, |(.., out)| *out as f32);
         if let Some((open, place, out)) = &folder {
-            // There to see well before the pages have parted all the way.
-            let alpha = (folder_fade * 3.0).min(1.0);
-            layers.extend(front.drain(..).map(Layer::Overlay));
-            // The strip goes up with the rows above it, and is as tall as the pages have
-            // parted; its applications go with it, and show only within it.
-            let risen = f64::from(place.up) * (1.0 - out);
-            let top = f64::from(place.panel.loc.y) + risen;
-            let height = f64::from(place.panel.size.h) * out;
-            let (left, width) = (f64::from(place.panel.loc.x), f64::from(place.panel.size.w));
-            let sprites = stock.board(
-                &Board {
-                    origin: place.grid.loc.to_f64() + Point::from((0.0, risen)),
-                    pitch: place.pitch,
-                    seen,
-                    cells: &open.cells,
-                    glides: &open.glides,
-                    lifts: &open.lifts,
-                    pressed: match apps.press {
-                        Some((Pressed::FolderCell(cell), _)) => Some(cell),
-                        _ => None,
-                    },
-                    aimed: None,
-                    shake: apps.shake(),
-                    alpha,
-                },
-                None,
-                |entry| apps.wanted(entry),
-            );
-            layers.push(Layer::Sprites(
-                (sprites.into_iter())
-                    .map(|sprite| sprite.clipped(Rectangle::new((left, top).into(), (width, height).into())))
-                    .collect(),
-            ));
-            if let Some(picture) = &open.picture {
-                front.push(Overlay {
-                    fade: alpha,
-                    id: &apps.ids[4],
-                    rect: Rectangle::new(
-                        (place.panel.loc.x, top.round() as i32 - FOLDER_NOTCH).into(),
-                        (place.panel.size.w, FOLDER_NOTCH + height.round() as i32).into(),
-                    ),
-                    glass: None,
-                    alpha: 1.0,
-                    picture,
-                });
-            }
-            if let Some(picture) = open.bottom.as_ref().filter(|_| height >= f64::from(FOLDER_SHADE)) {
-                front.push(Overlay {
-                    fade: alpha,
-                    id: &apps.ids[7],
-                    rect: Rectangle::new(
-                        (place.panel.loc.x, (top + height).round() as i32 - FOLDER_SHADE).into(),
-                        picture.size,
-                    ),
-                    glass: None,
-                    alpha: 1.0,
-                    picture,
-                });
-            }
+            self.apps_folder_strip(apps, (*open, place, *out), seen, &mut front, &mut layers);
         }
         if !apps.style.is_list() {
             layers.extend(front.drain(..).map(Layer::Overlay));
-            let aimed = match apps.target {
-                // Among the places shown, the room kept before it counts too.
-                Target::Onto(at) => Some(match apps.gap {
-                    Some(gap) if at >= gap => at + 1,
-                    _ => at,
-                }),
-                _ => None,
-            };
-            let dimmed = 1.0 - (1.0 - FOLDER_DIM) * folder_fade;
-            // The rows down to the open folder's go up for its strip and the rest down,
-            // dim, all but the folder itself.
-            let parted = folder.as_ref().map(|(_, place, out)| {
-                let (up, down) = (f64::from(place.up) * out, f64::from(place.down()) * out);
-                // A row that would go up past the search field's top goes out of sight.
-                let past = f64::from(layout.search.loc.y + place.up + ICON_TOP + ICON / 2);
-                // So does one that would go down past the floor, behind the Dock.
-                let sunk = f64::from(layout.floor - place.down() - (NAME_END - ICON_TOP - ICON / 2));
-                (f64::from(place.split()), up, down, place.notch.map(f64::from), (past, sunk))
-            });
-            let gone = (1.0 - folder_fade * 2.0).max(0.0);
-            // Each in from off the screen, the middle ones of the pages first, and out the
-            // other way. On a screen much larger than the grid, from two places around
-            // it: from the screen's edges they would cross most of it.
-            let around = Rectangle::new(
-                layout.grid.loc - Point::from((layout.pitch.w * 2, layout.pitch.h * 2)),
-                layout.grid.size + Size::from((layout.pitch.w * 4, layout.pitch.h * 4)),
-            );
-            let from = around.intersection(area).unwrap_or(area).to_f64();
-            let (opened, half) = (apps.opened, layout.grid.size.to_f64() / 2.0);
-            let middle = layout.grid.loc.to_f64() + Point::from((half.w, half.h));
-            let reach = half.w.hypot(half.h).max(1.0);
-            let flight = |home: Point<f64, Logical>| {
-                let from_middle = home - middle;
-                let arrived = if animated {
-                    crate::motion::app_arrival(opened, leaving, from_middle.x.hypot(from_middle.y) / reach)
-                } else {
-                    1.0
-                };
-                let (now, grown) = crate::motion::app_flight(home, f64::from(CELL_WIDTH), from, arrived);
-                // Solid as they come in, which fading in would show as icons still loading;
-                // faded as they leave, not to be left where the view goes.
-                let shown = if leaving.is_some() { (arrived * 3.0).clamp(0.0, 1.0) as f32 } else { 1.0 };
-                match parted {
-                    Some((split, up, _, notch, (past, _))) if home.y < split => {
-                        let open = notch.is_some_and(|notch| (home.x - notch).abs() < 1.0)
-                            && split - home.y < f64::from(CELL_HEIGHT);
-                        let shown = if home.y < past { shown * gone } else { shown };
-                        (now - Point::from((0.0, up)), grown, if open { shown } else { shown * dimmed })
-                    }
-                    Some((_, _, down, _, (_, sunk))) => {
-                        let shown = if home.y > sunk { shown * gone } else { shown };
-                        (now + Point::from((0.0, down)), grown, shown * dimmed)
-                    }
-                    None => (now, grown, shown),
-                }
-            };
-            let sprites = stock.board(
-                &Board {
-                    origin: apps.pages_origin(&layout),
-                    pitch: layout.pitch,
-                    seen,
-                    cells: &apps.cells,
-                    glides: &apps.glides,
-                    lifts: &apps.lifts,
-                    pressed: match apps.press {
-                        Some((Pressed::Cell(cell), _)) => Some(cell),
-                        _ => None,
-                    },
-                    aimed,
-                    shake: apps.shake(),
-                    // Flying in, they come in solid rather than with the view's fade.
-                    alpha: if animated && leaving.is_none() { 1.0 } else { fade },
-                },
-                Some(&flight),
-                |entry| apps.wanted(entry),
-            );
+            let parted = folder.as_ref().map(|(_, place, out)| (place, *out));
+            let (sprites, dots) = self.apps_pages(apps, &layout, area, parted, leaving, fade);
             layers.push(Layer::Sprites(sprites));
-            if let Some((_, picture)) = &apps.dots {
-                front.push(Overlay {
-                    fade,
-                    id: &apps.ids[1],
-                    rect: Rectangle::new(
-                        layout.grid.loc + Point::from((0, layout.grid.size.h)),
-                        picture.size,
-                    ),
-                    glass: None,
-                    // Gone before the rows under the folder come down over them.
-                    alpha: 1.0 - (folder_fade * 3.0).min(1.0),
-                    picture,
-                });
-            }
+            front.extend(dots);
         }
         // Out of the way of the rows that went up over it for a folder.
         let search_shown = match &folder {
             Some((_, place, _)) if place.up > 0 => 1.0 - folder_fade,
             _ => 1.0,
         };
+        self.apps_search_overlays(apps, &layout, area, fade * search_shown, leaving, &mut front);
+        // Behind its search field.
+        if let (Some(sidebar), Some((_, picture))) = (layout.sidebar, &apps.sidebar_picture) {
+            front.push(Overlay {
+                fade,
+                id: &apps.ids[5],
+                rect: sidebar,
+                glass: Some((Tier::Menu, list::SIDEBAR_RADIUS)),
+                alpha: 1.0,
+                picture,
+            });
+        }
+        let backdrop = Some(Backdrop {
+            id: &apps.ids[3],
+            rect: output,
+            fade,
+            tint: &apps.tint,
+        });
+        layers.extend(front.into_iter().map(Layer::Overlay));
+        zoom_layers(&mut layers, &layout, &apps.ids[6]);
+        AppsScene {
+            front: layers,
+            backdrop,
+        }
+    }
+
+    /// The open folder's strip under its row, its applications within it, and its top
+    /// and bottom, as far as the pages have parted for it.
+    fn apps_folder_strip<'a>(
+        &'a self,
+        apps: &'a AppGrid,
+        (open, place, out): (&'a OpenFolder, &FolderPlace, f64),
+        seen: (f64, f64),
+        front: &mut Vec<Overlay<'a>>,
+        layers: &mut Vec<Layer<'a>>,
+    ) {
+        let stock = &self.app_stock;
+        // There to see well before the pages have parted all the way.
+        let alpha = (out as f32 * 3.0).min(1.0);
+        layers.extend(front.drain(..).map(Layer::Overlay));
+        // The strip goes up with the rows above it, and is as tall as the pages have
+        // parted; its applications go with it, and show only within it.
+        let risen = f64::from(place.up) * (1.0 - out);
+        let top = f64::from(place.panel.loc.y) + risen;
+        let height = f64::from(place.panel.size.h) * out;
+        let (left, width) = (f64::from(place.panel.loc.x), f64::from(place.panel.size.w));
+        let sprites = stock.board(
+            &Board {
+                origin: place.grid.loc.to_f64() + Point::from((0.0, risen)),
+                pitch: place.pitch,
+                seen,
+                cells: &open.cells,
+                glides: &open.glides,
+                lifts: &open.lifts,
+                pressed: match apps.press {
+                    Some((Pressed::FolderCell(cell), _)) => Some(cell),
+                    _ => None,
+                },
+                aimed: None,
+                shake: apps.shake(),
+                alpha,
+            },
+            None,
+            |entry| apps.wanted(entry),
+        );
+        layers.push(Layer::Sprites(
+            (sprites.into_iter())
+                .map(|sprite| sprite.clipped(Rectangle::new((left, top).into(), (width, height).into())))
+                .collect(),
+        ));
+        if let Some(picture) = &open.picture {
+            front.push(Overlay {
+                fade: alpha,
+                id: &apps.ids[4],
+                rect: Rectangle::new(
+                    (place.panel.loc.x, top.round() as i32 - FOLDER_NOTCH).into(),
+                    (place.panel.size.w, FOLDER_NOTCH + height.round() as i32).into(),
+                ),
+                glass: None,
+                alpha: 1.0,
+                picture,
+            });
+        }
+        if let Some(picture) = open.bottom.as_ref().filter(|_| height >= f64::from(FOLDER_SHADE)) {
+            front.push(Overlay {
+                fade: alpha,
+                id: &apps.ids[7],
+                rect: Rectangle::new(
+                    (place.panel.loc.x, (top + height).round() as i32 - FOLDER_SHADE).into(),
+                    picture.size,
+                ),
+                glass: None,
+                alpha: 1.0,
+                picture,
+            });
+        }
+    }
+
+    /// The grid's icons, flying in and out, parted and dimmed for an open folder as far as
+    /// `folder` says, and the pages' dots under them.
+    fn apps_pages<'a>(
+        &'a self,
+        apps: &'a AppGrid,
+        layout: &Layout,
+        area: Rectangle<i32, Logical>,
+        folder: Option<(&FolderPlace, f64)>,
+        leaving: Option<f64>,
+        fade: f32,
+    ) -> (Vec<Placed<'a>>, Option<Overlay<'a>>) {
+        let (stock, animated) = (&self.app_stock, self.config.animations);
+        let seen = (f64::from(area.loc.x), f64::from(area.loc.x + area.size.w));
+        let folder_fade = folder.map_or(0.0, |(_, out)| out as f32);
+        let aimed = match apps.target {
+            // Among the places shown, the room kept before it counts too.
+            Target::Onto(at) => Some(match apps.gap {
+                Some(gap) if at >= gap => at + 1,
+                _ => at,
+            }),
+            _ => None,
+        };
+        let dimmed = 1.0 - (1.0 - FOLDER_DIM) * folder_fade;
+        // The rows down to the open folder's go up for its strip and the rest down,
+        // dim, all but the folder itself.
+        let parted = folder.map(|(place, out)| {
+            let (up, down) = (f64::from(place.up) * out, f64::from(place.down()) * out);
+            // A row that would go up past the search field's top goes out of sight.
+            let past = f64::from(layout.search.loc.y + place.up + ICON_TOP + ICON / 2);
+            // So does one that would go down past the floor, behind the Dock.
+            let sunk = f64::from(layout.floor - place.down() - (NAME_END - ICON_TOP - ICON / 2));
+            (f64::from(place.split()), up, down, place.notch.map(f64::from), (past, sunk))
+        });
+        let gone = (1.0 - folder_fade * 2.0).max(0.0);
+        // Each in from off the screen, the middle ones of the pages first, and out the
+        // other way. On a screen much larger than the grid, from two places around
+        // it: from the screen's edges they would cross most of it.
+        let around = Rectangle::new(
+            layout.grid.loc - Point::from((layout.pitch.w * 2, layout.pitch.h * 2)),
+            layout.grid.size + Size::from((layout.pitch.w * 4, layout.pitch.h * 4)),
+        );
+        let from = around.intersection(area).unwrap_or(area).to_f64();
+        let (opened, half) = (apps.opened, layout.grid.size.to_f64() / 2.0);
+        let middle = layout.grid.loc.to_f64() + Point::from((half.w, half.h));
+        let reach = half.w.hypot(half.h).max(1.0);
+        let flight = |home: Point<f64, Logical>| {
+            let from_middle = home - middle;
+            let arrived = if animated {
+                crate::motion::app_arrival(opened, leaving, from_middle.x.hypot(from_middle.y) / reach)
+            } else {
+                1.0
+            };
+            let (now, grown) = crate::motion::app_flight(home, f64::from(CELL_WIDTH), from, arrived);
+            // Solid as they come in, which fading in would show as icons still loading;
+            // faded as they leave, not to be left where the view goes.
+            let shown = if leaving.is_some() { (arrived * 3.0).clamp(0.0, 1.0) as f32 } else { 1.0 };
+            match parted {
+                Some((split, up, _, notch, (past, _))) if home.y < split => {
+                    let open = notch.is_some_and(|notch| (home.x - notch).abs() < 1.0)
+                        && split - home.y < f64::from(CELL_HEIGHT);
+                    let shown = if home.y < past { shown * gone } else { shown };
+                    (now - Point::from((0.0, up)), grown, if open { shown } else { shown * dimmed })
+                }
+                Some((_, _, down, _, (_, sunk))) => {
+                    let shown = if home.y > sunk { shown * gone } else { shown };
+                    (now + Point::from((0.0, down)), grown, shown * dimmed)
+                }
+                None => (now, grown, shown),
+            }
+        };
+        let sprites = stock.board(
+            &Board {
+                origin: apps.pages_origin(layout),
+                pitch: layout.pitch,
+                seen,
+                cells: &apps.cells,
+                glides: &apps.glides,
+                lifts: &apps.lifts,
+                pressed: match apps.press {
+                    Some((Pressed::Cell(cell), _)) => Some(cell),
+                    _ => None,
+                },
+                aimed,
+                shake: apps.shake(),
+                // Flying in, they come in solid rather than with the view's fade.
+                alpha: if animated && leaving.is_none() { 1.0 } else { fade },
+            },
+            Some(&flight),
+            |entry| apps.wanted(entry),
+        );
+        let dots = apps.dots.as_ref().map(|(_, picture)| Overlay {
+            fade,
+            id: &apps.ids[1],
+            rect: Rectangle::new(
+                layout.grid.loc + Point::from((0, layout.grid.size.h)),
+                picture.size,
+            ),
+            glass: None,
+            // Gone before the rows under the folder come down over them.
+            alpha: 1.0 - (folder_fade * 3.0).min(1.0),
+            picture,
+        });
+        (sprites, dots)
+    }
+
+    /// The search field, let down from above the screen as the view comes in, and the
+    /// candidates of what is being typed in it under it.
+    fn apps_search_overlays<'a>(
+        &self,
+        apps: &'a AppGrid,
+        layout: &Layout,
+        area: Rectangle<i32, Logical>,
+        search_fade: f32,
+        leaving: Option<f64>,
+        front: &mut Vec<Overlay<'a>>,
+    ) {
         if let Some((_, picture)) = &apps.search {
             // Let down from above the screen, and back up as the view leaves.
             let above = if self.config.animations {
@@ -1632,7 +1713,7 @@ impl Nekoland {
             };
             front.push(Overlay {
                 // Its glass goes with it, out of the way of the rows.
-                fade: fade * search_shown,
+                fade: search_fade,
                 id: &apps.ids[2],
                 rect: Rectangle::new(layout.search.loc - Point::from((0, above)), layout.search.size),
                 glass: Some((Tier::Menu, SEARCH_RADIUS)),
@@ -1657,62 +1738,6 @@ impl Nekoland {
                 alpha: 1.0,
                 picture,
             });
-        }
-        // Behind its search field.
-        if let (Some(sidebar), Some((_, picture))) = (layout.sidebar, &apps.sidebar_picture) {
-            front.push(Overlay {
-                fade,
-                id: &apps.ids[5],
-                rect: sidebar,
-                glass: Some((Tier::Menu, list::SIDEBAR_RADIUS)),
-                alpha: 1.0,
-                picture,
-            });
-        }
-        let backdrop = Some(Backdrop {
-            id: &apps.ids[3],
-            rect: output,
-            fade,
-            tint: &apps.tint,
-        });
-        layers.extend(front.into_iter().map(Layer::Overlay));
-        // Enlarged about the output's corner. An overlay keeps its size here and is drawn
-        // larger about its middle, which is put where it belongs.
-        let (pivot, zoom) = (layout.pivot.to_f64(), layout.zoom);
-        if zoom != 1.0 {
-            // The search field is in the middle of the room it has, not as much larger as
-            // the rest; the candidates stay under its corner.
-            let (field, grown) = (layout.search.to_f64(), field_zoom(zoom));
-            let field_middle = field.loc + Point::from((field.size.w / 2.0, field.size.h / 2.0));
-            let under_field = pivot + (field_middle - pivot).upscale(zoom)
-                + Point::from((-field.size.w / 2.0, field.size.h / 2.0)).upscale(grown)
-                + Point::from((0.0, 8.0));
-            for layer in &mut layers {
-                match layer {
-                    Layer::Sprites(sprites) => {
-                        *sprites = std::mem::take(sprites)
-                            .into_iter()
-                            .map(|sprite| sprite.scaled_about(pivot, zoom))
-                            .collect();
-                    }
-                    Layer::Overlay(overlay) if std::ptr::eq(overlay.id, &apps.ids[6]) => {
-                        // Drawn larger about its middle: its corner is that much further in.
-                        let half = overlay.rect.size.to_f64().downscale(2.0);
-                        let inset = Point::from((half.w, half.h)).upscale(grown - 1.0);
-                        overlay.rect.loc = (under_field + inset).to_i32_round();
-                    }
-                    Layer::Overlay(overlay) => {
-                        let half = overlay.rect.size.to_f64().downscale(2.0);
-                        let middle = overlay.rect.loc.to_f64() + Point::from((half.w, half.h));
-                        let shown = pivot + (middle - pivot).upscale(zoom) - Point::from((half.w, half.h));
-                        overlay.rect.loc = shown.to_i32_round();
-                    }
-                }
-            }
-        }
-        AppsScene {
-            front: layers,
-            backdrop,
         }
     }
 
@@ -1830,8 +1855,8 @@ impl Nekoland {
         true
     }
 
-    pub fn run_apps_command(&mut self, command: AppsCommand) {
-        if let AppsCommand::Remove(id) = &command {
+    pub fn run_apps_command(&mut self, command: &AppsCommand) {
+        if let AppsCommand::Remove(id) = command {
             let desktop_id = crate::config::quote(&format!("{id}.desktop"));
             crate::config::spawn(&format!("nekoland-store --remove {desktop_id}"));
             return;
@@ -2034,7 +2059,7 @@ impl Nekoland {
             return;
         };
         let (entry, let_go) = (held.entry, held.at);
-        apps.drop_held(held);
+        apps.drop_held(&held);
         apps.target = Target::Nowhere;
         apps.gap = None;
         apps.land(entry, let_go);
@@ -2380,6 +2405,44 @@ fn paint_tile_in(
 /// times its own: half as much larger, as a field that large would be out of scale.
 fn field_zoom(zoom: f64) -> f64 {
     1.0 + (zoom - 1.0) / 2.0
+}
+
+/// Enlarges what the view puts on screen about the output's corner. An overlay keeps its
+/// size here and is drawn larger about its middle, which is put where it belongs;
+/// `candidates` is the one that stays under the search field's corner.
+fn zoom_layers(layers: &mut [Layer<'_>], layout: &Layout, candidates: &Id) {
+    let (pivot, zoom) = (layout.pivot.to_f64(), layout.zoom);
+    if zoom != 1.0 {
+        // The search field is in the middle of the room it has, not as much larger as
+        // the rest; the candidates stay under its corner.
+        let (field, grown) = (layout.search.to_f64(), field_zoom(zoom));
+        let field_middle = field.loc + Point::from((field.size.w / 2.0, field.size.h / 2.0));
+        let under_field = pivot + (field_middle - pivot).upscale(zoom)
+            + Point::from((-field.size.w / 2.0, field.size.h / 2.0)).upscale(grown)
+            + Point::from((0.0, 8.0));
+        for layer in layers {
+            match layer {
+                Layer::Sprites(sprites) => {
+                    *sprites = std::mem::take(sprites)
+                        .into_iter()
+                        .map(|sprite| sprite.scaled_about(pivot, zoom))
+                        .collect();
+                }
+                Layer::Overlay(overlay) if std::ptr::eq(overlay.id, candidates) => {
+                    // Drawn larger about its middle: its corner is that much further in.
+                    let half = overlay.rect.size.to_f64().downscale(2.0);
+                    let inset = Point::from((half.w, half.h)).upscale(grown - 1.0);
+                    overlay.rect.loc = (under_field + inset).to_i32_round();
+                }
+                Layer::Overlay(overlay) => {
+                    let half = overlay.rect.size.to_f64().downscale(2.0);
+                    let middle = overlay.rect.loc.to_f64() + Point::from((half.w, half.h));
+                    let shown = pivot + (middle - pivot).upscale(zoom) - Point::from((half.w, half.h));
+                    overlay.rect.loc = shown.to_i32_round();
+                }
+            }
+        }
+    }
 }
 
 /// The dots that tell the pages, the one shown lit, in the middle of the grid's width.

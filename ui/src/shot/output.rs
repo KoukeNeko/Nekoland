@@ -44,6 +44,8 @@ pub fn file_name(template: &str, format: &str) -> String {
 }
 
 /// A path in the folder that names no file yet: the name, then the name with (2), (3)...
+// The count ends: a folder cannot hold a file for every number.
+#[allow(clippy::maybe_infinite_iter)]
 pub fn free_path(folder: &Path, name: &str) -> PathBuf {
     let path = folder.join(name);
     if !path.exists() {
@@ -389,7 +391,7 @@ pub fn notify(summary: &str, body: &str, image: Option<&Img>, timeout: i32, on_c
         return;
     };
     let hold = std::rc::Rc::new(std::cell::RefCell::new(Some(app.hold())));
-    let release = hold.clone();
+    let release = hold;
     let on_click = std::rc::Rc::new(on_click);
     let invoked = on_click.clone();
     let subscription = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -458,7 +460,7 @@ pub fn upload(path: &Path, s3: &S3) -> Result<String, String> {
             &format!("aws:amz:{region}:s3"),
         ])
         .args(["-H", "x-amz-acl: public-read", "-H"])
-        .arg(if key.ends_with(".jpg") {
+        .arg(if Path::new(&key).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jpg")) {
             "Content-Type: image/jpeg"
         } else {
             "Content-Type: image/png"
@@ -583,7 +585,7 @@ mod tests {
     fn a_template_fills_in_the_time() {
         let name = file_name("截圖 {年}-{月}", "png");
         assert!(name.starts_with("截圖 20"));
-        assert!(name.ends_with(".png"));
+        assert_eq!(Path::new(&name).extension(), Some("png".as_ref()));
         assert!(!name.contains('{'));
     }
 

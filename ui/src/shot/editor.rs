@@ -312,7 +312,7 @@ impl Ed {
                         style.color = SWATCHES[2];
                         style.shadow = false;
                     }
-                    Tool::Pen => style.shadow = false,
+                    Tool::Pen | Tool::Text => style.shadow = false,
                     Tool::Step => style.size = 13.0 * s,
                     Tool::Magnifier => {
                         style.size = 70.0 * s;
@@ -322,7 +322,6 @@ impl Ed {
                         style.width = 2.0 * s;
                         style.shadow = false;
                     }
-                    Tool::Text => style.shadow = false,
                     _ => {}
                 }
                 style
@@ -331,6 +330,62 @@ impl Ed {
     }
 
     fn build(self: &Rc<Self>) {
+        let header = self.header_bar();
+        let bar = self.tool_bar();
+
+        // The canvas and the style panel.
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&self.canvas);
+        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        body.append(&self.insp.panel);
+
+        // Along the bottom.
+        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        foot.add_css_class("toolbar");
+        foot.append(&self.coords);
+        foot.append(&self.colour);
+        foot.append(&self.status);
+        foot.append(&self.zoom_label);
+        let drag_icon = gtk::Image::builder()
+            .icon_name("image-x-generic-symbolic")
+            .tooltip_text("拖曳到其他應用程式")
+            .build();
+        drag_icon.set_cursor_from_name(Some("grab"));
+        self.drag_source(&drag_icon);
+        foot.append(&drag_icon);
+        let save = gtk::Button::builder()
+            .label("儲存")
+            .action_name("win.save")
+            .css_classes(["flat"])
+            .build();
+        foot.append(&save);
+
+        // All the tools are wider than half of a small display: there they scroll sideways,
+        // so that the window still fits a half.
+        let tools = gtk::ScrolledWindow::builder()
+            .child(&bar)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.add_top_bar(&tools);
+        view.set_content(Some(&body));
+        view.add_bottom_bar(&foot);
+        self.window.set_content(Some(&view));
+
+        self.wire_inspector();
+        self.wire_canvas();
+        self.add_actions();
+        let ed = self.clone();
+        self.window.connect_close_request(move |_| {
+            output::keep(&ed.entry, &ed.doc.borrow());
+            glib::Propagation::Proceed
+        });
+    }
+
+    /// The header bar: 複製, the size of the picture, and the menu.
+    fn header_bar(&self) -> adw::HeaderBar {
         let header = adw::HeaderBar::new();
         let copy = gtk::Button::builder()
             .label("複製")
@@ -355,8 +410,11 @@ impl Ed {
                 .menu_model(&menu)
                 .build(),
         );
+        header
+    }
 
-        // The tools.
+    /// The tools, and the buttons for what is done to the whole picture.
+    fn tool_bar(self: &Rc<Self>) -> gtk::Box {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         bar.add_css_class("toolbar");
         for entry in TOOLS {
@@ -428,56 +486,7 @@ impl Ed {
             b.set_action_name(Some(action));
             bar.append(&b);
         }
-
-        // The canvas and the style panel.
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&self.canvas);
-        body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        body.append(&self.insp.panel);
-
-        // Along the bottom.
-        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        foot.add_css_class("toolbar");
-        foot.append(&self.coords);
-        foot.append(&self.colour);
-        foot.append(&self.status);
-        foot.append(&self.zoom_label);
-        let drag_icon = gtk::Image::builder()
-            .icon_name("image-x-generic-symbolic")
-            .tooltip_text("拖曳到其他應用程式")
-            .build();
-        drag_icon.set_cursor_from_name(Some("grab"));
-        self.drag_source(&drag_icon);
-        foot.append(&drag_icon);
-        let save = gtk::Button::builder()
-            .label("儲存")
-            .action_name("win.save")
-            .css_classes(["flat"])
-            .build();
-        foot.append(&save);
-
-        // All the tools are wider than half of a small display: there they scroll sideways,
-        // so that the window still fits a half.
-        let tools = gtk::ScrolledWindow::builder()
-            .child(&bar)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .build();
-
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&header);
-        view.add_top_bar(&tools);
-        view.set_content(Some(&body));
-        view.add_bottom_bar(&foot);
-        self.window.set_content(Some(&view));
-
-        self.wire_inspector();
-        self.wire_canvas();
-        self.add_actions();
-        let ed = self.clone();
-        self.window.connect_close_request(move |_| {
-            output::keep(&ed.entry, &ed.doc.borrow());
-            glib::Propagation::Proceed
-        });
+        bar
     }
 
     // ---- Changes and taking them back ----
@@ -1072,28 +1081,7 @@ impl Ed {
             }
         }
         match tool {
-            Tool::Select => {
-                self.selected.set(None);
-                if state.contains(gdk::ModifierType::CONTROL_MASK) {
-                    let area = self.doc.borrow().base.flood_bounds(p.0 as i32, p.1 as i32);
-                    self.sel.set(Some(area));
-                    *self.drag.borrow_mut() = Drag::None;
-                } else if let Some(sel) = self.sel.get() {
-                    let near = 8.0 / self.zoom.get();
-                    let hs = area_handles(sel);
-                    *self.drag.borrow_mut() = match hs
-                        .iter()
-                        .position(|h| (h.0 - p.0).abs() < near && (h.1 - p.1).abs() < near)
-                    {
-                        Some(i) => Drag::SelHandle(i, sel),
-                        None if area_contains(sel, p) => Drag::MoveSel(p, sel),
-                        None => Drag::NewSel(p),
-                    };
-                } else {
-                    *self.drag.borrow_mut() = Drag::NewSel(p);
-                }
-                self.refresh();
-            }
+            Tool::Select => self.press_select(p, state),
             Tool::Picker => {
                 self.copy_colour(self.doc.borrow().base.rgba(p.0 as i32, p.1 as i32));
                 *self.drag.borrow_mut() = Drag::None;
@@ -1133,6 +1121,31 @@ impl Ed {
                 *self.drag.borrow_mut() = Drag::Create;
             }
         }
+    }
+
+    /// A press at `p` with the selection tool, off the marks: with Ctrl it selects the area
+    /// of one colour there, else it takes a handle of the selection, moves it or starts one.
+    fn press_select(&self, p: Point, state: gdk::ModifierType) {
+        self.selected.set(None);
+        if state.contains(gdk::ModifierType::CONTROL_MASK) {
+            let area = self.doc.borrow().base.flood_bounds(p.0 as i32, p.1 as i32);
+            self.sel.set(Some(area));
+            *self.drag.borrow_mut() = Drag::None;
+        } else if let Some(sel) = self.sel.get() {
+            let near = 8.0 / self.zoom.get();
+            let hs = area_handles(sel);
+            *self.drag.borrow_mut() = match hs
+                .iter()
+                .position(|h| (h.0 - p.0).abs() < near && (h.1 - p.1).abs() < near)
+            {
+                Some(i) => Drag::SelHandle(i, sel),
+                None if area_contains(sel, p) => Drag::MoveSel(p, sel),
+                None => Drag::NewSel(p),
+            };
+        } else {
+            *self.drag.borrow_mut() = Drag::NewSel(p);
+        }
+        self.refresh();
     }
 
     fn drag_to(&self, x: f64, y: f64, shift: bool) {
@@ -1400,33 +1413,37 @@ impl Ed {
                     )));
                 }
             }
-            gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => {
-                let (dx, dy) = match key {
-                    gdk::Key::Left => (-step, 0.0),
-                    gdk::Key::Right => (step, 0.0),
-                    gdk::Key::Up => (0.0, -step),
-                    _ => (0.0, step),
-                };
-                let s = self.doc.borrow().scale;
-                if let Some(i) = self.selected.get() {
-                    self.push_style_undo();
-                    self.doc.borrow_mut().marks[i].shift(dx * s, dy * s);
-                } else if let Some(a) = self.sel.get() {
-                    self.sel.set(Some(Area::new(
-                        a.x + (dx * s) as i32,
-                        a.y + (dy * s) as i32,
-                        a.w,
-                        a.h,
-                    )));
-                } else if let Some(p) = self.pointer.get() {
-                    // Up and down measure the height under the pointer, left and right its width.
-                    self.measuring.set(self.auto_measure(p, dy != 0.0));
-                }
-            }
+            gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => self.arrow(key, step),
             _ => return glib::Propagation::Proceed,
         }
         self.refresh();
         glib::Propagation::Stop
+    }
+
+    /// An arrow key moves the chosen mark or the selection by `step` points; with neither, it
+    /// measures under the pointer.
+    fn arrow(&self, key: gdk::Key, step: f64) {
+        let (dx, dy) = match key {
+            gdk::Key::Left => (-step, 0.0),
+            gdk::Key::Right => (step, 0.0),
+            gdk::Key::Up => (0.0, -step),
+            _ => (0.0, step),
+        };
+        let s = self.doc.borrow().scale;
+        if let Some(i) = self.selected.get() {
+            self.push_style_undo();
+            self.doc.borrow_mut().marks[i].shift(dx * s, dy * s);
+        } else if let Some(a) = self.sel.get() {
+            self.sel.set(Some(Area::new(
+                a.x + (dx * s) as i32,
+                a.y + (dy * s) as i32,
+                a.w,
+                a.h,
+            )));
+        } else if let Some(p) = self.pointer.get() {
+            // Up and down measure the height under the pointer, left and right its width.
+            self.measuring.set(self.auto_measure(p, dy != 0.0));
+        }
     }
 
     /// Copies a colour as its hex, and shows it in the other forms.
@@ -1489,42 +1506,7 @@ impl Ed {
         let blue = (0.21, 0.52, 0.89);
         let to_w = |p: Point| ((p.0 + m) * z + ox, (p.1 + m) * z + oy);
         if let Some(sel) = self.sel.get() {
-            let (x0, y0) = to_w((sel.x as f64, sel.y as f64));
-            let (x1, y1) = to_w(((sel.x + sel.w) as f64, (sel.y + sel.h) as f64));
-            cr.set_fill_rule(cairo::FillRule::EvenOdd);
-            cr.rectangle(0.0, 0.0, w, h);
-            cr.rectangle(x0, y0, x1 - x0, y1 - y0);
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-            let _ = cr.fill();
-            cr.set_fill_rule(cairo::FillRule::Winding);
-            cr.rectangle(
-                x0.floor() + 0.5,
-                y0.floor() + 0.5,
-                (x1 - x0).round(),
-                (y1 - y0).round(),
-            );
-            cr.set_source_rgb(1.0, 1.0, 1.0);
-            cr.set_line_width(1.0);
-            cr.set_dash(&[4.0, 4.0], 0.0);
-            let _ = cr.stroke_preserve();
-            cr.set_source_rgb(0.0, 0.0, 0.0);
-            cr.set_dash(&[4.0, 4.0], 4.0);
-            let _ = cr.stroke();
-            cr.set_dash(&[], 0.0);
-            for hp in area_handles(sel) {
-                handle(cr, to_w(hp), blue);
-            }
-            let (sw, sh) = if self.physical.get() {
-                (sel.w as f64, sel.h as f64)
-            } else {
-                (sel.w as f64 / doc.scale, sel.h as f64 / doc.scale)
-            };
-            marks::chip(
-                cr,
-                &format!("{} × {}", sw.round(), sh.round()),
-                (x0 + 36.0, (y0 - 14.0).max(12.0)),
-                11.0,
-            );
+            self.draw_selection(cr, sel, (w, h), &to_w, doc.scale, blue);
         }
         if let Some(mark) = self.selected.get().and_then(|i| doc.marks.get(i)) {
             let (x, y, bw, bh) = mark.bounds();
@@ -1580,6 +1562,55 @@ impl Ed {
                 marks::chip(cr, &hex(c), (px + 30.0, py + 60.0), 11.0);
             }
         }
+    }
+
+    /// The selection `sel`: what is outside it dimmed over the canvas `(w, h)`, its marching
+    /// edge and handles, and its size; `to_w` turns the picture's points into the widget's.
+    fn draw_selection(
+        &self,
+        cr: &cairo::Context,
+        sel: Area,
+        (w, h): (f64, f64),
+        to_w: &dyn Fn(Point) -> Point,
+        scale: f64,
+        blue: (f64, f64, f64),
+    ) {
+        let (x0, y0) = to_w((sel.x as f64, sel.y as f64));
+        let (x1, y1) = to_w(((sel.x + sel.w) as f64, (sel.y + sel.h) as f64));
+        cr.set_fill_rule(cairo::FillRule::EvenOdd);
+        cr.rectangle(0.0, 0.0, w, h);
+        cr.rectangle(x0, y0, x1 - x0, y1 - y0);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35);
+        let _ = cr.fill();
+        cr.set_fill_rule(cairo::FillRule::Winding);
+        cr.rectangle(
+            x0.floor() + 0.5,
+            y0.floor() + 0.5,
+            (x1 - x0).round(),
+            (y1 - y0).round(),
+        );
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.set_line_width(1.0);
+        cr.set_dash(&[4.0, 4.0], 0.0);
+        let _ = cr.stroke_preserve();
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        cr.set_dash(&[4.0, 4.0], 4.0);
+        let _ = cr.stroke();
+        cr.set_dash(&[], 0.0);
+        for hp in area_handles(sel) {
+            handle(cr, to_w(hp), blue);
+        }
+        let (sw, sh) = if self.physical.get() {
+            (sel.w as f64, sel.h as f64)
+        } else {
+            (sel.w as f64 / scale, sel.h as f64 / scale)
+        };
+        marks::chip(
+            cr,
+            &format!("{} × {}", sw.round(), sh.round()),
+            (x0 + 36.0, (y0 - 14.0).max(12.0)),
+            11.0,
+        );
     }
 
     // ---- What changes the picture itself ----
@@ -1731,18 +1762,20 @@ impl Ed {
         widget.add_controller(source);
     }
 
+    /// Adds the window's action `name`, which does `f` while the editor is there.
+    fn add_action(self: &Rc<Self>, name: &str, f: Box<dyn Fn(&Rc<Ed>)>) {
+        let action = gio::SimpleAction::new(name, None);
+        let ed = Rc::downgrade(self);
+        action.connect_activate(move |_, _| {
+            if let Some(ed) = ed.upgrade() {
+                f(&ed);
+            }
+        });
+        self.window.add_action(&action);
+    }
+
     fn add_actions(self: &Rc<Self>) {
-        let window = &self.window;
-        let add = |name: &str, f: Box<dyn Fn(&Rc<Ed>)>| {
-            let action = gio::SimpleAction::new(name, None);
-            let ed = Rc::downgrade(self);
-            action.connect_activate(move |_, _| {
-                if let Some(ed) = ed.upgrade() {
-                    f(&ed);
-                }
-            });
-            window.add_action(&action);
-        };
+        let add = |name: &str, f: Box<dyn Fn(&Rc<Ed>)>| self.add_action(name, f);
         add(
             "copy",
             Box::new(|ed| match output::copy_image(&ed.export()) {
@@ -1821,6 +1854,30 @@ impl Ed {
             }),
         );
         add("before-after", Box::new(|ed| ed.before_after()));
+        self.add_view_actions();
+
+        // The size button's menu.
+        let size_menu = gio::Menu::new();
+        let size = gio::Menu::new();
+        size.append(Some("調整大小…"), Some("win.resize"));
+        size.append(Some("畫布擴張…"), Some("win.expand"));
+        size.append(Some("裁切到選取範圍"), Some("win.crop"));
+        size_menu.append_section(None, &size);
+        let turn = gio::Menu::new();
+        turn.append(Some("向左旋轉"), Some("win.turn-left"));
+        turn.append(Some("向右旋轉"), Some("win.turn-right"));
+        turn.append(Some("水平翻轉"), Some("win.flip-h"));
+        turn.append(Some("垂直翻轉"), Some("win.flip-v"));
+        size_menu.append_section(None, &turn);
+        let units = gio::Menu::new();
+        units.append(Some("切換邏輯／實體像素"), Some("win.physical"));
+        size_menu.append_section(None, &units);
+        self.size_button.set_menu_model(Some(&size_menu));
+    }
+
+    /// The actions on how the picture is shown, on the picture as a whole, and on where it goes.
+    fn add_view_actions(self: &Rc<Self>) {
+        let add = |name: &str, f: Box<dyn Fn(&Rc<Ed>)>| self.add_action(name, f);
         add(
             "zoom-in",
             Box::new(|ed| ed.zoom_to(ed.zoom.get() * 1.25, ed.centre())),
@@ -1852,8 +1909,8 @@ impl Ed {
         add("turn-right", Box::new(|ed| ed.turn(1)));
         add("flip-h", Box::new(|ed| ed.flip(true)));
         add("flip-v", Box::new(|ed| ed.flip(false)));
-        add("resize", Box::new(|ed| ed.resize_dialog()));
-        add("expand", Box::new(|ed| ed.expand_dialog()));
+        add("resize", Box::new(Ed::resize_dialog));
+        add("expand", Box::new(Ed::expand_dialog));
         add(
             "physical",
             Box::new(|ed| {
@@ -1862,35 +1919,17 @@ impl Ed {
             }),
         );
         add("pin", Box::new(|ed| output::pin(&ed.export())));
-        add("upload", Box::new(|ed| ed.upload()));
-        add("ocr", Box::new(|ed| ed.recognize()));
+        add("upload", Box::new(Ed::upload));
+        add("ocr", Box::new(Ed::recognize));
         let capture = gio::SimpleAction::new("add-capture", Some(glib::VariantTy::STRING));
         let ed = Rc::downgrade(self);
         capture.connect_activate(move |_, arg| {
-            let below = arg.and_then(|a| a.get::<String>()).as_deref() == Some("below");
+            let below = arg.and_then(glib::Variant::get::<String>).as_deref() == Some("below");
             if let Some(ed) = ed.upgrade() {
                 ed.add_capture(below);
             }
         });
-        window.add_action(&capture);
-
-        // The size button's menu.
-        let size_menu = gio::Menu::new();
-        let size = gio::Menu::new();
-        size.append(Some("調整大小…"), Some("win.resize"));
-        size.append(Some("畫布擴張…"), Some("win.expand"));
-        size.append(Some("裁切到選取範圍"), Some("win.crop"));
-        size_menu.append_section(None, &size);
-        let turn = gio::Menu::new();
-        turn.append(Some("向左旋轉"), Some("win.turn-left"));
-        turn.append(Some("向右旋轉"), Some("win.turn-right"));
-        turn.append(Some("水平翻轉"), Some("win.flip-h"));
-        turn.append(Some("垂直翻轉"), Some("win.flip-v"));
-        size_menu.append_section(None, &turn);
-        let units = gio::Menu::new();
-        units.append(Some("切換邏輯／實體像素"), Some("win.physical"));
-        size_menu.append_section(None, &units);
-        self.size_button.set_menu_model(Some(&size_menu));
+        self.window.add_action(&capture);
     }
 
     fn add_capture(self: &Rc<Self>, below: bool) {
@@ -2052,7 +2091,7 @@ impl Ed {
             });
         }
         {
-            let (w, k, busy) = (width.clone(), keep.clone(), busy.clone());
+            let (w, k, busy) = (width.clone(), keep, busy);
             height.connect_value_changed(move |h| {
                 if k.is_active() && !busy.replace(true) {
                     w.set_value((h.value() * w0 as f64 / h0 as f64).round());
@@ -2248,17 +2287,9 @@ fn handle(cr: &cairo::Context, (x, y): Point, blue: (f64, f64, f64)) {
     let _ = cr.stroke();
 }
 
-fn build_inspector() -> Inspector {
-    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    panel.set_width_request(236);
-    panel.set_hexpand(false);
-    panel.set_margin_start(14);
-    panel.set_margin_end(14);
-    panel.set_margin_top(14);
-    let title = gtk::Label::builder().xalign(0.0).css_classes(["heading"]).build();
-    panel.append(&title);
-    let mut rows: HashMap<&'static str, gtk::Widget> = HashMap::new();
-
+/// The inspector's colours: a swatch for each of `SWATCHES`, and a button for any other. It
+/// comes back with the swatches' box and that button.
+fn colour_column() -> (gtk::Box, gtk::Box, gtk::ColorDialogButton) {
     let colours = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     colours.set_homogeneous(true);
     let css = gtk::CssProvider::new();
@@ -2290,6 +2321,21 @@ fn build_inspector() -> Inspector {
     );
     colour_col.append(&colours);
     colour_col.append(&row("自訂", &custom));
+    (colour_col, colours, custom)
+}
+
+fn build_inspector() -> Inspector {
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    panel.set_width_request(236);
+    panel.set_hexpand(false);
+    panel.set_margin_start(14);
+    panel.set_margin_end(14);
+    panel.set_margin_top(14);
+    let title = gtk::Label::builder().xalign(0.0).css_classes(["heading"]).build();
+    panel.append(&title);
+    let mut rows: HashMap<&'static str, gtk::Widget> = HashMap::new();
+
+    let (colour_col, colours, custom) = colour_column();
     panel.append(&colour_col);
     rows.insert("colour", colour_col.upcast());
 
@@ -2410,7 +2456,7 @@ mod tests {
                 let text = err
                     .downcast_ref::<String>()
                     .cloned()
-                    .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()));
+                    .or_else(|| err.downcast_ref::<&str>().map(ToString::to_string));
                 *f.borrow_mut() = Some(text.unwrap_or_default());
             }
             for window in app.windows() {
@@ -2425,6 +2471,8 @@ mod tests {
         }
     }
 
+    // One run through the handlers in order, each step building on the last.
+    #[allow(clippy::too_many_lines)]
     fn drive(app: &adw::Application) {
         let entry = std::env::temp_dir().join(format!("shot-test-{}", std::process::id()));
         std::fs::create_dir_all(&entry).unwrap();

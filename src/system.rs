@@ -479,7 +479,7 @@ fn ipv4_addresses() -> HashMap<String, Ipv4Addr> {
             if !address.is_null() && i32::from((*address).sa_family) == libc::AF_INET {
                 let name = std::ffi::CStr::from_ptr((*entry).ifa_name).to_string_lossy().into_owned();
                 let address = &*(address as *const libc::sockaddr_in);
-                found.entry(name).or_insert(Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
+                found.entry(name).or_insert_with(|| Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr)));
             }
             entry = (*entry).ifa_next;
         }

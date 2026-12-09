@@ -18,8 +18,51 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
     let Some(file) = info_file(info) else { return };
     let name = info.display_name().to_string();
     let page = adw::PreferencesPage::new();
+    page.add(&picture_group(info, &file));
+    page.add(&tags_group(win, info, &file));
+    page.add(&general_group(info, &file));
+    page.add(&naming_group(win, info, &file, &name));
+    if let Some(opening) = opening_group(win, info) {
+        page.add(&opening);
+    }
+    if let Some(sharing) = sharing_group(win, info, &file) {
+        page.add(&sharing);
+    }
 
-    // What it looks like, once: its name is under 名稱與副檔名, its kind and size under 一般.
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&page));
+    let window = adw::Window::builder()
+        .title(format!("{name} 資訊"))
+        .default_width(360)
+        .default_height(680)
+        .content(&view)
+        .build();
+    if let Some(app) = win.window.application() {
+        window.set_application(Some(&app));
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        window,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, modifiers| {
+            if key == gtk::gdk::Key::Escape
+                || (key == gtk::gdk::Key::w && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK))
+            {
+                window.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }
+    ));
+    window.add_controller(keys);
+    window.present();
+}
+
+/// What it looks like, once: its name is under 名稱與副檔名, its kind and size under 一般.
+fn picture_group(info: &gio::FileInfo, file: &gio::File) -> adw::PreferencesGroup {
     let picture = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
         .height_request(200)
@@ -27,16 +70,17 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
         .overflow(gtk::Overflow::Hidden)
         .build();
     let image = gtk::Image::builder().pixel_size(128).build();
-    thumbs::show(&picture, &image, info, Some(&file));
+    thumbs::show(&picture, &image, info, Some(file));
     let top = gtk::Box::new(gtk::Orientation::Vertical, 0);
     top.append(&picture);
     top.append(&image);
     let top_group = adw::PreferencesGroup::new();
     top_group.add(&top);
-    page.add(&top_group);
-    let kind = pane::kind_label(info);
+    top_group
+}
 
-    // Tags.
+/// Its tags, each a button that puts it on or takes it off.
+fn tags_group(win: &Rc<Window>, info: &gio::FileInfo, file: &gio::File) -> adw::PreferencesGroup {
     let tag_group = adw::PreferencesGroup::builder().title("標籤").build();
     let tag_row = gtk::Box::builder().spacing(GAP).build();
     let current = std::rc::Rc::new(std::cell::RefCell::new(tags::of(info)));
@@ -61,9 +105,12 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
         tag_row.append(&button);
     }
     tag_group.add(&tag_row);
-    page.add(&tag_group);
+    tag_group
+}
 
-    // What it is.
+/// What it is: its kind and size, where it is, and when it was made and changed.
+fn general_group(info: &gio::FileInfo, file: &gio::File) -> adw::PreferencesGroup {
+    let kind = pane::kind_label(info);
     let general = adw::PreferencesGroup::builder().title("一般").build();
     let fact = |title: &str, value: &str| {
         let row = adw::ActionRow::builder()
@@ -85,7 +132,7 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
     );
     general.add(&size_row);
     if is_dir(info) {
-        count_folder(&file, &size_row);
+        count_folder(file, &size_row);
     }
     if let Some(folder) = file.parent() {
         let place = folder
@@ -108,13 +155,15 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
     if let Some(orig) = info.attribute_byte_string("trash::orig-path") {
         general.add(&fact("原本位置", &orig));
     }
-    page.add(&general);
+    general
+}
 
-    // Its name.
+/// Its name, changed where it is typed.
+fn naming_group(win: &Rc<Window>, info: &gio::FileInfo, file: &gio::File, name: &str) -> adw::PreferencesGroup {
     let naming = adw::PreferencesGroup::builder().title("名稱與副檔名").build();
     let name_row = adw::EntryRow::builder()
         .title("名稱")
-        .text(&name)
+        .text(name)
         .show_apply_button(true)
         .sensitive(info.boolean("access::can-rename"))
         .build();
@@ -133,9 +182,11 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
         });
     }
     naming.add(&name_row);
-    page.add(&naming);
+    naming
+}
 
-    // The program that opens its kind.
+/// The program that opens its kind, when it is a file of a kind some program opens.
+fn opening_group(win: &Rc<Window>, info: &gio::FileInfo) -> Option<adw::PreferencesGroup> {
     let content_type = info.content_type().map(|t| t.to_string()).unwrap_or_default();
     if !is_dir(info) && !content_type.is_empty() {
         let opening = adw::PreferencesGroup::builder()
@@ -180,11 +231,14 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
             row.add_suffix(&all);
             opening.add(&pick);
             opening.add(&row);
-            page.add(&opening);
+            return Some(opening);
         }
     }
+    None
+}
 
-    // Who may read and change it.
+/// Who may read and change it, when it has a unix mode.
+fn sharing_group(win: &Rc<Window>, info: &gio::FileInfo, file: &gio::File) -> Option<adw::PreferencesGroup> {
     if info.has_attribute("unix::mode") {
         let mode = info.attribute_uint32("unix::mode");
         let mine = info
@@ -235,39 +289,9 @@ pub fn show(win: &Rc<Window>, info: &gio::FileInfo) {
             });
             sharing.add(&pick);
         }
-        page.add(&sharing);
+        return Some(sharing);
     }
-
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&adw::HeaderBar::new());
-    view.set_content(Some(&page));
-    let window = adw::Window::builder()
-        .title(format!("{name} 資訊"))
-        .default_width(360)
-        .default_height(680)
-        .content(&view)
-        .build();
-    if let Some(app) = win.window.application() {
-        window.set_application(Some(&app));
-    }
-    let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed(glib::clone!(
-        #[weak]
-        window,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, key, _, modifiers| {
-            if key == gtk::gdk::Key::Escape
-                || (key == gtk::gdk::Key::w && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK))
-            {
-                window.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        }
-    ));
-    window.add_controller(keys);
-    window.present();
+    None
 }
 
 fn is_dir_file(file: &gio::File) -> bool {

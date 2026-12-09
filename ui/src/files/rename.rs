@@ -148,9 +148,92 @@ pub fn ask(
         .iter()
         .filter_map(|f| f.basename().map(|b| b.to_string_lossy().into_owned()))
         .collect();
-    let others: HashSet<String> = files
+    let others = other_names(&files, &names);
+    let today = glib::DateTime::now_local()
+        .ok()
+        .and_then(|now| now.format("%Y-%m-%d").ok())
+        .map(String::from)
+        .unwrap_or_default();
+
+    let modes = mode_toggles();
+    let mode = {
+        let modes = modes.clone();
+        move || modes.property::<u32>("active")
+    };
+
+    let field = |placeholder: &str| {
+        gtk::Entry::builder()
+            .placeholder_text(placeholder)
+            .hexpand(true)
+            .build()
+    };
+    let find = field("");
+    let with = field("");
+    let text = field("");
+    let position = gtk::DropDown::from_strings(&["名稱之後", "名稱之前"]);
+    let style = gtk::DropDown::from_strings(&["名稱加索引", "名稱加計數器", "名稱加日期"]);
+    let base = field("");
+    base.set_text(split(names.first().map(String::as_str).unwrap_or("")).0);
+    let start = gtk::SpinButton::with_range(0.0, 99999.0, 1.0);
+    start.set_value(1.0);
+    let fields = rule_fields(&find, &with, &text, &position, &style, &base, &start);
+
+    let before_after = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["nf-before-after"])
+        .build();
+    let alert = rename_alert(files.len(), &modes, &fields, &before_after);
+
+    let rule = {
+        let (mode, find, with, text, position, style, base, start) = (
+            mode.clone(),
+            find.clone(),
+            with.clone(),
+            text.clone(),
+            position.clone(),
+            style.clone(),
+            base.clone(),
+            start.clone(),
+        );
+        move || read_rule(mode(), [&find, &with, &text, &base], &position, &style, &start)
+    };
+    let new_names = Rc::new(RefCell::new(Vec::<String>::new()));
+    let update: Rc<dyn Fn()> = {
+        let (names, others, today, fields, before_after, alert, new_names, mode) = (
+            names,
+            others,
+            today,
+            fields,
+            before_after,
+            alert.clone(),
+            new_names.clone(),
+            mode,
+        );
+        Rc::new(move || {
+            fields.set_visible_child_name(match mode() {
+                ADD => "add",
+                FORMAT => "format",
+                _ => "replace",
+            });
+            *new_names.borrow_mut() = show_renamed(&before_after, &alert, &names, &others, &today, &rule());
+        })
+    };
+    on_any_change(&update, &modes, [&find, &with, &text, &base], [&position, &style], &start);
+    update();
+
+    alert.choose(parent, gio::Cancellable::NONE, move |response| {
+        if response == "rename" {
+            done(rename_all(&files, &new_names.borrow()));
+        }
+    });
+    find.grab_focus();
+}
+
+/// The names of the other items in the folder `files` are in, which a new name must not take.
+fn other_names(files: &[gio::File], names: &[String]) -> HashSet<String> {
+    files
         .first()
-        .and_then(|f| f.parent())
+        .and_then(gio::prelude::FileExt::parent)
         .and_then(|folder| {
             folder
                 .enumerate_children(
@@ -167,40 +250,39 @@ pub fn ask(
                 .filter(|name| !names.contains(name))
                 .collect()
         })
-        .unwrap_or_default();
-    let today = glib::DateTime::now_local()
-        .ok()
-        .and_then(|now| now.format("%Y-%m-%d").ok())
-        .map(String::from)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    // Which rule, as the views are chosen: libadwaita's toggle group, made from its name as
-    // files.rs makes the views', its `active` the index in REPLACE, ADD and FORMAT.
-    let toggles: String = ["取代文字", "加入文字", "格式"]
-        .iter()
-        .map(|label| {
-            format!(
-                "<child><object class=\"AdwToggle\"><property name=\"label\">{label}</property></object></child>"
-            )
-        })
-        .collect();
+/// Which rule, as the views are chosen: libadwaita's toggle group, made from its name as
+/// files.rs makes the views', its `active` the index in REPLACE, ADD and FORMAT.
+fn mode_toggles() -> gtk::Widget {
+    use std::fmt::Write as _;
+    let toggles = ["取代文字", "加入文字", "格式"].iter().fold(String::new(), |mut toggles, label| {
+        let _ = write!(
+            toggles,
+            "<child><object class=\"AdwToggle\"><property name=\"label\">{label}</property></object></child>"
+        );
+        toggles
+    });
     let modes: gtk::Widget = gtk::Builder::from_string(&format!(
         "<interface><object class=\"AdwToggleGroup\" id=\"group\">{toggles}</object></interface>"
     ))
     .object("group")
     .expect("the toggle group just described");
     modes.set_halign(gtk::Align::Start);
-    let mode = {
-        let modes = modes.clone();
-        move || modes.property::<u32>("active")
-    };
+    modes
+}
 
-    let field = |placeholder: &str| {
-        gtk::Entry::builder()
-            .placeholder_text(placeholder)
-            .hexpand(true)
-            .build()
-    };
+/// A page of fields for each rule, named as the rule is.
+fn rule_fields(
+    find: &gtk::Entry,
+    with: &gtk::Entry,
+    text: &gtk::Entry,
+    position: &gtk::DropDown,
+    style: &gtk::DropDown,
+    base: &gtk::Entry,
+    start: &gtk::SpinButton,
+) -> gtk::Stack {
     // One width for every rule's labels, so the fields stay put when the rule changes.
     let labels = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
     let label = |text: &str| {
@@ -212,16 +294,6 @@ pub fn ask(
         labels.add_widget(&label);
         label
     };
-    let find = field("");
-    let with = field("");
-    let text = field("");
-    let position = gtk::DropDown::from_strings(&["名稱之後", "名稱之前"]);
-    let style = gtk::DropDown::from_strings(&["名稱加索引", "名稱加計數器", "名稱加日期"]);
-    let base = field("");
-    base.set_text(split(names.first().map(String::as_str).unwrap_or("")).0);
-    let start = gtk::SpinButton::with_range(0.0, 99999.0, 1.0);
-    start.set_value(1.0);
-
     let grid = |rows: Vec<(&str, gtk::Widget)>| {
         let grid = gtk::Grid::builder().column_spacing(GAP).row_spacing(GAP).build();
         for (row, (title, widget)) in rows.into_iter().enumerate() {
@@ -253,151 +325,144 @@ pub fn ask(
         ]),
         Some("format"),
     );
+    fields
+}
 
-    let before_after = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["nf-before-after"])
-        .build();
+/// The sheet itself: the rules, their fields, and the names before and after.
+fn rename_alert(
+    count: usize,
+    modes: &gtk::Widget,
+    fields: &gtk::Stack,
+    before_after: &gtk::ListBox,
+) -> adw::AlertDialog {
     // An alert is as wide as what it holds.
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(EDGE)
         .width_request(472)
         .build();
-    content.append(&modes);
-    content.append(&fields);
+    content.append(modes);
+    content.append(fields);
     content.append(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .max_content_height(196)
             .propagate_natural_height(true)
-            .child(&before_after)
+            .child(before_after)
             .build(),
     );
-    let alert = adw::AlertDialog::new(Some(&format!("重新命名 {} 個項目", files.len())), None);
+    let alert = adw::AlertDialog::new(Some(&format!("重新命名 {count} 個項目")), None);
     alert.set_extra_child(Some(&content));
     alert.add_responses(&[("cancel", "取消"), ("rename", "重新命名")]);
     alert.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
     alert.set_default_response(Some("rename"));
     alert.set_close_response("cancel");
+    alert
+}
 
-    let rule = {
-        let (mode, find, with, text, position, style, base, start) = (
-            mode.clone(),
-            find.clone(),
-            with.clone(),
-            text.clone(),
-            position.clone(),
-            style.clone(),
-            base.clone(),
-            start.clone(),
-        );
-        move || {
-            let chosen = mode();
-            if chosen == REPLACE {
-                Rule::Replace {
-                    find: find.text().into(),
-                    with: with.text().into(),
-                }
-            } else if chosen == ADD {
-                Rule::Add {
-                    text: text.text().into(),
-                    after: position.selected() == 0,
-                }
-            } else {
-                Rule::Format {
-                    base: base.text().into(),
-                    format: match style.selected() {
-                        0 => Format::Index,
-                        1 => Format::Counter,
-                        _ => Format::Date,
-                    },
-                    start: start.value() as u32,
-                }
-            }
+/// The rule the fields give for `mode`; the entries are what to find, what to put instead,
+/// the text to add and the format's base.
+fn read_rule(
+    mode: u32,
+    [find, with, text, base]: [&gtk::Entry; 4],
+    position: &gtk::DropDown,
+    style: &gtk::DropDown,
+    start: &gtk::SpinButton,
+) -> Rule {
+    if mode == REPLACE {
+        Rule::Replace {
+            find: find.text().into(),
+            with: with.text().into(),
         }
-    };
-    let new_names = Rc::new(RefCell::new(Vec::<String>::new()));
-    let update = {
-        let (names, others, today, fields, before_after, alert, new_names, mode) = (
-            names.clone(),
-            others.clone(),
-            today.clone(),
-            fields.clone(),
-            before_after.clone(),
-            alert.clone(),
-            new_names.clone(),
-            mode.clone(),
+    } else if mode == ADD {
+        Rule::Add {
+            text: text.text().into(),
+            after: position.selected() == 0,
+        }
+    } else {
+        Rule::Format {
+            base: base.text().into(),
+            format: match style.selected() {
+                0 => Format::Index,
+                1 => Format::Counter,
+                _ => Format::Date,
+            },
+            start: start.value() as u32,
+        }
+    }
+}
+
+/// Each name beside the one `rule` gives it, marked when it is refused, and 重新命名 offered
+/// only when none is and some name changes; the new names.
+fn show_renamed(
+    before_after: &gtk::ListBox,
+    alert: &adw::AlertDialog,
+    names: &[String],
+    others: &HashSet<String>,
+    today: &str,
+    rule: &Rule,
+) -> Vec<String> {
+    let renamed = apply(rule, names, today);
+    let refused = refused(&renamed, others);
+    while let Some(row) = before_after.first_child() {
+        before_after.remove(&row);
+    }
+    for ((old, new), bad) in names.iter().zip(&renamed).zip(&refused) {
+        let line = gtk::Box::builder().spacing(GAP).build();
+        line.append(
+            &gtk::Label::builder()
+                .label(old)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .css_classes(["dim-label"])
+                .build(),
         );
-        Rc::new(move || {
-            fields.set_visible_child_name(match mode() {
-                ADD => "add",
-                FORMAT => "format",
-                _ => "replace",
-            });
-            let renamed = apply(&rule(), &names, &today);
-            let refused = refused(&renamed, &others);
-            while let Some(row) = before_after.first_child() {
-                before_after.remove(&row);
-            }
-            for ((old, new), bad) in names.iter().zip(&renamed).zip(&refused) {
-                let line = gtk::Box::builder().spacing(GAP).build();
-                line.append(
-                    &gtk::Label::builder()
-                        .label(old)
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                line.append(
-                    &gtk::Image::builder()
-                        .icon_name("go-next-symbolic")
-                        .pixel_size(12)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                let after = gtk::Label::builder()
-                    .label(new)
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                    .build();
-                if *bad {
-                    after.add_css_class("error");
-                }
-                line.append(&after);
-                before_after.append(&line);
-            }
-            alert.set_response_enabled("rename", !refused.contains(&true) && renamed != names);
-            *new_names.borrow_mut() = renamed;
-        })
-    };
+        line.append(
+            &gtk::Image::builder()
+                .icon_name("go-next-symbolic")
+                .pixel_size(12)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        let after = gtk::Label::builder()
+            .label(new)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build();
+        if *bad {
+            after.add_css_class("error");
+        }
+        line.append(&after);
+        before_after.append(&line);
+    }
+    alert.set_response_enabled("rename", !refused.contains(&true) && renamed != names);
+    renamed
+}
+
+/// Shows the names again whenever the rule or any of its fields changes.
+fn on_any_change(
+    update: &Rc<dyn Fn()>,
+    modes: &gtk::Widget,
+    entries: [&gtk::Entry; 4],
+    picks: [&gtk::DropDown; 2],
+    start: &gtk::SpinButton,
+) {
     {
         let update = update.clone();
         modes.connect_notify_local(Some("active"), move |_, _| update());
     }
-    for entry in [&find, &with, &text, &base] {
+    for entry in entries {
         let update = update.clone();
         entry.connect_changed(move |_| update());
     }
-    for pick in [&position, &style] {
+    for pick in picks {
         let update = update.clone();
         pick.connect_selected_notify(move |_| update());
     }
-    {
-        let update = update.clone();
-        start.connect_value_changed(move |_| update());
-    }
-    update();
-
-    alert.choose(parent, gio::Cancellable::NONE, move |response| {
-        if response == "rename" {
-            done(rename_all(&files, &new_names.borrow()));
-        }
-    });
-    find.grab_focus();
+    let update = update.clone();
+    start.connect_value_changed(move |_| update());
 }
 
 #[cfg(test)]
@@ -405,7 +470,7 @@ mod tests {
     use super::*;
 
     fn names(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(ToString::to_string).collect()
     }
 
     #[test]

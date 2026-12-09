@@ -366,8 +366,8 @@ fn pair(row: gtk::Widget, device: Device, done: Rc<dyn Fn()>) {
             return failed_to_pair(&row, &device, None, &done);
         }
     };
-    let say = {
-        let input = input.clone();
+    let say: Rc<dyn Fn(&str)> = {
+        let input = input;
         Rc::new(move |line: &str| {
             if let Err(err) = input.write_all(format!("{line}\n").as_bytes(), gio::Cancellable::NONE) {
                 eprintln!("bluetoothctl: {err}");
@@ -380,8 +380,8 @@ fn pair(row: gtk::Widget, device: Device, done: Rc<dyn Fn()>) {
     // Ended once, whichever way it ends; the dialog showing a code goes with it.
     let ended = Rc::new(Cell::new(false));
     let showing: Rc<RefCell<Option<adw::AlertDialog>>> = Rc::default();
-    let end = {
-        let (child, ended, showing, say) = (child.clone(), ended.clone(), showing.clone(), say.clone());
+    let end: Rc<dyn Fn() -> bool> = {
+        let (child, ended, showing, say) = (child, ended.clone(), showing.clone(), say.clone());
         Rc::new(move || {
             if ended.replace(true) {
                 return false;
@@ -403,7 +403,21 @@ fn pair(row: gtk::Widget, device: Device, done: Rc<dyn Fn()>) {
             }
         });
     }
-    let handle: Rc<dyn Fn(AgentEvent)> = Rc::new(move |event| match event {
+    let handle = agent_handler(row, device, done, say, end, showing);
+    read_agent(&output, String::new(), handle, ended);
+}
+
+/// What is done with each thing bluetoothctl's agent says while pairing: its questions are
+/// put to the person, and the end of pairing ends the agent.
+fn agent_handler(
+    row: gtk::Widget,
+    device: Device,
+    done: Rc<dyn Fn()>,
+    say: Rc<dyn Fn(&str)>,
+    end: Rc<dyn Fn() -> bool>,
+    showing: Rc<RefCell<Option<adw::AlertDialog>>>,
+) -> Rc<dyn Fn(AgentEvent)> {
+    Rc::new(move |event| match event {
         // Pairing a device Nekoland asked for is not authorized this way, and one that does
         // ask could be any device in range; a paired device is trusted after, which bluez
         // authorizes on its own.
@@ -472,13 +486,12 @@ fn pair(row: gtk::Widget, device: Device, done: Rc<dyn Fn()>) {
                 failed_to_pair(&row, &device, Some(&why), &done);
             }
         }
-    });
-    read_agent(output, String::new(), handle, ended);
+    })
 }
 
 /// Reads what bluetoothctl says as it comes, handing on each event. Its questions end
 /// without a newline, so what is left of a chunk is looked at too.
-fn read_agent(output: gio::InputStream, mut pending: String, handle: Rc<dyn Fn(AgentEvent)>, ended: Rc<Cell<bool>>) {
+fn read_agent(output: &gio::InputStream, mut pending: String, handle: Rc<dyn Fn(AgentEvent)>, ended: Rc<Cell<bool>>) {
     let stream = output.clone();
     output.read_bytes_async(4096, glib::Priority::DEFAULT, gio::Cancellable::NONE, move |read| {
         let Ok(bytes) = read else { return };
@@ -496,7 +509,7 @@ fn read_agent(output: gio::InputStream, mut pending: String, handle: Rc<dyn Fn(A
             pending.clear();
             handle(event);
         }
-        read_agent(stream, pending, handle, ended);
+        read_agent(&stream, pending, handle, ended);
     });
 }
 

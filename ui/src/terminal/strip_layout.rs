@@ -17,7 +17,7 @@ fn tabs_width(widget: &gtk::Widget) -> Option<i32> {
 }
 
 fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
-    std::iter::successors(widget.first_child(), |child| child.next_sibling()).filter(|child| child.should_layout())
+    std::iter::successors(widget.first_child(), WidgetExt::next_sibling).filter(WidgetExt::should_layout)
 }
 
 mod imp {

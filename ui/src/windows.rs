@@ -537,8 +537,7 @@ fn font_registry() -> Vec<u8> {
     for name in LINKED_FONTS {
         registry += &format!("\"{name}\"=hex(7):{}\n", link.join(","));
     }
-    [0xfeff]
-        .into_iter()
+    std::iter::once(0xfeff)
         .chain(registry.encode_utf16())
         .flat_map(u16::to_le_bytes)
         .collect()
@@ -719,6 +718,8 @@ fn bottle_of(file: &Path) -> Option<PathBuf> {
 
 /// Whether a file is LINE's installer, as LINE's site names it (and a browser names it a
 /// second time, "LineInst (1).exe").
+// The name is lowercased before its ending is compared.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_line_installer(file: &Path) -> bool {
     file.file_name()
         .and_then(OsStr::to_str)
@@ -1190,8 +1191,46 @@ fn wine_group() -> adw::PreferencesGroup {
     wine.add(&components);
     wine.add(&tools);
 
-    // The bottle chosen, which everything under it is of.
-    let prefix = Rc::new(glib::clone!(
+    let prefix = chosen_prefix(&bottle);
+    let list = bottle_lister(&bottle, &names);
+    list("");
+
+    let component_rows = Rc::new(component_rows(&components));
+    // The component winetricks is installing, and the bottle it is for: one at a time, as
+    // two of winetricks in a bottle get in each other's way.
+    let installing: Rc<RefCell<Option<(PathBuf, &str)>>> = Rc::default();
+
+    // Set while the switch is put back to what the bottle has.
+    let showing = Rc::new(Cell::new(false));
+    let show = wine_shower(
+        (&state, &install, &bottle, &remove),
+        (&runner, &runner_names, &discard),
+        (&windows, &run, &games),
+        (&dxvk, &wayland, &components, &tools),
+        (&showing, &prefix),
+        &installing,
+        &component_rows,
+    );
+    show();
+    bottle.connect_selected_notify(glib::clone!(
+        #[strong]
+        show,
+        move |_| show()
+    ));
+    connect_runner(&runner, (&download, &discard), &showing, &prefix, &show);
+    connect_windows_version(&windows, &showing, &prefix);
+    connect_install(&install, &state, &spinner, &show);
+    connect_bottles((&add, &remove), &bottle, &prefix, &list);
+    connect_choose(&choose, &prefix);
+    connect_switches((&wayland, &dxvk), &apply_games, &runner, (&showing, &show), &prefix);
+    connect_components(&component_rows, &show, &prefix, &installing);
+    tool_rows(&tools, &prefix);
+    wine
+}
+
+/// The bottle chosen in `bottle`, which everything under it is of.
+fn chosen_prefix(bottle: &adw::ComboRow) -> Rc<dyn Fn() -> PathBuf> {
+    Rc::new(glib::clone!(
         #[weak]
         bottle,
         #[upgrade_or_else]
@@ -1202,9 +1241,13 @@ fn wine_group() -> adw::PreferencesGroup {
                 .nth(bottle.selected() as usize)
                 .map_or_else(default_prefix, |(_, prefix)| prefix)
         }
-    ));
-    // Lists the bottles again, with the one named chosen.
-    let list = Rc::new(glib::clone!(
+    ))
+}
+
+/// Lists the bottles again in `bottle`, from `names`, with the one named chosen.
+fn bottle_lister(bottle: &adw::ComboRow, names: &gtk::StringList) -> Rc<dyn Fn(&str)> {
+    let names = names.clone();
+    Rc::new(glib::clone!(
         #[weak]
         bottle,
         move |chosen: &str| {
@@ -1214,10 +1257,13 @@ fn wine_group() -> adw::PreferencesGroup {
             let at = listed.iter().position(|name| *name == chosen).unwrap_or(0);
             bottle.set_selected(at as u32);
         }
-    ));
-    list("");
+    ))
+}
 
-    let component_rows: Vec<(&str, adw::ActionRow, gtk::Button)> = COMPONENTS
+/// A row in `components` for each component winetricks installs, with its verb and the
+/// button that installs it.
+fn component_rows(components: &adw::ExpanderRow) -> Vec<(&'static str, adw::ActionRow, gtk::Button)> {
+    COMPONENTS
         .iter()
         .map(|(verb, name)| {
             let row = adw::ActionRow::builder().title(*name).build();
@@ -1226,15 +1272,22 @@ fn wine_group() -> adw::PreferencesGroup {
             components.add_row(&row);
             (*verb, row, install)
         })
-        .collect();
-    let component_rows = Rc::new(component_rows);
-    // The component winetricks is installing, and the bottle it is for: one at a time, as
-    // two of winetricks in a bottle get in each other's way.
-    let installing: Rc<RefCell<Option<(PathBuf, &str)>>> = Rc::default();
+        .collect()
+}
 
-    // Set while the switch is put back to what the bottle has.
-    let showing = Rc::new(Cell::new(false));
-    let show = Rc::new(glib::clone!(
+/// Puts the Wine group's rows back to what Wine and the chosen bottle have, each shown only
+/// where it can be used.
+fn wine_shower(
+    (state, install, bottle, remove): (&adw::ActionRow, &gtk::Button, &adw::ComboRow, &gtk::Button),
+    (runner, runner_names, discard): (&adw::ComboRow, &gtk::StringList, &gtk::Button),
+    (windows, run, games): (&adw::ComboRow, &adw::ActionRow, &adw::ActionRow),
+    (dxvk, wayland, components, tools): (&adw::SwitchRow, &adw::SwitchRow, &adw::ExpanderRow, &adw::ExpanderRow),
+    (showing, prefix): (&Rc<Cell<bool>>, &Rc<dyn Fn() -> PathBuf>),
+    installing: &Rc<RefCell<Option<(PathBuf, &'static str)>>>,
+    component_rows: &Rc<Vec<(&'static str, adw::ActionRow, gtk::Button)>>,
+) -> Rc<dyn Fn()> {
+    let runner_names = runner_names.clone();
+    Rc::new(glib::clone!(
         #[strong]
         installing,
         #[weak]
@@ -1316,28 +1369,41 @@ fn wine_group() -> adw::PreferencesGroup {
                     }
                 });
             }
-            let installed = installed_components(&prefix);
-            let installing = installing.borrow();
-            for (verb, row, install) in component_rows.iter() {
-                let has = installed.iter().any(|other| other == verb);
-                let is_installing = *installing == Some((prefix.clone(), *verb));
-                row.set_subtitle(match (has, is_installing) {
-                    (true, _) => "已安裝",
-                    (false, true) => "正在安裝",
-                    (false, false) => "",
-                });
-                install.set_visible(!has);
-                install.set_sensitive(installing.is_none());
-            }
+            show_components(&component_rows, &prefix, installing.borrow().as_ref());
         }
-    ));
-    show();
-    bottle.connect_selected_notify(glib::clone!(
-        #[strong]
-        show,
-        move |_| show()
-    ));
+    ))
+}
 
+/// Says of each component whether the bottle at `prefix` has it or it is being installed,
+/// and offers to install it while no other is.
+fn show_components(
+    component_rows: &[(&str, adw::ActionRow, gtk::Button)],
+    prefix: &Path,
+    installing: Option<&(PathBuf, &str)>,
+) {
+    let installed = installed_components(prefix);
+    for (verb, row, install) in component_rows {
+        let has = installed.iter().any(|other| other == verb);
+        let is_installing = installing == Some(&(prefix.to_path_buf(), *verb));
+        row.set_subtitle(match (has, is_installing) {
+            (true, _) => "已安裝",
+            (false, true) => "正在安裝",
+            (false, false) => "",
+        });
+        install.set_visible(!has);
+        install.set_sensitive(installing.is_none());
+    }
+}
+
+/// Changes the bottle's Wine when another is chosen in `runner`, removes the one chosen with
+/// `discard`, and downloads the newest with `download`.
+fn connect_runner(
+    runner: &adw::ComboRow,
+    (download, discard): (&gtk::Button, &gtk::Button),
+    showing: &Rc<Cell<bool>>,
+    prefix: &Rc<dyn Fn() -> PathBuf>,
+    show: &Rc<dyn Fn()>,
+) {
     runner.connect_selected_notify(glib::clone!(
         #[strong]
         showing,
@@ -1415,6 +1481,10 @@ fn wine_group() -> adw::PreferencesGroup {
             });
         }
     ));
+}
+
+/// Has Wine make the bottle the Windows version chosen in `windows`.
+fn connect_windows_version(windows: &adw::ComboRow, showing: &Rc<Cell<bool>>, prefix: &Rc<dyn Fn() -> PathBuf>) {
     windows.connect_selected_notify(glib::clone!(
         #[strong]
         showing,
@@ -1445,7 +1515,10 @@ fn wine_group() -> adw::PreferencesGroup {
             });
         }
     ));
+}
 
+/// Installs Ubuntu's Wine when `install` is clicked, with `spinner` turning beside it.
+fn connect_install(install: &gtk::Button, state: &adw::ActionRow, spinner: &gtk::Spinner, show: &Rc<dyn Fn()>) {
     install.connect_clicked(glib::clone!(
         #[weak]
         state,
@@ -1467,7 +1540,16 @@ fn wine_group() -> adw::PreferencesGroup {
             });
         }
     ));
+}
 
+/// Makes a bottle, named by the user, when `add` is clicked, and deletes the one chosen in
+/// `bottle` when `remove` is.
+fn connect_bottles(
+    (add, remove): (&gtk::Button, &gtk::Button),
+    bottle: &adw::ComboRow,
+    prefix: &Rc<dyn Fn() -> PathBuf>,
+    list: &Rc<dyn Fn(&str)>,
+) {
     add.connect_clicked(glib::clone!(
         #[strong]
         list,
@@ -1529,7 +1611,10 @@ fn wine_group() -> adw::PreferencesGroup {
             );
         }
     ));
+}
 
+/// Runs a Windows program, chosen when `choose` is clicked, in the chosen bottle.
+fn connect_choose(choose: &gtk::Button, prefix: &Rc<dyn Fn() -> PathBuf>) {
     choose.connect_clicked(glib::clone!(
         #[strong]
         prefix,
@@ -1562,7 +1647,17 @@ fn wine_group() -> adw::PreferencesGroup {
             });
         }
     ));
+}
 
+/// Changes the bottle's Wayland and DXVK as their switches are flipped, and both, with the
+/// newest Wine, at once when `apply_games` is clicked.
+fn connect_switches(
+    (wayland, dxvk): (&adw::SwitchRow, &adw::SwitchRow),
+    apply_games: &gtk::Button,
+    runner: &adw::ComboRow,
+    (showing, show): (&Rc<Cell<bool>>, &Rc<dyn Fn()>),
+    prefix: &Rc<dyn Fn() -> PathBuf>,
+) {
     wayland.connect_active_notify(glib::clone!(
         #[strong]
         showing,
@@ -1594,6 +1689,8 @@ fn wine_group() -> adw::PreferencesGroup {
     ));
 
     dxvk.connect_active_notify(glib::clone!(
+        #[strong]
+        showing,
         #[strong]
         show,
         #[strong]
@@ -1634,8 +1731,16 @@ fn wine_group() -> adw::PreferencesGroup {
             dxvk.set_active(true);
         }
     ));
+}
 
-    for (verb, row, install) in component_rows.iter() {
+/// Installs each component with winetricks when its button is clicked.
+fn connect_components(
+    component_rows: &[(&'static str, adw::ActionRow, gtk::Button)],
+    show: &Rc<dyn Fn()>,
+    prefix: &Rc<dyn Fn() -> PathBuf>,
+    installing: &Rc<RefCell<Option<(PathBuf, &'static str)>>>,
+) {
+    for (verb, row, install) in component_rows {
         let verb = *verb;
         install.connect_clicked(glib::clone!(
             #[weak]
@@ -1663,7 +1768,11 @@ fn wine_group() -> adw::PreferencesGroup {
             }
         ));
     }
+}
 
+/// A row in `tools` for each of Wine's own programs, the bottle's C drive, and ending every
+/// program running in the bottle.
+fn tool_rows(tools: &adw::ExpanderRow, prefix: &Rc<dyn Fn() -> PathBuf>) {
     for (name, tool) in TOOLS {
         let row = adw::ActionRow::builder().title(name).build();
         let open = button("開啟");
@@ -1700,6 +1809,7 @@ fn wine_group() -> adw::PreferencesGroup {
     let end = button("全部結束");
     programs.add_suffix(&end);
     tools.add_row(&programs);
+    let prefix = prefix.clone();
     end.connect_clicked(move |button| {
         let prefix = prefix();
         let ended = wineserver(&prefix)
@@ -1714,7 +1824,6 @@ fn wine_group() -> adw::PreferencesGroup {
             alert::notice(button, "無法結束程式", Some(&err.to_string()));
         }
     });
-    wine
 }
 
 // The Windows machine.
@@ -2428,19 +2537,7 @@ fn keep_connection() -> Result<(), String> {
     let listed = share.join("windows.tsv");
     let _ = std::fs::remove_file(&listed);
     std::fs::write(share.join("agent.ps1"), AGENT).map_err(failed)?;
-    let mut args = rdp_args(&user);
-    args.extend([
-        "/sound".into(),
-        // FreeRDP splits these at commas, but for a part in quotes.
-        format!("/drive:{SHARE},\"{}\"", share.display()),
-        format!("/drive:{FILES},/"),
-        // conhost without a window, or the agent would have a terminal's. The shared folder
-        // is there a moment after the program starts, so it waits for its script.
-        format!(
-            "/app:program:conhost.exe,cmd:--headless powershell.exe -NoProfile -ExecutionPolicy Bypass \
-             -Command while (-not (Test-Path {AGENT_PATH})) {{ Start-Sleep -Milliseconds 200 }}; {AGENT_PATH}"
-        ),
-    ]);
+    let args = agent_args(&user, &share);
     let connect = || start_freerdp(&args, &password, false).map_err(|err| format!("xfreerdp3: {err}"));
     let mut connection = connect()?;
     let drops = DropTarget::start()
@@ -2499,34 +2596,7 @@ fn keep_connection() -> Result<(), String> {
         }
         answered = true;
         let shown = parse_shown(&list);
-        let launchers = launchers();
-        tagged.retain(|handle, _| shown.iter().any(|shown| shown.handle == *handle));
-        for shown in &shown {
-            let identity = identity(shown, &launchers);
-            let windows = match tagged.get(&shown.handle) {
-                Some((was, _)) if *was == identity => continue,
-                Some((_, windows)) => windows.clone(),
-                None => x_windows(&shown.handle),
-            };
-            if tag(&windows, &identity) {
-                if let Some(drops) = &drops {
-                    drops.take(&windows);
-                }
-                tagged.insert(shown.handle.clone(), (identity, windows));
-            }
-        }
-        if let Some(drops) = &drops {
-            let mut programs = drops.programs.lock().unwrap();
-            programs.clear();
-            for shown in &shown {
-                // By its path, the Store's too: started through Explorer, those drop the file.
-                for window in tagged.get(&shown.handle).into_iter().flat_map(|(_, windows)| windows) {
-                    if let Ok(window) = window.parse() {
-                        programs.insert(window, shown.program.clone());
-                    }
-                }
-            }
-        }
+        tag_shown(&shown, &mut tagged, drops.as_ref());
         // The desktop is to be shown, in the session this connection is to.
         if share.join(RELEASE).exists() {
             break Ok(());
@@ -2542,6 +2612,62 @@ fn keep_connection() -> Result<(), String> {
     let _ = connection.kill();
     let _ = connection.wait();
     ended
+}
+
+/// FreeRDP's arguments for the connection the agent is the program of, with the shared
+/// folder at `share` and the files of this machine.
+fn agent_args(user: &str, share: &Path) -> Vec<String> {
+    let mut args = rdp_args(user);
+    args.extend([
+        "/sound".into(),
+        // FreeRDP splits these at commas, but for a part in quotes.
+        format!("/drive:{SHARE},\"{}\"", share.display()),
+        format!("/drive:{FILES},/"),
+        // conhost without a window, or the agent would have a terminal's. The shared folder
+        // is there a moment after the program starts, so it waits for its script.
+        format!(
+            "/app:program:conhost.exe,cmd:--headless powershell.exe -NoProfile -ExecutionPolicy Bypass \
+             -Command while (-not (Test-Path {AGENT_PATH})) {{ Start-Sleep -Milliseconds 200 }}; {AGENT_PATH}"
+        ),
+    ]);
+    args
+}
+
+/// Gives each of Windows' windows `shown` its program's launcher to be known by, unless
+/// `tagged` says it has it already, and has files dropped on it go to its program.
+fn tag_shown(
+    shown: &[Shown],
+    tagged: &mut std::collections::HashMap<String, ((String, String), Vec<String>)>,
+    drops: Option<&DropTarget>,
+) {
+    let launchers = launchers();
+    tagged.retain(|handle, _| shown.iter().any(|shown| shown.handle == *handle));
+    for shown in shown {
+        let identity = identity(shown, &launchers);
+        let windows = match tagged.get(&shown.handle) {
+            Some((was, _)) if *was == identity => continue,
+            Some((_, windows)) => windows.clone(),
+            None => x_windows(&shown.handle),
+        };
+        if tag(&windows, &identity) {
+            if let Some(drops) = drops {
+                drops.take(&windows);
+            }
+            tagged.insert(shown.handle.clone(), (identity, windows));
+        }
+    }
+    if let Some(drops) = drops {
+        let mut programs = drops.programs.lock().unwrap();
+        programs.clear();
+        for shown in shown {
+            // By its path, the Store's too: started through Explorer, those drop the file.
+            for window in tagged.get(&shown.handle).into_iter().flat_map(|(_, windows)| windows) {
+                if let Ok(window) = window.parse() {
+                    programs.insert(window, shown.program.clone());
+                }
+            }
+        }
+    }
 }
 
 /// The types of the files with `extensions`, as a desktop entry names them.
@@ -2698,7 +2824,8 @@ fn menu_name(file: &Path) -> String {
 /// the Start menu's shortcut to it there. Not what is no program, as a manual is.
 fn wine_program(launcher: &str) -> Option<(String, PathBuf, String)> {
     let line = |key: &str| launcher.lines().find_map(|line| line.strip_prefix(key));
-    if !line("StartupWMClass=")?.ends_with(".exe") {
+    let class = Path::new(line("StartupWMClass=")?);
+    if !class.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
         return None;
     }
     let (prefix, command) = line("Exec=env WINEPREFIX=\"")?.split_once("\" ")?;
@@ -2865,11 +2992,11 @@ fn spawn_open(button: &gtk::Button, id: Option<&str>) {
         .and_then(|exe| {
             let mut args = vec![exe.into_os_string(), OPEN_FLAG.into()];
             args.extend(id.map(Into::into));
-            let args: Vec<&OsStr> = args.iter().map(|arg| arg.as_os_str()).collect();
+            let args: Vec<&OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
             gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE).map_err(|err| err.to_string())
         });
     if let Err(err) = opened {
-        alert::notice(button, "無法開啟", Some(&err.to_string()));
+        alert::notice(button, "無法開啟", Some(&err));
     }
 }
 

@@ -185,7 +185,7 @@ pub fn read(path: &Path, kind: &str, protect: bool) -> Facts {
     let kind = sniffed.as_deref().unwrap_or(kind);
     let link = std::fs::symlink_metadata(path).ok();
     let meta = std::fs::metadata(path).ok().or_else(|| link.clone());
-    let is_dir = meta.as_ref().is_some_and(|meta| meta.is_dir());
+    let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
     let name = path.file_name().map_or_else(
         || path.to_string_lossy().into_owned(),
         |name| name.to_string_lossy().into_owned(),
@@ -628,9 +628,10 @@ fn owner(uid: u32, gid: u32) -> String {
     let name = |pointer: *const libc::c_char| unsafe {
         std::ffi::CStr::from_ptr(pointer).to_string_lossy().into_owned()
     };
-    let user = unsafe { libc::getpwuid(uid).as_ref() }.map_or(uid.to_string(), |record| name(record.pw_name));
+    let user =
+        unsafe { libc::getpwuid(uid).as_ref() }.map_or_else(|| uid.to_string(), |record| name(record.pw_name));
     let group =
-        unsafe { libc::getgrgid(gid).as_ref() }.map_or(gid.to_string(), |record| name(record.gr_name));
+        unsafe { libc::getgrgid(gid).as_ref() }.map_or_else(|| gid.to_string(), |record| name(record.gr_name));
     format!("{user}:{group}")
 }
 
@@ -711,8 +712,9 @@ fn type_block(path: &Path, kind: &str, meta: &std::fs::Metadata) -> (Option<Bloc
     let ext = extension(path);
     let ext = ext.as_str();
     let block = match kind {
-        "image/svg+xml" | "image/svg+xml-compressed" => vector_block(path, meta, ext),
-        "image/x-eps" | "application/postscript" => vector_block(path, meta, ext),
+        "image/svg+xml" | "image/svg+xml-compressed" | "image/x-eps" | "application/postscript" => {
+            vector_block(path, meta, ext)
+        }
         "image/vnd.adobe.photoshop" => psd_block(path),
         _ if kind.starts_with("image/") => return photo_block(path),
         _ if kind.starts_with("video/") => media_block(path, true),
@@ -977,68 +979,80 @@ fn media_block(path: &Path, video: bool) -> Option<Block> {
             .filter(|stream| stream["disposition"]["attached_pic"] != 1)
             .collect()
     };
-    let float = |value: &Value| {
-        value
-            .as_str()
-            .and_then(|text| text.parse::<f64>().ok())
-            .or(value.as_f64())
-    };
-    let duration = float(&format["duration"]).filter(|seconds| *seconds > 0.0);
-    let bitrate = float(&format["bit_rate"]).filter(|bits| *bits > 0.0);
-    let tags = |name: &str| -> Option<String> {
-        format["tags"].as_object()?.iter().find_map(|(key, value)| {
-            key.eq_ignore_ascii_case(name)
-                .then(|| value.as_str().map(str::trim).map(String::from))
-                .flatten()
-        })
-    };
+    let duration = probe_number(&format["duration"]).filter(|seconds| *seconds > 0.0);
+    let bitrate = probe_number(&format["bit_rate"]).filter(|bits| *bits > 0.0);
 
     if !video {
         let audio = of_type("audio");
-        let sound = audio.first()?;
-        let channels = sound["channels"].as_u64().map(|channels| match channels {
-            1 => "單聲道".to_string(),
-            2 => "立體聲".to_string(),
-            _ => sound["channel_layout"]
-                .as_str()
-                .map_or(channels.to_string(), String::from),
-        });
-        let rate = float(&sound["sample_rate"]).map(|rate| format!("{} kHz", rate / 1000.0));
-        let album = [
-            tags("album"),
-            tags("date").map(|date| date.chars().take(4).collect()),
-            tags("genre"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let mut more = Vec::new();
-        push(&mut more, "專輯演出者", tags("album_artist"));
-        return block(
-            "音訊",
-            PINK,
-            vec![
-                title(tags("title"), 16.0, tags("artist"), Some(album)),
-                specs(
-                    [
-                        spec(duration.map(duration_text), "時長", false),
-                        spec(bitrate.map(bitrate_text), "位元率", false),
-                        spec(rate, "取樣率", false),
-                        spec(channels, "聲道", false),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-                ),
-                fields(more, 2),
-            ],
-        );
+        return audio_block(format, audio.first()?, duration, bitrate);
     }
+    video_block(&probe, &streams, &of_type("video"), duration, bitrate)
+}
 
-    let pictures = of_type("video");
-    let picture = pictures.first()?;
-    let transfer = picture["color_transfer"].as_str().unwrap_or_default();
+/// A number ffprobe gave, which it writes as text or as a number.
+fn probe_number(value: &Value) -> Option<f64> {
+    value
+        .as_str()
+        .and_then(|text| text.parse::<f64>().ok())
+        .or(value.as_f64())
+}
+
+/// The tag `name` of what ffprobe read of a file's `format`, whatever its case.
+fn probe_tag(format: &Value, name: &str) -> Option<String> {
+    format["tags"].as_object()?.iter().find_map(|(key, value)| {
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.as_str().map(str::trim).map(String::from))
+            .flatten()
+    })
+}
+
+/// A song's title, artist and sound, from what ffprobe read of its `format` and of its
+/// `sound` stream.
+fn audio_block(format: &Value, sound: &Value, duration: Option<f64>, bitrate: Option<f64>) -> Option<Block> {
+    let tags = |name: &str| probe_tag(format, name);
+    let channels = sound["channels"].as_u64().map(|channels| match channels {
+        1 => "單聲道".to_string(),
+        2 => "立體聲".to_string(),
+        _ => sound["channel_layout"]
+            .as_str()
+            .map_or_else(|| channels.to_string(), String::from),
+    });
+    let rate = probe_number(&sound["sample_rate"]).map(|rate| format!("{} kHz", rate / 1000.0));
+    let album = [
+        tags("album"),
+        tags("date").map(|date| date.chars().take(4).collect()),
+        tags("genre"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let mut more = Vec::new();
+    push(&mut more, "專輯演出者", tags("album_artist"));
+    block(
+        "音訊",
+        PINK,
+        vec![
+            title(tags("title"), 16.0, tags("artist"), Some(album)),
+            specs(
+                [
+                    spec(duration.map(duration_text), "時長", false),
+                    spec(bitrate.map(bitrate_text), "位元率", false),
+                    spec(rate, "取樣率", false),
+                    spec(channels, "聲道", false),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
+            ),
+            fields(more, 2),
+        ],
+    )
+}
+
+/// The high dynamic range a video's `picture` stream is in, by its `transfer` function or
+/// Dolby Vision's own data.
+fn hdr_name(picture: &Value, transfer: &str) -> Option<&'static str> {
     let dolby = picture["side_data_list"].as_array().is_some_and(|data| {
         data.iter().any(|side| {
             side["side_data_type"]
@@ -1046,7 +1060,7 @@ fn media_block(path: &Path, video: bool) -> Option<Block> {
                 .is_some_and(|kind| kind.contains("DOVI"))
         })
     });
-    let hdr = if dolby {
+    if dolby {
         Some("Dolby Vision")
     } else {
         match transfer {
@@ -1054,7 +1068,38 @@ fn media_block(path: &Path, video: bool) -> Option<Block> {
             "arib-std-b67" => Some("HLG"),
             _ => None,
         }
-    };
+    }
+}
+
+/// A video codec as people know it, from ffprobe's name for it.
+fn codec_name(codec: &str) -> String {
+    match codec {
+        "hevc" => "HEVC",
+        "h264" => "H.264",
+        "av1" => "AV1",
+        "vp9" => "VP9",
+        "vp8" => "VP8",
+        "prores" => "ProRes",
+        "mpeg4" => "MPEG-4",
+        "mpeg2video" => "MPEG-2",
+        other => return other.to_uppercase(),
+    }
+    .to_string()
+}
+
+/// A video's length, picture, codec and tracks, from what ffprobe read of it: `pictures`
+/// are its picture streams among `streams`.
+fn video_block(
+    probe: &Value,
+    streams: &[Value],
+    pictures: &[&Value],
+    duration: Option<f64>,
+    bitrate: Option<f64>,
+) -> Option<Block> {
+    let format = &probe["format"];
+    let picture = pictures.first()?;
+    let transfer = picture["color_transfer"].as_str().unwrap_or_default();
+    let hdr = hdr_name(picture, transfer);
     let resolution = match (picture["width"].as_u64(), picture["height"].as_u64()) {
         (Some(width), Some(height)) => Some(format!("{width}×{height}")),
         _ => None,
@@ -1071,20 +1116,7 @@ fn media_block(path: &Path, video: bool) -> Option<Block> {
             }
         })
     });
-    let codec = picture["codec_name"].as_str().map(|codec| {
-        match codec {
-            "hevc" => "HEVC",
-            "h264" => "H.264",
-            "av1" => "AV1",
-            "vp9" => "VP9",
-            "vp8" => "VP8",
-            "prores" => "ProRes",
-            "mpeg4" => "MPEG-4",
-            "mpeg2video" => "MPEG-2",
-            other => return other.to_uppercase(),
-        }
-        .to_string()
-    });
+    let codec = picture["codec_name"].as_str().map(codec_name);
     let count = |kind: &str, unit: &str| {
         let count = streams
             .iter()
@@ -1574,7 +1606,7 @@ fn executable_block(path: &Path) -> Option<Block> {
     let output = run("file", &["-b".as_ref(), path.as_os_str()])?;
     let parts: Vec<&str> = output.trim().split(", ").collect();
     let class = parts.first()?.strip_prefix("ELF ")?;
-    let architecture = parts.get(1).map(|arch| arch.to_string());
+    let architecture = parts.get(1).map(std::string::ToString::to_string);
     let linking = parts
         .iter()
         .find(|part| part.ends_with("linked"))

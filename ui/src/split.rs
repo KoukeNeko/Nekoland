@@ -60,9 +60,9 @@ pub fn resizable(
     // Where the edge is in `area`, and whether the sidebar is on its left.
     let edge = {
         let area = area.clone();
-        let sidebar = sidebar.clone();
+        let sidebar = sidebar;
         move || -> Option<(f64, bool)> {
-            let sidebar = sidebar().filter(|sidebar| sidebar.is_mapped())?;
+            let sidebar = sidebar().filter(gtk::prelude::WidgetExt::is_mapped)?;
             let bounds = sidebar.compute_bounds(&area)?;
             let (left, right) = (f64::from(bounds.x()), f64::from(bounds.x() + bounds.width()));
             // Not when it fills the window, as a split view shows it when it is narrow.
@@ -73,7 +73,7 @@ pub fn resizable(
         }
     };
     let near = {
-        let edge = edge.clone();
+        let edge = edge;
         move |x: f64| edge().filter(|(at, _)| (x - at).abs() <= GRIP)
     };
 
@@ -98,7 +98,7 @@ pub fn resizable(
     drag.connect_drag_update({
         let start = start.clone();
         let width = width.clone();
-        let set = set.clone();
+        let set = set;
         move |_, dx, _| {
             if let Some((from, left)) = start.get() {
                 let to = (if left { from + dx } else { from - dx }).clamp(MIN_WIDTH, MAX_WIDTH).round();
@@ -111,7 +111,6 @@ pub fn resizable(
     });
     drag.connect_drag_end({
         let start = start.clone();
-        let width = width.clone();
         move |_, _, _| {
             if start.take().is_some() {
                 save(name, width.get());

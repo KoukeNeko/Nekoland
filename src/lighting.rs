@@ -142,7 +142,7 @@ impl Lighting {
     }
 
     fn with<T>(&self, read: impl FnOnce(&Lights) -> T) -> T {
-        read(&self.lights.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        read(&self.lights.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Reads lighting.toml again, as Settings changed it; `wallpaper` is the desktop's picture.
@@ -152,7 +152,7 @@ impl Lighting {
             return;
         }
         self.effect = effect_under(&fresh, self.rule.as_deref());
-        *self.lights.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = fresh;
+        *self.lights.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
         self.start();
         self.night = None;
         self.wallpaper = None;
@@ -163,7 +163,7 @@ impl Lighting {
     /// The desktop's picture, which the wallpaper's effect takes its color from.
     pub fn wallpaper(&mut self, path: Option<String>) {
         if self.sender.is_some() && path != self.wallpaper {
-            self.wallpaper = path.clone();
+            self.wallpaper.clone_from(&path);
             self.send(Ask::Wallpaper(path));
         }
     }
@@ -171,7 +171,7 @@ impl Lighting {
     /// Changes what is set from the control center, and keeps it.
     fn change(&mut self, how: impl FnOnce(&mut Lights)) {
         {
-            let mut lights = self.lights.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut lights = self.lights.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             how(&mut lights);
             if let Err(err) = lights.save() {
                 tracing::warn!("lights: {err}");
@@ -252,7 +252,7 @@ impl Lighting {
             .map(str::to_string)
             .or_else(|| rules.on.then(|| rules.otherwise.clone()).flatten());
         if wanted != self.rule {
-            self.rule = wanted.clone();
+            self.rule.clone_from(&wanted);
             self.effect = self.with(|lights| effect_under(lights, self.rule.as_deref()));
             self.send(Ask::Rule(wanted));
         }
@@ -321,7 +321,7 @@ impl Lighting {
     }
 
     /// As the session ends: the lights out if asked, waited for a moment at most.
-    pub fn finish(&mut self) {
+    pub fn finish(&self) {
         let (done, wait) = mpsc::channel();
         self.send(Ask::Finish(done));
         let _ = wait.recv_timeout(Duration::from_secs(2));
@@ -429,7 +429,7 @@ impl Runner {
     }
 
     fn lights(&self) -> Lights {
-        self.lights.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+        self.lights.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     fn run(mut self, asks: &Receiver<Ask>) {
@@ -527,7 +527,7 @@ impl Runner {
         let mut sdk = Sdk::connect()?;
         self.controllers = sdk.controllers()?;
         let profiles: Vec<String> = sdk.profiles()?.into_iter().filter(|name| name != engine::KEPT).collect();
-        *self.profiles.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = profiles;
+        *self.profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
         self.sdk = Some(sdk);
         Ok(())
     }

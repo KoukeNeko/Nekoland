@@ -291,7 +291,11 @@ fn with_conf_value(text: &str, key: &str, value: Option<&str>) -> String {
     if let Some(value) = value.filter(|_| !placed) {
         lines.push(format!("{key} = {value}"));
     }
-    lines.iter().map(|line| format!("{line}\n")).collect()
+    lines.iter().fold(String::new(), |mut text, line| {
+        text.push_str(line);
+        text.push('\n');
+        text
+    })
 }
 
 fn set_conf_value(key: &str, value: Option<&str>) -> std::io::Result<()> {
@@ -593,7 +597,7 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
     let showing = Rc::new(Cell::new(false));
     // Set while it is being installed, removed or turned.
     let busy = Rc::new(Cell::new(false));
-    let show = Rc::new(glib::clone!(
+    let show: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[weak]
         missing,
         #[weak]
@@ -644,6 +648,22 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
     ));
     show();
 
+    connect_switching(&service, &session, &showing, &busy, &show);
+    connect_install(&install, &missing, &busy, &show);
+    connect_remove(&remove, &service, &busy, &show);
+    open.connect_clicked(|button| {
+        let window = button.root().and_downcast::<gtk::Window>();
+        gtk::UriLauncher::new(WEB_UI).launch(window.as_ref(), gio::Cancellable::NONE, |launched| {
+            if let Err(err) = launched {
+                eprintln!("{WEB_UI}: {err}");
+            }
+        });
+    });
+}
+
+/// Turns Sunshine on or off as its switch is, and into the session chosen, unless the rows are
+/// only `showing` it as it is.
+fn connect_switching(service: &adw::SwitchRow, session: &adw::ComboRow, showing: &Rc<Cell<bool>>, busy: &Rc<Cell<bool>>, show: &Rc<dyn Fn()>) {
     // Runs `work` off the main thread, with the rows held still and `doing` said meanwhile.
     let run_busy = Rc::new(glib::clone!(
         #[weak]
@@ -656,7 +676,7 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
             busy.set(true);
             show();
             service.set_subtitle(doing);
-            let (busy, show, service) = (busy.clone(), show.clone(), service.clone());
+            let (busy, show, service) = (busy.clone(), show.clone(), service);
             glib::spawn_future_local(async move {
                 let done = gio::spawn_blocking(work).await;
                 busy.set(false);
@@ -708,7 +728,10 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
             run_busy("正在切換", "無法切換工作階段", Box::new(move || apply(Some(mode))));
         }
     ));
+}
 
+/// Downloads Sunshine's package and installs it as root, with the rows held still meanwhile.
+fn connect_install(install: &gtk::Button, missing: &adw::ActionRow, busy: &Rc<Cell<bool>>, show: &Rc<dyn Fn()>) {
     install.connect_clicked(glib::clone!(
         #[weak(rename_to = service)]
         missing,
@@ -720,7 +743,7 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
             busy.set(true);
             show();
             service.set_subtitle("正在下載");
-            let (busy, show, service) = (busy.clone(), show.clone(), service.clone());
+            let (busy, show, service) = (busy.clone(), show.clone(), service);
             glib::spawn_future_local(async move {
                 let downloaded = gio::spawn_blocking(download_package).await;
                 let row = service.clone();
@@ -752,6 +775,10 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
             });
         }
     ));
+}
+
+/// Stops Sunshine and removes it as root, with its settings and paired devices if asked.
+fn connect_remove(remove: &gtk::Button, service: &adw::SwitchRow, busy: &Rc<Cell<bool>>, show: &Rc<dyn Fn()>) {
     remove.connect_clicked(glib::clone!(
         #[weak]
         service,
@@ -760,7 +787,7 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
         #[strong]
         show,
         move |remove| {
-            let (service, busy, show) = (service.clone(), busy.clone(), show.clone());
+            let (service, busy, show) = (service, busy.clone(), show.clone());
             alert::confirm_removal(remove, "移除 Sunshine？", "一併移除設定與已配對的裝置", move |purge| {
                 busy.set(true);
                 show();
@@ -787,14 +814,6 @@ pub(crate) fn add_sunshine_rows(page: &adw::PreferencesPage, rows: &adw::Prefere
             });
         }
     ));
-    open.connect_clicked(|button| {
-        let window = button.root().and_downcast::<gtk::Window>();
-        gtk::UriLauncher::new(WEB_UI).launch(window.as_ref(), gio::Cancellable::NONE, |launched| {
-            if let Err(err) = launched {
-                eprintln!("{WEB_UI}: {err}");
-            }
-        });
-    });
 }
 
 /// 裝置: the devices paired with Sunshine, and pairing one more with the PIN Moonlight shows.

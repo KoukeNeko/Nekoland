@@ -164,7 +164,7 @@ pub fn backup_page() -> adw::PreferencesPage {
         now,
         move || {
             let to = destination();
-            place.set_subtitle(&to.as_ref().map_or("未設定".into(), |to| to.display().to_string()));
+            place.set_subtitle(&to.as_ref().map_or_else(|| "未設定".into(), |to| to.display().to_string()));
             let newest = to.as_ref().and_then(|to| std::fs::read_link(to.join(LATEST)).ok());
             let newest = newest.as_ref().and_then(|name| shown_time(&name.to_string_lossy()));
             last.set_subtitle(newest.as_deref().unwrap_or("沒有備份"));
@@ -178,28 +178,7 @@ pub fn backup_page() -> adw::PreferencesPage {
     choose.connect_clicked(glib::clone!(
         #[strong]
         show,
-        move |button| {
-            let window = button.root().and_downcast::<gtk::Window>();
-            let dialog = gtk::FileDialog::builder().title("選擇備份位置").build();
-            let (button, show) = (button.clone(), show.clone());
-            dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
-                let path = match chosen.map(|folder| folder.path()) {
-                    Ok(Some(path)) => path,
-                    Ok(None) => return alert::notice(&button, "無法使用這個位置", Some("請選擇本機或已掛載的磁碟上的資料夾。")),
-                    Err(err) if err.matches(gtk::DialogError::Dismissed) => return,
-                    Err(err) => return eprintln!("backup folder: {err}"),
-                };
-                if path.starts_with(glib::home_dir()) {
-                    return alert::notice(&button, "無法備份到家目錄中", Some("請選擇家目錄以外的位置，例如外接磁碟。"));
-                }
-                let saved = std::fs::create_dir_all(destination_file().parent().unwrap_or(Path::new("/")))
-                    .and_then(|()| std::fs::write(destination_file(), format!("{}\n", path.display())));
-                if let Err(err) = saved {
-                    eprintln!("{}: {err}", destination_file().display());
-                }
-                show();
-            });
-        }
+        move |button| choose_destination(button, &show)
     ));
 
     automatic.connect_active_notify(|row| {
@@ -227,36 +206,63 @@ pub fn backup_page() -> adw::PreferencesPage {
     now.connect_clicked(glib::clone!(
         #[weak]
         last,
-        move |button| {
-            let program = match std::env::current_exe() {
-                Ok(program) => program,
-                Err(err) => return eprintln!("backup: {err}"),
-            };
-            let running = gio::Subprocess::newv(
-                &[program.as_os_str(), BACKUP_FLAG.as_ref()],
-                gio::SubprocessFlags::STDERR_PIPE,
-            );
-            let running = match running {
-                Ok(running) => running,
-                Err(err) => return alert::notice(button, "無法備份", Some(&err.to_string())),
-            };
-            button.set_sensitive(false);
-            last.set_subtitle("正在備份");
-            let (button, show, finished) = (button.clone(), show.clone(), running.clone());
-            running.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
-                let failed = match &result {
-                    Ok(_) if finished.is_successful() => None,
-                    Ok((_, said)) => Some(said.as_deref().unwrap_or_default().trim().to_string()),
-                    Err(err) => Some(err.to_string()),
-                };
-                show();
-                if let Some(said) = failed {
-                    alert::notice(&button, "備份未完成", Some(&said));
-                }
-            });
-        }
+        move |button| start_backup(button, &last, &show)
     ));
     page
+}
+
+/// Asks for the folder backups go to and keeps it, refusing one inside the home folder.
+fn choose_destination(button: &gtk::Button, show: &Rc<dyn Fn()>) {
+    let window = button.root().and_downcast::<gtk::Window>();
+    let dialog = gtk::FileDialog::builder().title("選擇備份位置").build();
+    let (button, show) = (button.clone(), show.clone());
+    dialog.select_folder(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
+        let path = match chosen.map(|folder| folder.path()) {
+            Ok(Some(path)) => path,
+            Ok(None) => return alert::notice(&button, "無法使用這個位置", Some("請選擇本機或已掛載的磁碟上的資料夾。")),
+            Err(err) if err.matches(gtk::DialogError::Dismissed) => return,
+            Err(err) => return eprintln!("backup folder: {err}"),
+        };
+        if path.starts_with(glib::home_dir()) {
+            return alert::notice(&button, "無法備份到家目錄中", Some("請選擇家目錄以外的位置，例如外接磁碟。"));
+        }
+        let saved = std::fs::create_dir_all(destination_file().parent().unwrap_or_else(|| Path::new("/")))
+            .and_then(|()| std::fs::write(destination_file(), format!("{}\n", path.display())));
+        if let Err(err) = saved {
+            eprintln!("{}: {err}", destination_file().display());
+        }
+        show();
+    });
+}
+
+/// Runs a backup in a child of this program and shows how it ended.
+fn start_backup(button: &gtk::Button, last: &adw::ActionRow, show: &Rc<dyn Fn()>) {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(err) => return eprintln!("backup: {err}"),
+    };
+    let running = gio::Subprocess::newv(
+        &[program.as_os_str(), BACKUP_FLAG.as_ref()],
+        gio::SubprocessFlags::STDERR_PIPE,
+    );
+    let running = match running {
+        Ok(running) => running,
+        Err(err) => return alert::notice(button, "無法備份", Some(&err.to_string())),
+    };
+    button.set_sensitive(false);
+    last.set_subtitle("正在備份");
+    let (button, show, finished) = (button.clone(), show.clone(), running.clone());
+    running.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
+        let failed = match &result {
+            Ok(_) if finished.is_successful() => None,
+            Ok((_, said)) => Some(said.as_deref().unwrap_or_default().trim().to_string()),
+            Err(err) => Some(err.to_string()),
+        };
+        show();
+        if let Some(said) = failed {
+            alert::notice(&button, "備份未完成", Some(&said));
+        }
+    });
 }
 
 #[cfg(test)]

@@ -280,8 +280,8 @@ fn netease(want: &Want) -> Vec<Candidate> {
                 break;
             }
             let (Some(id), Some(ms)) = (
-                song.get("id").and_then(|id| id.as_i64()),
-                song.get("duration").and_then(|d| d.as_f64()),
+                song.get("id").and_then(serde_json::Value::as_i64),
+                song.get("duration").and_then(serde_json::Value::as_f64),
             ) else {
                 continue;
             };
@@ -352,7 +352,7 @@ fn qq(want: &Want) -> Vec<Candidate> {
             }
             let (Some(mid), Some(seconds)) = (
                 song.get("songmid").and_then(|m| m.as_str()),
-                song.get("interval").and_then(|i| i.as_f64()),
+                song.get("interval").and_then(serde_json::Value::as_f64),
             ) else {
                 continue;
             };
@@ -374,7 +374,7 @@ fn qq(want: &Want) -> Vec<Candidate> {
                 referer,
             );
             // Timed to the word where QQ Music has them, which is Portato, else by line.
-            let (synced, source) = match qrc_lyrics(song.get("songid").and_then(|id| id.as_i64())) {
+            let (synced, source) = match qrc_lyrics(song.get("songid").and_then(serde_json::Value::as_i64)) {
                 Some(words) => (words, "Better Lyrics Portato"),
                 None => (
                     lyric
@@ -472,7 +472,7 @@ fn bini_lyrics(want: &Want) -> Vec<Candidate> {
             }
             let (Some(isrc), Some(seconds)) = (
                 hit.get("isrc").and_then(|i| i.as_str()),
-                hit.get("duration").and_then(|d| d.as_f64()),
+                hit.get("duration").and_then(serde_json::Value::as_f64),
             ) else {
                 continue;
             };
@@ -534,7 +534,7 @@ fn legato(want: &Want, names: &[String]) -> Vec<Candidate> {
                 }
                 let (hash, seconds) = (
                     text_of(song, "hash"),
-                    song.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0),
+                    song.get("duration").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
                 );
                 // KuGou names the artists in one string, which may be a few.
                 let by: Vec<String> = text_of(song, "singername")
@@ -942,7 +942,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     let mut from = 0;
     while let Some(found) = tag[from..].find(&format!("{name}=")) {
         let at = from + found;
-        let boundary = tag[..at].chars().last().is_none_or(|c| c.is_whitespace());
+        let boundary = tag[..at].chars().last().is_none_or(char::is_whitespace);
         let rest = &tag[at + name.len() + 1..];
         let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'');
         if let (true, Some(quote)) = (boundary, quote) {

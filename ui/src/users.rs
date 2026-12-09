@@ -200,7 +200,7 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
     }
     let me = glib::user_name().to_string_lossy().into_owned();
     let everyone = people();
-    let refresh = {
+    let refresh: Rc<dyn Fn()> = {
         let (page, shown) = (page.downgrade(), shown.clone());
         Rc::new(move || {
             if let Some(page) = page.upgrade() {
@@ -208,10 +208,9 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
             }
         })
     };
-    let failed = |page: &adw::PreferencesPage, title: &str| alert::notice(page, title, Some("請確認密碼正確後再試一次。"));
 
     let mine = group("");
-    let person = everyone.iter().find(|person| person.login == me).cloned().unwrap_or(Person {
+    let person = everyone.iter().find(|person| person.login == me).cloned().unwrap_or_else(|| Person {
         login: me.clone(),
         name: me.clone(),
         admin: false,
@@ -237,8 +236,47 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
     ));
     header.add_suffix(&choose);
     mine.add(&header);
+    mine.add(&name_row(page, &me, &person.name, &refresh));
+    mine.add(&password_row(page, &me));
+    mine.add(&pin_row(page, refresh.clone()));
+    mine.add(&automatic_row(page, &me, &refresh));
+    page.add(&mine);
 
-    let name = adw::EntryRow::builder().title("全名").text(person.name.as_str()).show_apply_button(true).build();
+    let others = group("其他使用者");
+    let add = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("新增使用者")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    add.connect_clicked(glib::clone!(
+        #[strong]
+        refresh,
+        #[weak]
+        page,
+        move |_| add_person(&page, refresh.clone())
+    ));
+    others.set_header_suffix(Some(&add));
+    let rest: Vec<&Person> = everyone.iter().filter(|person| person.login != me).collect();
+    if rest.is_empty() {
+        others.add(&adw::ActionRow::builder().title("沒有其他使用者").css_classes(["dim-label"]).build());
+    }
+    for person in rest {
+        others.add(&other_row(page, person, refresh.clone()));
+    }
+    page.add(&others);
+    shown.groups.replace(vec![mine, others]);
+}
+
+/// Tells that a change needing the administrator's password did not happen.
+fn failed(page: &adw::PreferencesPage, title: &str) {
+    alert::notice(page, title, Some("請確認密碼正確後再試一次。"));
+}
+
+/// The row that changes the person's full name, `name` now.
+fn name_row(page: &adw::PreferencesPage, me: &str, name: &str, refresh: &Rc<dyn Fn()>) -> adw::EntryRow {
+    let me = me.to_owned();
+    let name = adw::EntryRow::builder().title("全名").text(name).show_apply_button(true).build();
     name.connect_apply(glib::clone!(
         #[strong]
         refresh,
@@ -261,8 +299,12 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
             });
         }
     ));
-    mine.add(&name);
+    name
+}
 
+/// The row that changes the person's password, and the login keyring's with it.
+fn password_row(page: &adw::PreferencesPage, me: &str) -> adw::ActionRow {
+    let me = me.to_owned();
     let password = adw::ActionRow::builder().title("密碼").build();
     let change = gtk::Button::builder().label("變更⋯").valign(gtk::Align::Center).build();
     change.connect_clicked(glib::clone!(
@@ -292,9 +334,12 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
         }
     ));
     password.add_suffix(&change);
-    mine.add(&password);
-    mine.add(&pin_row(page, refresh.clone()));
+    password
+}
 
+/// The switch that has the person logged in without asking, the session locked at once.
+fn automatic_row(page: &adw::PreferencesPage, me: &str, refresh: &Rc<dyn Fn()>) -> adw::SwitchRow {
+    let me = me.to_owned();
     let automatic = adw::SwitchRow::builder()
         .title("自動登入")
         .active(logs_in_by_itself(&me))
@@ -335,33 +380,7 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<UsersPage>) {
             }
         }
     ));
-    mine.add(&automatic);
-    page.add(&mine);
-
-    let others = group("其他使用者");
-    let add = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text("新增使用者")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    add.connect_clicked(glib::clone!(
-        #[strong]
-        refresh,
-        #[weak]
-        page,
-        move |_| add_person(&page, refresh.clone())
-    ));
-    others.set_header_suffix(Some(&add));
-    let rest: Vec<&Person> = everyone.iter().filter(|person| person.login != me).collect();
-    if rest.is_empty() {
-        others.add(&adw::ActionRow::builder().title("沒有其他使用者").css_classes(["dim-label"]).build());
-    }
-    for person in rest {
-        others.add(&other_row(page, person, refresh.clone()));
-    }
-    page.add(&others);
-    shown.groups.replace(vec![mine, others]);
+    automatic
 }
 
 fn other_row(page: &adw::PreferencesPage, person: &Person, refresh: Rc<dyn Fn()>) -> adw::ExpanderRow {

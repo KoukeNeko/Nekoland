@@ -377,6 +377,8 @@ fn gray_to_rgba(gray: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+// Taken by value because it is handed to `map_err` by name.
+#[allow(clippy::needless_pass_by_value)]
 fn bad_png(error: png::DecodingError) -> Failure {
     Failure::new(INVALID, format!("bad PNG data: {error}"))
 }

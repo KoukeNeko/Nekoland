@@ -84,7 +84,7 @@ mod tests {
         edid[72..77].copy_from_slice(&[0, 0, 0, EDID_NAME_TAG, 0]);
         edid[77..90].copy_from_slice(b"DELL U2723Q\n ");
         assert_eq!(edid_name(&edid).as_deref(), Some("DELL U2723Q"));
-        assert_eq!(edid_inches(&edid).map(|inches| inches.round()), Some(27.0));
+        assert_eq!(edid_inches(&edid).map(f64::round), Some(27.0));
         assert_eq!(edid_name(&[]), None);
         assert_eq!(kind_name(Path::new("/sys/class/drm/card0-eDP-1")), "內建顯示器");
         assert_eq!(kind_name(Path::new("/sys/class/drm/card1-Virtual-1")), "虛擬顯示器");

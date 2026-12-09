@@ -505,7 +505,7 @@ impl TryFrom<u16> for Rotation {
     fn try_from(degrees: u16) -> Result<Self, String> {
         (degrees.is_multiple_of(QUARTER_TURN) && degrees < FULL_TURN)
             .then_some(Rotation(degrees))
-            .ok_or(format!("{degrees} is not 0, 90, 180 or 270"))
+            .ok_or_else(|| format!("{degrees} is not 0, 90, 180 or 270"))
     }
 }
 
@@ -552,7 +552,7 @@ impl TryFrom<String> for TimeOfDay {
             let (hours, minutes) = (hours.parse::<u16>().ok()?, minutes.parse::<u16>().ok()?);
             (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
         });
-        parsed.map(TimeOfDay).ok_or(format!("{text:?} is not a time as HH:MM"))
+        parsed.map(TimeOfDay).ok_or_else(|| format!("{text:?} is not a time as HH:MM"))
     }
 }
 
@@ -941,6 +941,8 @@ fn downloads() -> String {
 }
 
 impl Default for Config {
+    // One field per setting: the length is the settings', and split it would scatter the defaults.
+    #[allow(clippy::too_many_lines)]
     fn default() -> Self {
         Self {
             mode: None,
@@ -1400,8 +1402,9 @@ fn stacks_line(stacks: &[Stack]) -> String {
 /// Changes one setting, given as a line of TOML, for the settings application.
 pub fn set(line: &str) -> Result<(), String> {
     let table: toml::Table = toml::from_str(line).map_err(|err| err.to_string())?;
-    match table.keys().collect::<Vec<_>>()[..] {
-        [key] => {
+    let mut keys = table.keys();
+    match (keys.next(), keys.next()) {
+        (Some(key), None) => {
             let Config { scale, display_scales, .. } = toml::from_str(line).map_err(|err| format!("{line}: {err}"))?;
             if !scale.into_iter().chain(display_scales.into_values()).all(usable_scale) {
                 return Err(format!("{line}: a scale is from 0.5 to 4"));
@@ -1515,7 +1518,7 @@ fn with_setting(text: &str, key: &str, line: &str) -> String {
         }
     }
     if !replaced {
-        out.extend(new.clone());
+        out.extend(new);
     }
     out.join("\n") + "\n"
 }
@@ -1553,8 +1556,8 @@ const DICTATION: &str = "if ! command -v nerd-dictation >/dev/null || ! command 
 /// Does what GIO does for a launcher or a file manager on a thread of its own: GIO forks and
 /// waits, tens of milliseconds, more for applications started over D-Bus, and a file on a
 /// network folder answers at the network's pace.
-fn gio_on_a_thread(what: String, work: impl FnOnce() -> Result<(), gio::glib::Error> + Send + 'static) {
-    let named = what.clone();
+fn gio_on_a_thread(what: &str, work: impl FnOnce() -> Result<(), gio::glib::Error> + Send + 'static) {
+    let named = what.to_string();
     let spawned = std::thread::Builder::new()
         .name("nekoland-gio".into())
         .spawn(move || {
@@ -1573,7 +1576,7 @@ pub fn launch(desktop_id: &str, files: Vec<PathBuf>) {
     use gio::prelude::*;
     mark_started();
     let id = desktop_id.to_string();
-    gio_on_a_thread(id.clone(), move || {
+    gio_on_a_thread(desktop_id, move || {
         let app = gio::DesktopAppInfo::new(&id)
             .ok_or_else(|| gio::glib::Error::new(gio::IOErrorEnum::NotFound, "no such desktop entry"))?;
         let files: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
@@ -1584,16 +1587,16 @@ pub fn launch(desktop_id: &str, files: Vec<PathBuf>) {
 /// Opens `uri` with the application chosen for its kind.
 pub fn open_uri(uri: &str) {
     mark_started();
-    let uri = uri.to_string();
-    gio_on_a_thread(uri.clone(), move || {
-        gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
+    let owned = uri.to_string();
+    gio_on_a_thread(uri, move || {
+        gio::AppInfo::launch_default_for_uri(&owned, None::<&gio::AppLaunchContext>)
     });
 }
 
 /// Moves each of `paths` to the trash.
 pub fn trash(paths: Vec<PathBuf>) {
     use gio::prelude::*;
-    gio_on_a_thread("trash".into(), move || {
+    gio_on_a_thread("trash", move || {
         for path in &paths {
             if let Err(err) = gio::File::for_path(path).trash(gio::Cancellable::NONE) {
                 tracing::warn!("{}: {err}", path.display());
@@ -1792,7 +1795,7 @@ mod tests {
             show: Show::Folder,
             view: View::Grid,
         };
-        let stacks = vec![stack.clone(), Stack::new("~/Downloads".into())];
+        let stacks = vec![stack, Stack::new("~/Downloads".into())];
         let config: Config = toml::from_str(&stacks_line(&stacks)).unwrap();
         assert_eq!(config.stacks, stacks);
     }

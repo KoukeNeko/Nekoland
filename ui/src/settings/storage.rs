@@ -389,7 +389,7 @@ fn tools(home: &Path, cache_home: &Path) -> Vec<Cache> {
         label: label.into(),
         watched: vec![root.clone()],
         roots: vec![root],
-        programs: programs.iter().map(|program| program.to_string()).collect(),
+        programs: programs.iter().map(ToString::to_string).collect(),
         ..Cache::default()
     };
     vec![

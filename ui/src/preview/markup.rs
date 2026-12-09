@@ -239,7 +239,7 @@ impl Win {
         self.pdf_column.add_controller(clicks);
         let motion = gtk::EventControllerMotion::new();
         motion.connect_motion({
-            let weak = weak.clone();
+            let weak = weak;
             move |_, x, y| {
                 if let Some(win) = weak.upgrade() {
                     win.point_at(x, y);
@@ -252,7 +252,7 @@ impl Win {
     /// The markup bar shown or hidden; hidden, the tool is put down.
     pub fn set_markup(self: &Rc<Self>, on: bool) {
         self.markup_bar.set_reveal_child(on);
-        self.set_action_state("markup", on.to_variant());
+        self.set_action_state("markup", &on.to_variant());
         if !on {
             self.set_tool(None);
         } else if self.tool.get().is_none() && self.item().is_some_and(|item| item.is_page()) {
@@ -262,10 +262,10 @@ impl Win {
 
     pub fn set_tool(self: &Rc<Self>, tool: Option<Tool>) {
         self.tool.set(tool);
-        self.set_action_state("tool", tool.map_or("", Tool::key).to_variant());
+        self.set_action_state("tool", &tool.map_or("", Tool::key).to_variant());
         if tool.is_some() && !self.markup_bar.reveals_child() {
             self.markup_bar.set_reveal_child(true);
-            self.set_action_state("markup", true.to_variant());
+            self.set_action_state("markup", &true.to_variant());
         }
         self.stroke.take();
         let crosshair = tool.is_some_and(|tool| tool != Tool::Text);
@@ -356,7 +356,7 @@ impl Win {
     /// Marks the text chosen, as 標示重點 is set to.
     fn mark_selection(self: &Rc<Self>) {
         let (Some(marking), Some(selection), Some(pdf)) = (self.marking.get(), self.selection.get(), self.pdf.borrow().clone()) else { return };
-        self.snapshot(&pdf);
+        Self::snapshot(&pdf);
         let document = pdf.document();
         for index in selection.pages() {
             let Some(page) = document.page(index as i32) else { continue };
@@ -367,7 +367,7 @@ impl Win {
             }
         }
         self.set_selection(None);
-        self.changed(&pdf, selection.pages().collect());
+        self.changed(&pdf, &selection.pages().collect::<Vec<_>>());
     }
 
     /// Puts the author's name on an annotation, as 設定 says.
@@ -379,7 +379,7 @@ impl Win {
     }
 
     /// Keeps the PDF as it is, for 還原 to go back to.
-    pub fn snapshot(&self, pdf: &Pdf) {
+    pub fn snapshot(pdf: &Pdf) {
         if let Some(path) = save_snapshot(pdf) {
             pdf.undo.borrow_mut().push(path);
             pdf.redo.borrow_mut().clear();
@@ -387,14 +387,14 @@ impl Win {
     }
 
     /// The PDF was changed on `pages`: they are drawn again, with what lists them.
-    fn changed(self: &Rc<Self>, pdf: &Rc<Pdf>, pages: Vec<usize>) {
+    fn changed(self: &Rc<Self>, pdf: &Rc<Pdf>, pages: &[usize]) {
         pdf.dirty.set(true);
-        for index in &pages {
+        for index in pages {
             if let Some(page) = pdf.pages.get(*index) {
                 page.queue_draw();
             }
         }
-        self.refresh_thumbnails(pdf, &pages);
+        self.refresh_thumbnails(pdf, pages);
         self.fill_notes();
         if let Some(item) = self.item() {
             self.update_title(&item);
@@ -421,11 +421,11 @@ impl Win {
         let Some(pdf) = self.pdf.borrow().clone() else { return };
         let document = pdf.document();
         let Some(page) = document.page(index as i32) else { return };
-        self.snapshot(&pdf);
+        Self::snapshot(&pdf);
         if let Some(annot) = change(&document, &page) {
             self.sign(&annot);
         }
-        self.changed(&pdf, vec![index]);
+        self.changed(&pdf, &[index]);
     }
 
     pub fn undo(self: &Rc<Self>) {
@@ -471,7 +471,7 @@ impl Win {
             Ok(document) => {
                 *pdf.document.borrow_mut() = document;
                 self.chosen.take();
-                self.changed(pdf, (0..pdf.sizes.len()).collect());
+                self.changed(pdf, &(0..pdf.sizes.len()).collect::<Vec<_>>());
                 pdf.dirty.set(dirty);
                 if let Some(item) = self.item() {
                     self.update_title(&item);
@@ -697,7 +697,7 @@ impl Win {
             }
             Some(Tool::Shape) if !clicked => self.put_shape(index, from, to, &style, stroke, fill),
             Some(Tool::TextBox | Tool::FormText) => {
-                let font = style.font.clone();
+                let font = style.font;
                 let size = f64::from(font.size()) / f64::from(pango::SCALE);
                 let size = if tool == Some(Tool::FormText) { 12.0 } else { size.max(6.0) };
                 let colour = if tool == Some(Tool::FormText) { (0.0, 0.0, 0.0) } else { stroke };
@@ -1104,45 +1104,7 @@ impl Win {
     /// on paper, as the Mac takes it from its camera.
     pub fn make_signature(self: &Rc<Self>) {
         let strokes: Rc<RefCell<Vec<Vec<(f64, f64)>>>> = Rc::default();
-        let pad = gtk::DrawingArea::builder().content_width(420).content_height(160).css_classes(["pv-sheet"]).build();
-        pad.set_draw_func({
-            let strokes = strokes.clone();
-            move |_, cr, _, _| {
-                cr.set_source_rgb(1.0, 1.0, 1.0);
-                let _ = cr.paint();
-                cr.set_source_rgb(0.0, 0.0, 0.0);
-                cr.set_line_width(2.5);
-                cr.set_line_cap(gtk::cairo::LineCap::Round);
-                cr.set_line_join(gtk::cairo::LineJoin::Round);
-                for stroke in strokes.borrow().iter() {
-                    if let Some(&(x, y)) = stroke.first() {
-                        cr.move_to(x, y);
-                    }
-                    stroke.iter().skip(1).for_each(|&(x, y)| cr.line_to(x, y));
-                }
-                let _ = cr.stroke();
-            }
-        });
-        let draw = gtk::GestureDrag::new();
-        draw.connect_drag_begin({
-            let (strokes, pad) = (strokes.clone(), pad.clone());
-            move |drag, x, y| {
-                // The dialog moves the window when dragged; a stroke on the pad is not that.
-                drag.set_state(gtk::EventSequenceState::Claimed);
-                strokes.borrow_mut().push(vec![(x, y)]);
-                pad.queue_draw();
-            }
-        });
-        draw.connect_drag_update({
-            let (strokes, pad) = (strokes.clone(), pad.clone());
-            move |drag, dx, dy| {
-                if let (Some((x, y)), Some(stroke)) = (drag.start_point(), strokes.borrow_mut().last_mut()) {
-                    stroke.push((x + dx, y + dy));
-                }
-                pad.queue_draw();
-            }
-        });
-        pad.add_controller(draw);
+        let pad = signature_pad(&strokes);
         let clear = gtk::Button::builder().label("清除").build();
         clear.connect_clicked({
             let (strokes, pad) = (strokes.clone(), pad.clone());
@@ -1162,38 +1124,7 @@ impl Win {
         column.append(&name);
         let made: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(self.prefs.borrow().signatures.clone()));
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-        let fill_list: Rc<dyn Fn()> = Rc::new({
-            let (list, made, weak) = (list.clone(), made.clone(), Rc::downgrade(self));
-            move || {
-                while let Some(row) = list.row_at_index(0) {
-                    list.remove(&row);
-                }
-                for (index, (file, label)) in made.borrow().iter().enumerate() {
-                    let row = adw::ActionRow::builder().title(glib::markup_escape_text(label)).build();
-                    if let Ok(texture) = gdk::Texture::from_filename(prefs::signatures_dir().join(file)) {
-                        let picture = gtk::Picture::builder().paintable(&texture).height_request(32).width_request(96).content_fit(gtk::ContentFit::Contain).build();
-                        row.add_prefix(&picture);
-                    }
-                    let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("刪除").css_classes(["flat"]).valign(gtk::Align::Center).build();
-                    let (weak, made, file) = (weak.clone(), made.clone(), file.clone());
-                    remove.connect_clicked(move |button| {
-                        made.borrow_mut().retain(|(kept, _)| *kept != file);
-                        let _ = std::fs::remove_file(prefs::signatures_dir().join(&file));
-                        if let Some(win) = weak.upgrade() {
-                            win.prefs.borrow_mut().signatures = made.borrow().clone();
-                            win.prefs.borrow().save();
-                            win.fill_signatures();
-                        }
-                        if let Some(row) = button.ancestor(adw::ActionRow::static_type()) {
-                            row.set_visible(false);
-                        }
-                        let _ = index;
-                    });
-                    row.add_suffix(&remove);
-                    list.append(&row);
-                }
-            }
-        });
+        let fill_list = self.signature_list_filler(&list, &made);
         fill_list();
         column.append(&list);
         let alert = adw::AlertDialog::new(Some("簽名"), None);
@@ -1234,34 +1165,47 @@ impl Win {
                 win.fill_signatures();
                 return;
             }
-            // The strokes drawn, cut to what they cover, at twice the pad's size.
-            let all: Vec<(f64, f64)> = strokes.borrow().iter().flatten().copied().collect();
-            let (x1, y1, x2, y2) = all.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
-            let pad = 6.0;
-            let (width, height) = (((x2 - x1 + pad * 2.0) * 2.0) as i32, ((y2 - y1 + pad * 2.0) * 2.0) as i32);
-            let Ok(surface) = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width.max(1), height.max(1)) else { return };
-            if let Ok(cr) = gtk::cairo::Context::new(&surface) {
-                cr.scale(2.0, 2.0);
-                cr.translate(pad - x1, pad - y1);
-                cr.set_source_rgb(0.0, 0.0, 0.0);
-                cr.set_line_width(2.5);
-                cr.set_line_cap(gtk::cairo::LineCap::Round);
-                cr.set_line_join(gtk::cairo::LineJoin::Round);
-                for stroke in strokes.borrow().iter() {
-                    if let Some(&(x, y)) = stroke.first() {
-                        cr.move_to(x, y);
-                    }
-                    stroke.iter().skip(1).for_each(|&(x, y)| cr.line_to(x, y));
-                }
-                let _ = cr.stroke();
-            }
-            surface.flush();
-            #[allow(deprecated)]
-            let pixbuf = gdk::pixbuf_get_from_surface(&surface, 0, 0, width.max(1), height.max(1));
-            if let Some(pixbuf) = pixbuf {
+            if let Some(pixbuf) = stroke_picture(&strokes.borrow()) {
                 win.keep_signature(&pixbuf, &name.text(), &made);
             }
         });
+    }
+
+    /// What fills `list` again with the signatures `made`, each with its picture and a button
+    /// that deletes it.
+    fn signature_list_filler(self: &Rc<Self>, list: &gtk::ListBox, made: &Rc<RefCell<Vec<(String, String)>>>) -> Rc<dyn Fn()> {
+        Rc::new({
+            let (list, made, weak) = (list.clone(), made.clone(), Rc::downgrade(self));
+            move || {
+                while let Some(row) = list.row_at_index(0) {
+                    list.remove(&row);
+                }
+                for (index, (file, label)) in made.borrow().iter().enumerate() {
+                    let row = adw::ActionRow::builder().title(glib::markup_escape_text(label)).build();
+                    if let Ok(texture) = gdk::Texture::from_filename(prefs::signatures_dir().join(file)) {
+                        let picture = gtk::Picture::builder().paintable(&texture).height_request(32).width_request(96).content_fit(gtk::ContentFit::Contain).build();
+                        row.add_prefix(&picture);
+                    }
+                    let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("刪除").css_classes(["flat"]).valign(gtk::Align::Center).build();
+                    let (weak, made, file) = (weak.clone(), made.clone(), file.clone());
+                    remove.connect_clicked(move |button| {
+                        made.borrow_mut().retain(|(kept, _)| *kept != file);
+                        let _ = std::fs::remove_file(prefs::signatures_dir().join(&file));
+                        if let Some(win) = weak.upgrade() {
+                            win.prefs.borrow_mut().signatures.clone_from(&made.borrow());
+                            win.prefs.borrow().save();
+                            win.fill_signatures();
+                        }
+                        if let Some(row) = button.ancestor(adw::ActionRow::static_type()) {
+                            row.set_visible(false);
+                        }
+                        let _ = index;
+                    });
+                    row.add_suffix(&remove);
+                    list.append(&row);
+                }
+            }
+        })
     }
 
     /// Keeps a signature made, and chooses it.
@@ -1274,11 +1218,82 @@ impl Win {
         }
         let name = if name.trim().is_empty() { String::from("簽名") } else { name.trim().to_owned() };
         made.borrow_mut().push((file, name));
-        self.prefs.borrow_mut().signatures = made.borrow().clone();
+        self.prefs.borrow_mut().signatures.clone_from(&made.borrow());
         self.prefs.borrow().save();
         self.fill_signatures();
         self.choose_signature(Some(made.borrow().len() - 1));
     }
+}
+
+/// The pad a signature is drawn on, black on white, each drag on it adding to `strokes`.
+fn signature_pad(strokes: &Rc<RefCell<Vec<Vec<(f64, f64)>>>>) -> gtk::DrawingArea {
+    let pad = gtk::DrawingArea::builder().content_width(420).content_height(160).css_classes(["pv-sheet"]).build();
+    pad.set_draw_func({
+        let strokes = strokes.clone();
+        move |_, cr, _, _| {
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            let _ = cr.paint();
+            cr.set_source_rgb(0.0, 0.0, 0.0);
+            cr.set_line_width(2.5);
+            cr.set_line_cap(gtk::cairo::LineCap::Round);
+            cr.set_line_join(gtk::cairo::LineJoin::Round);
+            for stroke in strokes.borrow().iter() {
+                if let Some(&(x, y)) = stroke.first() {
+                    cr.move_to(x, y);
+                }
+                stroke.iter().skip(1).for_each(|&(x, y)| cr.line_to(x, y));
+            }
+            let _ = cr.stroke();
+        }
+    });
+    let draw = gtk::GestureDrag::new();
+    draw.connect_drag_begin({
+        let (strokes, pad) = (strokes.clone(), pad.clone());
+        move |drag, x, y| {
+            // The dialog moves the window when dragged; a stroke on the pad is not that.
+            drag.set_state(gtk::EventSequenceState::Claimed);
+            strokes.borrow_mut().push(vec![(x, y)]);
+            pad.queue_draw();
+        }
+    });
+    draw.connect_drag_update({
+        let (strokes, pad) = (strokes.clone(), pad.clone());
+        move |drag, dx, dy| {
+            if let (Some((x, y)), Some(stroke)) = (drag.start_point(), strokes.borrow_mut().last_mut()) {
+                stroke.push((x + dx, y + dy));
+            }
+            pad.queue_draw();
+        }
+    });
+    pad.add_controller(draw);
+    pad
+}
+
+/// The strokes drawn, cut to what they cover, at twice the pad's size.
+#[allow(deprecated)]
+fn stroke_picture(strokes: &[Vec<(f64, f64)>]) -> Option<Pixbuf> {
+    let all: Vec<(f64, f64)> = strokes.iter().flatten().copied().collect();
+    let (x1, y1, x2, y2) = all.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+    let pad = 6.0;
+    let (width, height) = (((x2 - x1 + pad * 2.0) * 2.0) as i32, ((y2 - y1 + pad * 2.0) * 2.0) as i32);
+    let surface = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, width.max(1), height.max(1)).ok()?;
+    if let Ok(cr) = gtk::cairo::Context::new(&surface) {
+        cr.scale(2.0, 2.0);
+        cr.translate(pad - x1, pad - y1);
+        cr.set_source_rgb(0.0, 0.0, 0.0);
+        cr.set_line_width(2.5);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        for stroke in strokes {
+            if let Some(&(x, y)) = stroke.first() {
+                cr.move_to(x, y);
+            }
+            stroke.iter().skip(1).for_each(|&(x, y)| cr.line_to(x, y));
+        }
+        let _ = cr.stroke();
+    }
+    surface.flush();
+    gdk::pixbuf_get_from_surface(&surface, 0, 0, width.max(1), height.max(1))
 }
 
 /// What a selection leaves out, dimmed, as a picture to draw over the one chosen from.

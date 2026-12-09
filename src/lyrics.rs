@@ -121,7 +121,7 @@ pub fn release_is_live(artist: &str, album: &str) -> Result<Option<bool>, Missin
         .as_ref()
         .and_then(|found| found.get("release-groups")?.as_array()?.first().cloned());
     Ok(group
-        .filter(|group| group.get("score").and_then(|score| score.as_i64()).unwrap_or(0) >= 90)
+        .filter(|group| group.get("score").and_then(serde_json::Value::as_i64).unwrap_or(0) >= 90)
         .map(|group| {
             (group.get("secondary-types").and_then(|types| types.as_array()))
                 .is_some_and(|types| types.iter().any(|kind| kind.as_str() == Some("Live")))
@@ -259,7 +259,7 @@ fn words_of(rest: &str) -> (String, Option<Vec<(f64, String)>>) {
     let mut words = Vec::new();
     let mut text = String::new();
     let mut at = None;
-    let mut chars = rest.chars().peekable();
+    let mut chars = rest.chars();
     while let Some(c) = chars.next() {
         if c == '<' {
             let tag: String = chars.by_ref().take_while(|&c| c != '>').collect();

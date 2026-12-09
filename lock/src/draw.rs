@@ -1380,7 +1380,12 @@ fn poster(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) -
         x += 58.0;
     }
     field(cr, look, moment, x, field_top, 260.0, true);
+    poster_notices(cr, look, moment, width, height);
+    hits
+}
 
+/// The poster's notices down the right, and the message over them.
+fn poster_notices(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) {
     // The notices down the right.
     let lines = if look.notices_at.is_none() { notice_lines(look, moment.facts) } else { Vec::new() };
     const LIST: f64 = 340.0;
@@ -1414,7 +1419,6 @@ fn poster(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) -
         set(cr, look.message_colour.unwrap_or(INK), 0.86 * look.message_opacity);
         at(cr, &message, x + 12.0, y + (h - f64::from(extent.height())) / 2.0);
     }
-    hits
 }
 
 fn dial(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) -> Vec<Hit> {
@@ -1431,103 +1435,13 @@ fn dial(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) -> 
     let field_cx = column(look, width, radius.max(FIELD_WIDTH / 2.0));
     let (cx, cy) = look.clock_at.map_or((field_cx, height * 0.1 + radius), |(x, y)| (x * width, y * height));
 
-    set(cr, INK, 0.06);
-    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-    let _ = cr.fill_preserve();
-    set(cr, INK, 0.18);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
-    cr.set_line_cap(cairo::LineCap::Round);
-    for hour in 0..12 {
-        let quarter = hour % 3 == 0;
-        let angle = f64::from(hour) * PI / 6.0;
-        let (outer, inner) = (radius * 0.93, radius * if quarter { 0.86 } else { 0.89 });
-        set(cr, INK, if quarter { 0.7 } else { 0.32 });
-        cr.set_line_width(if quarter { 3.0 } else { 2.0 });
-        cr.move_to(cx + outer * angle.sin(), cy - outer * angle.cos());
-        cr.line_to(cx + inner * angle.sin(), cy - inner * angle.cos());
-        let _ = cr.stroke();
-    }
-    const ROMAN: [&str; 12] = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
-    if look.numerals != Numerals::None {
-        set(cr, INK, 0.72);
-        for hour in 0..12 {
-            let figure = match look.numerals {
-                Numerals::Roman => ROMAN[hour].to_string(),
-                _ => if hour == 0 { "12".to_string() } else { hour.to_string() },
-            };
-            let layout = text(cr, look, &figure, radius * 0.1, MEDIUM);
-            let angle = hour as f64 * PI / 6.0;
-            let (x, y) = (cx + radius * 0.74 * angle.sin(), cy - radius * 0.74 * angle.cos());
-            let h = f64::from(layout.pixel_extents().1.height());
-            centred(cr, &layout, x, y - h / 2.0);
-        }
-        // Text leaves the current point where it was set; what is drawn next starts afresh.
-        cr.new_path();
-    }
+    dial_face(cr, look, (cx, cy), radius);
 
     // The widgets as small dials: the battery above the middle, what plays below it; the
     // others under the date.
-    let mut hits = Vec::new();
-    let mut others = Vec::new();
-    for widget in found {
-        match widget {
-            Widget::Battery(percent, charging) => {
-                let (bx, by) = (cx, cy - radius * 0.42);
-                ring(cr, bx, by, radius * 0.17, 5.0, f64::from(percent) / 100.0, if charging { look.accent } else { INK });
-                set(cr, INK, 1.0);
-                let layout = text(cr, look, &format!("{percent}%"), 16.0, MEDIUM);
-                let (_, extent) = layout.pixel_extents();
-                centred(cr, &layout, bx, by - f64::from(extent.height()) / 2.0);
-            }
-            Widget::Playing(playing) => {
-                let by = cy + radius * 0.3;
-                set(cr, INK, 0.5);
-                let label = text(cr, look, "播放中", 12.0, MEDIUM);
-                let h = centred(cr, &label, cx, by);
-                set(cr, INK, 1.0);
-                let name = line(cr, look, &playing.title, 16.0, MEDIUM, radius * 0.9);
-                let (_, extent) = name.pixel_extents();
-                at(cr, &name, cx - f64::from(extent.width()) / 2.0, by + h + 2.0);
-                let buttons_y = by + h + 2.0 + f64::from(extent.height()) + 8.0 + MEDIA_RADIUS;
-                hits.extend(media(cr, playing, cx - MEDIA_WIDTH / 2.0, buttons_y));
-            }
-            other => others.push(widget_words(&other)),
-        }
-    }
+    let (hits, others) = dial_widgets(cr, look, found, (cx, cy), radius);
 
-    // The hands.
-    let minute = f64::from(moment.minute);
-    let hour = f64::from(moment.hour % 12) + minute / 60.0;
-    // The hour hand in ink; the others in the clock's colour, or through the colours.
-    let hand = |angle: f64, length: f64, line: f64, ink: bool| {
-        if ink {
-            set(cr, INK, 1.0);
-        } else {
-            clock_ink(cr, look, look.accent, 1.0, cx - radius, cx + radius);
-        }
-        cr.set_line_width(line);
-        cr.move_to(cx - 0.08 * length * angle.sin(), cy + 0.08 * length * angle.cos());
-        cr.line_to(cx + length * angle.sin(), cy - length * angle.cos());
-        let _ = cr.stroke();
-    };
-    let accent = look.clock_colour.unwrap_or(look.accent);
-    let (hour_line, minute_line) = match look.hands {
-        Hands::Classic => (9.0, 5.0),
-        Hands::Thin => (4.0, 2.5),
-        Hands::Bold => (13.0, 8.0),
-    };
-    hand(hour * PI / 6.0, radius * 0.5, hour_line, true);
-    hand(minute * PI / 30.0, radius * 0.8, minute_line, false);
-    if look.clock_seconds {
-        hand(f64::from(moment.second) * PI / 30.0, radius * 0.86, 1.6, false);
-    }
-    set(cr, accent, 1.0);
-    cr.arc(cx, cy, 7.0, 0.0, 2.0 * PI);
-    let _ = cr.fill();
-    set(cr, PAPER, 1.0);
-    cr.arc(cx, cy, 2.5, 0.0, 2.0 * PI);
-    let _ = cr.fill();
+    dial_hands(cr, look, moment, (cx, cy), radius);
 
     let mut below = cy + radius + 24.0;
     let badged = badge(cr, look, Some(cx), 0.0, below - 8.0);
@@ -1577,6 +1491,118 @@ fn dial(cr: &Context, look: &Look, moment: &Moment, width: f64, height: f64) -> 
         at(cr, &message, width - 32.0 - f64::from(extent.width()), 34.0);
     }
     hits
+}
+
+/// The dial's face: a disc ringed faintly, its hour marks, and its numerals if it has them.
+fn dial_face(cr: &Context, look: &Look, (cx, cy): (f64, f64), radius: f64) {
+    set(cr, INK, 0.06);
+    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
+    let _ = cr.fill_preserve();
+    set(cr, INK, 0.18);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    cr.set_line_cap(cairo::LineCap::Round);
+    for hour in 0..12 {
+        let quarter = hour % 3 == 0;
+        let angle = f64::from(hour) * PI / 6.0;
+        let (outer, inner) = (radius * 0.93, radius * if quarter { 0.86 } else { 0.89 });
+        set(cr, INK, if quarter { 0.7 } else { 0.32 });
+        cr.set_line_width(if quarter { 3.0 } else { 2.0 });
+        cr.move_to(cx + outer * angle.sin(), cy - outer * angle.cos());
+        cr.line_to(cx + inner * angle.sin(), cy - inner * angle.cos());
+        let _ = cr.stroke();
+    }
+    const ROMAN: [&str; 12] = ["XII", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
+    if look.numerals != Numerals::None {
+        set(cr, INK, 0.72);
+        for hour in 0..12 {
+            let figure = match look.numerals {
+                Numerals::Roman => ROMAN[hour].to_string(),
+                _ => if hour == 0 { "12".to_string() } else { hour.to_string() },
+            };
+            let layout = text(cr, look, &figure, radius * 0.1, MEDIUM);
+            let angle = hour as f64 * PI / 6.0;
+            let (x, y) = (cx + radius * 0.74 * angle.sin(), cy - radius * 0.74 * angle.cos());
+            let h = f64::from(layout.pixel_extents().1.height());
+            centred(cr, &layout, x, y - h / 2.0);
+        }
+        // Text leaves the current point where it was set; what is drawn next starts afresh.
+        cr.new_path();
+    }
+}
+
+/// The widgets as small dials on the face: the battery above the middle, what plays below it;
+/// with where the player's buttons are, and the words of the others.
+fn dial_widgets(
+    cr: &Context,
+    look: &Look,
+    found: Vec<Widget>,
+    (cx, cy): (f64, f64),
+    radius: f64,
+) -> (Vec<Hit>, Vec<String>) {
+    let mut hits = Vec::new();
+    let mut others = Vec::new();
+    for widget in found {
+        match widget {
+            Widget::Battery(percent, charging) => {
+                let (bx, by) = (cx, cy - radius * 0.42);
+                ring(cr, bx, by, radius * 0.17, 5.0, f64::from(percent) / 100.0, if charging { look.accent } else { INK });
+                set(cr, INK, 1.0);
+                let layout = text(cr, look, &format!("{percent}%"), 16.0, MEDIUM);
+                let (_, extent) = layout.pixel_extents();
+                centred(cr, &layout, bx, by - f64::from(extent.height()) / 2.0);
+            }
+            Widget::Playing(playing) => {
+                let by = cy + radius * 0.3;
+                set(cr, INK, 0.5);
+                let label = text(cr, look, "播放中", 12.0, MEDIUM);
+                let h = centred(cr, &label, cx, by);
+                set(cr, INK, 1.0);
+                let name = line(cr, look, &playing.title, 16.0, MEDIUM, radius * 0.9);
+                let (_, extent) = name.pixel_extents();
+                at(cr, &name, cx - f64::from(extent.width()) / 2.0, by + h + 2.0);
+                let buttons_y = by + h + 2.0 + f64::from(extent.height()) + 8.0 + MEDIA_RADIUS;
+                hits.extend(media(cr, playing, cx - MEDIA_WIDTH / 2.0, buttons_y));
+            }
+            other => others.push(widget_words(&other)),
+        }
+    }
+    (hits, others)
+}
+
+/// The dial's hands, and the pin they turn on.
+fn dial_hands(cr: &Context, look: &Look, moment: &Moment, (cx, cy): (f64, f64), radius: f64) {
+    let minute = f64::from(moment.minute);
+    let hour = f64::from(moment.hour % 12) + minute / 60.0;
+    // The hour hand in ink; the others in the clock's colour, or through the colours.
+    let hand = |angle: f64, length: f64, line: f64, ink: bool| {
+        if ink {
+            set(cr, INK, 1.0);
+        } else {
+            clock_ink(cr, look, look.accent, 1.0, cx - radius, cx + radius);
+        }
+        cr.set_line_width(line);
+        cr.move_to(cx - 0.08 * length * angle.sin(), cy + 0.08 * length * angle.cos());
+        cr.line_to(cx + length * angle.sin(), cy - length * angle.cos());
+        let _ = cr.stroke();
+    };
+    let accent = look.clock_colour.unwrap_or(look.accent);
+    let (hour_line, minute_line) = match look.hands {
+        Hands::Classic => (9.0, 5.0),
+        Hands::Thin => (4.0, 2.5),
+        Hands::Bold => (13.0, 8.0),
+    };
+    hand(hour * PI / 6.0, radius * 0.5, hour_line, true);
+    hand(minute * PI / 30.0, radius * 0.8, minute_line, false);
+    if look.clock_seconds {
+        hand(f64::from(moment.second) * PI / 30.0, radius * 0.86, 1.6, false);
+    }
+    set(cr, accent, 1.0);
+    cr.arc(cx, cy, 7.0, 0.0, 2.0 * PI);
+    let _ = cr.fill();
+    set(cr, PAPER, 1.0);
+    cr.arc(cx, cy, 2.5, 0.0, 2.0 * PI);
+    let _ = cr.fill();
 }
 
 /// The lock dozing, as an always-on display: the time and the date dim on black, moved a
@@ -1701,17 +1727,8 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
     };
     let colour = unlock.colour.unwrap_or(accent);
     let (cx, cy) = (width / 2.0, height / 2.0);
-    let reach = cx.hypot(cy) + 2.0;
     let across = matches!(unlock.direction, Direction::Left | Direction::Right);
     let sign = if matches!(unlock.direction, Direction::Left | Direction::Up) { -1.0 } else { 1.0 };
-    // The layer drawn through the current path only.
-    let layer_through_path = |alpha: f64| {
-        cr.save().ok();
-        cr.clip();
-        let _ = cr.set_source_surface(layer, 0.0, 0.0);
-        let _ = cr.paint_with_alpha(alpha);
-        cr.restore().ok();
-    };
     // The layer drawn about the middle, turned, stretched and as opaque as given.
     let layer_about_middle = |turn: f64, sx: f64, sy: f64, alpha: f64| {
         cr.save().ok();
@@ -1722,22 +1739,6 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
         let _ = cr.set_source_surface(layer, 0.0, 0.0);
         let _ = cr.paint_with_alpha(alpha);
         cr.restore().ok();
-    };
-    // Strips across the way the effect goes: their first and last pixel.
-    let strips = |count: u32| {
-        let span = if across { height } else { width };
-        (0..count).map(move |i| {
-            let from = (span * f64::from(i) / f64::from(count)).floor();
-            let to = (span * f64::from(i + 1) / f64::from(count)).ceil();
-            (i, from, to)
-        })
-    };
-    let strip_rect = |from: f64, to: f64| {
-        if across {
-            cr.rectangle(0.0, from, width, to - from);
-        } else {
-            cr.rectangle(from, 0.0, to - from, height);
-        }
     };
     match unlock.effect {
         Effect::Lift => {
@@ -1758,12 +1759,37 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
         Effect::Expand => layer_about_middle(0.0, 1.0 + 0.16 * e, 1.0 + 0.16 * e, 1.0 - e),
         Effect::Warp => layer_about_middle(0.0, 1.0 + e, 1.0 - 0.9 * e, 1.0 - e),
         Effect::Swirl => layer_about_middle(e * PI / 2.0, 1.0 - 0.6 * e, 1.0 - 0.6 * e, 1.0 - e),
+        Effect::Spread | Effect::Ripple | Effect::Mosaic | Effect::Wiper => {
+            reveal_through_shape(cr, unlock, colour, layer, e, scale);
+        }
+        Effect::Wave | Effect::Paint | Effect::Glitch => reveal_in_strips(cr, unlock, colour, layer, e, scale),
+    }
+}
+
+/// `layer` drawn through the current path only.
+fn layer_through_path(cr: &Context, layer: &ImageSurface, alpha: f64) {
+    cr.save().ok();
+    cr.clip();
+    let _ = cr.set_source_surface(layer, 0.0, 0.0);
+    let _ = cr.paint_with_alpha(alpha);
+    cr.restore().ok();
+}
+
+/// The effects that show the locked layer through a shape that shrinks as it goes: a circle
+/// opening from the middle, tiles falling away, or a hand sweeping round. `e` is the way gone,
+/// eased.
+fn reveal_through_shape(cr: &Context, unlock: &Unlock, colour: Rgb, layer: &ImageSurface, e: f64, scale: f64) {
+    let (width, height) = (f64::from(layer.width()), f64::from(layer.height()));
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    let reach = cx.hypot(cy) + 2.0;
+    let sign = if matches!(unlock.direction, Direction::Left | Direction::Up) { -1.0 } else { 1.0 };
+    match unlock.effect {
         Effect::Spread | Effect::Ripple => {
             let radius = e * reach;
             cr.set_fill_rule(cairo::FillRule::EvenOdd);
             cr.rectangle(0.0, 0.0, width, height);
             cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-            layer_through_path(1.0);
+            layer_through_path(cr, layer, 1.0);
             cr.set_fill_rule(cairo::FillRule::Winding);
             if radius < 1.0 {
                 return;
@@ -1782,6 +1808,58 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
                 let _ = cr.stroke();
             }
         }
+        Effect::Mosaic => {
+            const COLUMNS: u32 = 16;
+            const ROWS: u32 = 10;
+            let (w, h) = (width / f64::from(COLUMNS), height / f64::from(ROWS));
+            for row in 0..ROWS {
+                for column in 0..COLUMNS {
+                    if 0.05 + 0.9 * noise(column, row) > e {
+                        cr.rectangle((f64::from(column) * w).floor(), (f64::from(row) * h).floor(), w.ceil() + 1.0, h.ceil() + 1.0);
+                    }
+                }
+            }
+            layer_through_path(cr, layer, 1.0);
+        }
+        Effect::Wiper => {
+            // What the hand has not yet swept, clockwise from the top, or the other way.
+            let top = -PI / 2.0;
+            cr.move_to(cx, cy);
+            if sign < 0.0 {
+                cr.arc_negative(cx, cy, reach, top - e * 2.0 * PI, top - 2.0 * PI);
+            } else {
+                cr.arc(cx, cy, reach, top + e * 2.0 * PI, top + 2.0 * PI);
+            }
+            cr.close_path();
+            layer_through_path(cr, layer, 1.0);
+        }
+        _ => {}
+    }
+}
+
+/// The effects that cut the locked layer in strips across the way it goes, each moving on its
+/// own: a wave, bands brushed off, or a glitch. `e` is the way gone, eased.
+fn reveal_in_strips(cr: &Context, unlock: &Unlock, colour: Rgb, layer: &ImageSurface, e: f64, scale: f64) {
+    let (width, height) = (f64::from(layer.width()), f64::from(layer.height()));
+    let across = matches!(unlock.direction, Direction::Left | Direction::Right);
+    let sign = if matches!(unlock.direction, Direction::Left | Direction::Up) { -1.0 } else { 1.0 };
+    // Strips across the way the effect goes: their first and last pixel.
+    let strips = |count: u32| {
+        let span = if across { height } else { width };
+        (0..count).map(move |i| {
+            let from = (span * f64::from(i) / f64::from(count)).floor();
+            let to = (span * f64::from(i + 1) / f64::from(count)).ceil();
+            (i, from, to)
+        })
+    };
+    let strip_rect = |from: f64, to: f64| {
+        if across {
+            cr.rectangle(0.0, from, width, to - from);
+        } else {
+            cr.rectangle(from, 0.0, to - from, height);
+        }
+    };
+    match unlock.effect {
         Effect::Wave => {
             for (i, from, to) in strips(24) {
                 let local = ((e - 0.5 * f64::from(i) / 23.0) / 0.5).clamp(0.0, 1.0);
@@ -1794,31 +1872,6 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
                 let _ = cr.paint();
                 cr.restore().ok();
             }
-        }
-        Effect::Mosaic => {
-            const COLUMNS: u32 = 16;
-            const ROWS: u32 = 10;
-            let (w, h) = (width / f64::from(COLUMNS), height / f64::from(ROWS));
-            for row in 0..ROWS {
-                for column in 0..COLUMNS {
-                    if 0.05 + 0.9 * noise(column, row) > e {
-                        cr.rectangle((f64::from(column) * w).floor(), (f64::from(row) * h).floor(), w.ceil() + 1.0, h.ceil() + 1.0);
-                    }
-                }
-            }
-            layer_through_path(1.0);
-        }
-        Effect::Wiper => {
-            // What the hand has not yet swept, clockwise from the top, or the other way.
-            let top = -PI / 2.0;
-            cr.move_to(cx, cy);
-            if sign < 0.0 {
-                cr.arc_negative(cx, cy, reach, top - e * 2.0 * PI, top - 2.0 * PI);
-            } else {
-                cr.arc(cx, cy, reach, top + e * 2.0 * PI, top + 2.0 * PI);
-            }
-            cr.close_path();
-            layer_through_path(1.0);
         }
         Effect::Paint => {
             // Each band brushed off from one side to the other, a little after the last.
@@ -1838,7 +1891,7 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
                     }
                 };
                 rect(start, end);
-                layer_through_path(1.0);
+                layer_through_path(cr, layer, 1.0);
                 if done > 0.0 && done < 1.0 {
                     set(cr, colour, 1.0);
                     rect(edge - brush / 2.0, edge + brush / 2.0);
@@ -1865,6 +1918,7 @@ pub fn reveal(cr: &Context, unlock: &Unlock, accent: Rgb, under: &ImageSurface, 
                 cr.restore().ok();
             }
         }
+        _ => {}
     }
 }
 

@@ -155,7 +155,7 @@ pub struct Abilities {
 }
 
 pub fn init_udev(
-    event_loop: &mut EventLoop<'static, Nekoland>,
+    event_loop: &EventLoop<'static, Nekoland>,
     data: &mut Nekoland,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let handle = event_loop.handle();
@@ -226,35 +226,7 @@ pub fn init_udev(
         return Err("no connected display".into());
     }
 
-    // Clients that draw with the GPU hand their buffers over as dmabufs.
-    {
-        let backend = udev.borrow();
-        state.shm_state.update_formats(backend.renderer.shm_formats());
-        let node = DrmNode::from_path(&gpu_path)?;
-        let node = node
-            .node_with_type(NodeType::Render)
-            .and_then(Result::ok)
-            .unwrap_or(node);
-        let feedback =
-            DmabufFeedbackBuilder::new(node.dev_id(), backend.renderer.dmabuf_formats()).build()?;
-        // The global lives as long as the compositor does.
-        let _global = state
-            .dmabuf_state
-            .create_global_with_default_feedback::<Nekoland>(&state.display_handle, &feedback);
-        let importer = udev.clone();
-        state.dmabuf_import = Some(Box::new(move |dmabuf| {
-            importer.borrow_mut().renderer.import_dmabuf(dmabuf, None).is_ok()
-        }));
-        let snapping = udev.clone();
-        state.snapshooter = Some(Box::new(move |window, scale| {
-            // Not while a frame is being drawn with it; the window then goes without its picture.
-            let mut backend = snapping.try_borrow_mut().ok()?;
-            crate::motion::snapshot(&mut backend.renderer, window, scale)
-                .inspect_err(|err| warn!("window snapshot: {err}"))
-                .ok()
-                .flatten()
-        }));
-    }
+    share_renderer(&udev, state, &gpu_path)?;
 
     match access {
         DeviceAccess::Seat(session, session_notifier) => {
@@ -268,28 +240,7 @@ pub fn init_udev(
     }
     let state = &mut *data;
 
-    {
-        let udev = udev.clone();
-        let loop_handle = handle.clone();
-        handle.insert_source(drm_notifier, move |event, _, data| match event {
-            DrmEvent::VBlank(crtc) => {
-                udev.borrow_mut().pending.remove(&crtc);
-                if udev.borrow_mut().locked_pending.remove(&crtc) {
-                    let output = udev.borrow().surfaces.get(&crtc).map(|(_, output)| output.clone());
-                    if let Some(output) = output {
-                        data.locked_frame_shown(&output);
-                    }
-                }
-                if let Some((surface, _)) = udev.borrow().surfaces.get(&crtc) {
-                    if let Err(err) = surface.frame_submitted() {
-                        warn!("frame_submitted: {err}");
-                    }
-                }
-                render(&udev, crtc, data, &loop_handle);
-            }
-            DrmEvent::Error(err) => warn!("drm: {err}"),
-        })?;
-    }
+    watch_vblanks(&handle, &udev, drm_notifier)?;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -307,6 +258,71 @@ pub fn init_udev(
     let loop_handle = handle.clone();
     handle.insert_idle(move |data| render_all(&udev, data, &loop_handle));
 
+    Ok(())
+}
+
+/// Clients that draw with the GPU hand their buffers over as dmabufs, and windows' pictures
+/// are taken with the same renderer.
+fn share_renderer(
+    udev: &SharedUdev,
+    state: &mut Nekoland,
+    gpu_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let backend = udev.borrow();
+    state.shm_state.update_formats(backend.renderer.shm_formats());
+    let node = DrmNode::from_path(gpu_path)?;
+    let node = node
+        .node_with_type(NodeType::Render)
+        .and_then(Result::ok)
+        .unwrap_or(node);
+    let feedback =
+        DmabufFeedbackBuilder::new(node.dev_id(), backend.renderer.dmabuf_formats()).build()?;
+    // The global lives as long as the compositor does.
+    let _global = state
+        .dmabuf_state
+        .create_global_with_default_feedback::<Nekoland>(&state.display_handle, &feedback);
+    let importer = udev.clone();
+    state.dmabuf_import = Some(Box::new(move |dmabuf| {
+        importer.borrow_mut().renderer.import_dmabuf(dmabuf, None).is_ok()
+    }));
+    let snapping = udev.clone();
+    state.snapshooter = Some(Box::new(move |window, scale| {
+        // Not while a frame is being drawn with it; the window then goes without its picture.
+        let mut backend = snapping.try_borrow_mut().ok()?;
+        crate::motion::snapshot(&mut backend.renderer, window, scale)
+            .inspect_err(|err| warn!("window snapshot: {err}"))
+            .ok()
+            .flatten()
+    }));
+    Ok(())
+}
+
+/// At each vblank, the output's frame has reached the display, and its next one is drawn.
+fn watch_vblanks(
+    handle: &LoopHandle<'static, Nekoland>,
+    udev: &SharedUdev,
+    drm_notifier: smithay::backend::drm::DrmDeviceNotifier,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let udev = udev.clone();
+    let loop_handle = handle.clone();
+    handle.insert_source(drm_notifier, move |event, _, data| match event {
+        DrmEvent::VBlank(crtc) => {
+            udev.borrow_mut().pending.remove(&crtc);
+            if udev.borrow_mut().locked_pending.remove(&crtc) {
+                let output = udev.borrow().surfaces.get(&crtc).map(|(_, output)| output.clone());
+                if let Some(output) = output {
+                    data.locked_frame_shown(&output);
+                }
+            }
+            if let Some((surface, _)) = udev.borrow().surfaces.get(&crtc) {
+                if let Err(err) = surface.frame_submitted() {
+                    warn!("frame_submitted: {err}");
+                }
+            }
+            render(&udev, crtc, data, &loop_handle);
+        }
+        DrmEvent::Error(err) => warn!("drm: {err}"),
+    })?;
     Ok(())
 }
 
@@ -493,18 +509,7 @@ fn render(
     // damage, is told at once that its frame was shown and would otherwise have everything
     // drawn again as fast as it can. Not after an idle look, which no program asked for.
     if let Some(wait) = hold_after_empty(udev, crtc) {
-        let timed = udev.clone();
-        let loop_handle = handle.clone();
-        if let Err(err) = handle.insert_source(Timer::from_duration(wait), move |_, _, data| {
-            if let Some((_, held)) = timed.borrow_mut().empty.get_mut(&crtc) {
-                *held = false;
-            }
-            render(&timed, crtc, data, &loop_handle);
-            TimeoutAction::Drop
-        }) {
-            warn!("could not schedule a redraw: {err}");
-            udev.borrow_mut().empty.remove(&crtc);
-        }
+        render_after_hold(udev, crtc, wait, handle);
         return;
     }
     let state = &mut *data;
@@ -534,54 +539,7 @@ fn render(
     };
 
     state.follow_night_shift();
-    if profile.0 != state.config.color_profile {
-        *profile = (state.config.color_profile.clone(), state.config.color_profile.as_deref().and_then(crate::icc::load));
-        ramps.clear();
-    }
-    let filter = &state.config.color_filter;
-    let applied = filters.get(&crtc).map_or(Some("none"), Option::as_deref);
-    if applied.is_some_and(|applied| applied != filter) {
-        match set_colour_matrix(manager.device(), crtc, filter_matrix(filter)) {
-            Ok(()) => {
-                filters.insert(crtc, Some(filter.clone()));
-            }
-            Err(err) => {
-                warn!("could not set the colour matrix of {}: {err}", output.name());
-                filters.insert(crtc, None);
-            }
-        }
-    }
-    if let Some(&size) = gamma.get(&crtc) {
-        let gains = if state.night_shift {
-            crate::night::gains(state.config.night_shift_warmth)
-        } else {
-            (1.0, 1.0, 1.0)
-        };
-        let invert = state.config.invert_colors;
-        let gains = (gains.0, gains.1, gains.2, invert);
-        if ramps.get(&crtc) != Some(&gains) {
-            let (r, g, b, _) = gains;
-            let ramp = |channel: usize, gain: f64| -> Vec<u16> {
-                (0..size)
-                    .map(|i| {
-                        let x = f64::from(i) / f64::from(size - 1);
-                        let level = profile.1.as_ref().map_or(x, |curves| curves.at(channel, x));
-                        let level = if invert { 1.0 - level } else { level };
-                        (level * gain * 65535.0).round() as u16
-                    })
-                    .collect()
-            };
-            match manager.device().set_gamma(crtc, &ramp(0, r), &ramp(1, g), &ramp(2, b)) {
-                Ok(()) => {
-                    ramps.insert(crtc, gains);
-                }
-                Err(err) => {
-                    warn!("could not set the gamma of {}: {err}", output.name());
-                    gamma.remove(&crtc);
-                }
-            }
-        }
-    }
+    set_colours(state, manager, crtc, output, (gamma, ramps, filters, profile));
 
     // Read back by now, at a refresh or more since they were drawn.
     crate::screencopy::finish(renderer, std::mem::take(readings));
@@ -589,7 +547,7 @@ fn render(
     // A dark output is still looked at every `IDLE_REDRAW`, to come back on at once.
     let (queued, shown) = if state.screens_off || state.space.output_geometry(output).is_none() {
         if dark.insert(crtc) {
-            if let Err(err) = surface.with_compositor(|compositor| compositor.clear()) {
+            if let Err(err) = surface.with_compositor(smithay::backend::drm::compositor::DrmCompositor::clear) {
                 warn!("could not turn {} off: {err}", output.name());
             }
         }
@@ -640,27 +598,114 @@ fn render(
 
     // One timer an output at most, however often it is drawn in between.
     if retry {
-        let timed = udev.clone();
-        let loop_handle = handle.clone();
-        let timer = Timer::from_duration(idle);
-        if let Err(err) = handle.insert_source(timer, move |_, _, data| {
-            timed.borrow_mut().retrying.remove(&crtc);
-            render(&timed, crtc, data, &loop_handle);
-            // An idle look that drew nothing new holds back no program's next frame, which
-            // would otherwise reach the screen a refresh late; one held back stays held.
-            let mut guard = timed.borrow_mut();
-            if guard.empty.get(&crtc).is_some_and(|(_, held)| !*held) {
-                guard.empty.remove(&crtc);
-            }
-            TimeoutAction::Drop
-        }) {
-            warn!("could not schedule a redraw: {err}");
-            udev.borrow_mut().retrying.remove(&crtc);
-        }
+        look_again(udev, crtc, idle, handle);
     }
 
     state.finish_frame(&output, shown.as_ref());
     let _ = data.display_handle.flush_clients();
+}
+
+/// Draws `crtc` once `wait` is over, the draw held back after a frame with nothing new.
+fn render_after_hold(udev: &SharedUdev, crtc: crtc::Handle, wait: Duration, handle: &LoopHandle<'static, Nekoland>) {
+    let timed = udev.clone();
+    let loop_handle = handle.clone();
+    if let Err(err) = handle.insert_source(Timer::from_duration(wait), move |_, _, data| {
+        if let Some((_, held)) = timed.borrow_mut().empty.get_mut(&crtc) {
+            *held = false;
+        }
+        render(&timed, crtc, data, &loop_handle);
+        TimeoutAction::Drop
+    }) {
+        warn!("could not schedule a redraw: {err}");
+        udev.borrow_mut().empty.remove(&crtc);
+    }
+}
+
+/// Looks at `crtc` again after `idle` for something new to draw, its last look having had nothing.
+fn look_again(udev: &SharedUdev, crtc: crtc::Handle, idle: Duration, handle: &LoopHandle<'static, Nekoland>) {
+    let timed = udev.clone();
+    let loop_handle = handle.clone();
+    let timer = Timer::from_duration(idle);
+    if let Err(err) = handle.insert_source(timer, move |_, _, data| {
+        timed.borrow_mut().retrying.remove(&crtc);
+        render(&timed, crtc, data, &loop_handle);
+        // An idle look that drew nothing new holds back no program's next frame, which
+        // would otherwise reach the screen a refresh late; one held back stays held.
+        let mut guard = timed.borrow_mut();
+        if guard.empty.get(&crtc).is_some_and(|(_, held)| !*held) {
+            guard.empty.remove(&crtc);
+        }
+        TimeoutAction::Drop
+    }) {
+        warn!("could not schedule a redraw: {err}");
+        udev.borrow_mut().retrying.remove(&crtc);
+    }
+}
+
+/// Sets `crtc`'s colour matrix to the colour filter chosen, and its gamma ramps to the
+/// calibration profile, Night Shift's warmth and the inverting of colours; each only when it
+/// changed. `colours` are the outputs' gamma sizes, ramps and filters as last set, and the
+/// profile read.
+fn set_colours(
+    state: &Nekoland,
+    manager: &OutputManager,
+    crtc: crtc::Handle,
+    output: &Output,
+    (gamma, ramps, filters, profile): (
+        &mut HashMap<crtc::Handle, u32>,
+        &mut HashMap<crtc::Handle, (f64, f64, f64, bool)>,
+        &mut HashMap<crtc::Handle, Option<String>>,
+        &mut (Option<String>, Option<crate::icc::Curves>),
+    ),
+) {
+    if profile.0 != state.config.color_profile {
+        *profile = (state.config.color_profile.clone(), state.config.color_profile.as_deref().and_then(crate::icc::load));
+        ramps.clear();
+    }
+    let filter = &state.config.color_filter;
+    let applied = filters.get(&crtc).map_or(Some("none"), Option::as_deref);
+    if applied.is_some_and(|applied| applied != filter) {
+        match set_colour_matrix(manager.device(), crtc, filter_matrix(filter)) {
+            Ok(()) => {
+                filters.insert(crtc, Some(filter.clone()));
+            }
+            Err(err) => {
+                warn!("could not set the colour matrix of {}: {err}", output.name());
+                filters.insert(crtc, None);
+            }
+        }
+    }
+    if let Some(&size) = gamma.get(&crtc) {
+        let gains = if state.night_shift {
+            crate::night::gains(state.config.night_shift_warmth)
+        } else {
+            (1.0, 1.0, 1.0)
+        };
+        let invert = state.config.invert_colors;
+        let gains = (gains.0, gains.1, gains.2, invert);
+        if ramps.get(&crtc) != Some(&gains) {
+            let (r, g, b, _) = gains;
+            let ramp = |channel: usize, gain: f64| -> Vec<u16> {
+                (0..size)
+                    .map(|i| {
+                        let x = f64::from(i) / f64::from(size - 1);
+                        let level = profile.1.as_ref().map_or(x, |curves| curves.at(channel, x));
+                        let level = if invert { 1.0 - level } else { level };
+                        (level * gain * 65535.0).round() as u16
+                    })
+                    .collect()
+            };
+            match manager.device().set_gamma(crtc, &ramp(0, r), &ramp(1, g), &ramp(2, b)) {
+                Ok(()) => {
+                    ramps.insert(crtc, gains);
+                }
+                Err(err) => {
+                    warn!("could not set the gamma of {}: {err}", output.name());
+                    gamma.remove(&crtc);
+                }
+            }
+        }
+    }
 }
 
 /// A frame drawn with glass slower than this, under seven a second, is too slow for it.
@@ -738,10 +783,10 @@ fn rescan(udev: &mut Udev, state: &mut Nekoland) -> std::io::Result<()> {
 }
 
 /// Sets a display up at the mode and scale the settings ask for, to the right of the others.
-fn connect(udev: &mut Udev, state: &mut Nekoland, connector: &connector::Info, crtc: crtc::Handle) -> Result<(), String> {
+fn connect(udev: &mut Udev, state: &Nekoland, connector: &connector::Info, crtc: crtc::Handle) -> Result<(), String> {
     let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
     let modes = connector.modes();
-    let drm_mode = choose_mode(&name, modes, &state.config, None).ok_or(format!("{name} has no modes"))?;
+    let drm_mode = choose_mode(&name, modes, &state.config, None).ok_or_else(|| format!("{name} has no modes"))?;
     let mode = Mode::from(drm_mode);
     let (width_mm, height_mm) = connector.size().unwrap_or((0, 0));
 
@@ -822,7 +867,7 @@ fn connect(udev: &mut Udev, state: &mut Nekoland, connector: &connector::Info, c
 /// Sends a display its colours at the depth the settings ask for, and lets its refresh follow
 /// the frames if they ask for it and it can; a depth the display or the card cannot take is
 /// left as it was.
-fn apply_colour_depth_and_refresh(udev: &mut Udev, config: &Config, crtc: crtc::Handle) {
+fn apply_colour_depth_and_refresh(udev: &Udev, config: &Config, crtc: crtc::Handle) {
     let (Some((surface, output)), Some((connector, _, _))) = (udev.surfaces.get(&crtc), udev.displays.get(&crtc)) else {
         return;
     };
@@ -965,7 +1010,7 @@ fn preferred_mode(modes: &[DrmMode]) -> Option<DrmMode> {
                 .max_by_key(|mode| mode.vrefresh())
         })
         .or(preferred)
-        .or(modes.first())
+        .or_else(|| modes.first())
         .copied()
 }
 
@@ -1121,7 +1166,7 @@ fn lay_out_outputs(udev: &mut Udev, state: &mut Nekoland) {
         }
         let place: Point<i32, Logical> = match projection {
             Projection::Duplicate => (0, 0).into(),
-            _ => state.config.display_positions.get(&output.name()).map_or((right, 0).into(), |&[x, y]| (x, y).into()),
+            _ => state.config.display_positions.get(&output.name()).map_or_else(|| (right, 0).into(), |&[x, y]| (x, y).into()),
         };
         right = right.max(place.x + logical_size(output).w);
         places.push((output.clone(), place));

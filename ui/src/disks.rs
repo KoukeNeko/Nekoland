@@ -8,7 +8,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     rc::Rc,
     time::Duration,
 };
@@ -189,46 +189,14 @@ impl Window {
 
         let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let groups: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-        let known_groups = groups.clone();
-        list.set_header_func(move |row, before| {
-            let groups = known_groups.borrow();
-            let here = groups.get(row.index() as usize).copied();
-            let before = before.and_then(|row| groups.get(row.index() as usize).copied());
-            match (here, before) {
-                (Some(here), before) if before != Some(here) => row.set_header(Some(&label(here, &["dm-group"]))),
-                _ => row.set_header(None::<&gtk::Widget>),
-            }
-        });
         let open_image = gtk::Button::builder().icon_name("document-open-symbolic").tooltip_text("開啟映像檔").build();
-        let sidebar_bar = adw::HeaderBar::new();
-        sidebar_bar.pack_end(&open_image);
-        let sidebar_view = adw::ToolbarView::new();
-        sidebar_view.add_top_bar(&sidebar_bar);
-        sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()));
-        let sidebar = adw::NavigationPage::builder().title("磁碟").child(&sidebar_view).build();
+        let sidebar = Window::sidebar_page(&list, &groups, &open_image);
 
         let title = label("", &["title-4"]);
         let chip = label("", &["dm-chip"]);
         chip.set_visible(false);
-        let heading = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).build();
-        heading.append(&title);
-        heading.append(&chip);
-        let menu = gio::Menu::new();
-        let reading = gio::Menu::new();
-        reading.append(Some("SMART 資料"), Some("win.smart"));
-        reading.append(Some("測試速度"), Some("win.speed"));
-        menu.append_section(None, &reading);
-        let images = gio::Menu::new();
-        images.append(Some("建立磁碟映像檔…"), Some("win.image-create"));
-        images.append(Some("還原磁碟映像檔…"), Some("win.image-restore"));
-        menu.append_section(None, &images);
-        let wipe = gio::Menu::new();
-        wipe.append(Some("清除磁碟…"), Some("win.wipe"));
-        menu.append_section(None, &wipe);
-        let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).tooltip_text("更多").build();
-        let content_bar = adw::HeaderBar::new();
-        content_bar.set_title_widget(Some(&heading));
-        content_bar.pack_end(&more);
+        let more = Window::more_button();
+        let content_bar = Window::content_bar(&title, &chip, &more);
 
         let meta = gtk::Box::builder().spacing(28).build();
         let map = PartMap::new();
@@ -262,12 +230,7 @@ impl Window {
 
         let blank_meta = gtk::Box::builder().spacing(28).build();
         let blank_map = PartMap::new();
-        let make_table = gtk::Button::builder().label("建立分割表").action_name("win.new-table").css_classes(["suggested-action", "pill"]).halign(gtk::Align::Center).build();
-        let blank_empty = adw::StatusPage::builder().title("沒有分割表").child(&make_table).vexpand(true).build();
-        let blank_page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(20).margin_bottom(20).margin_start(24).margin_end(24).build();
-        blank_page.append(&blank_meta);
-        blank_page.append(&blank_map.area);
-        blank_page.append(&blank_empty);
+        let blank_page = Window::blank_page(&blank_meta, &blank_map);
 
         let empty = adw::StatusPage::builder().icon_name("drive-harddisk-symbolic").title("沒有磁碟").build();
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(120).build();
@@ -316,25 +279,91 @@ impl Window {
         });
         win.wire(&open_image);
         win.reload();
+        win.keep_open_and_fresh();
+        win.window.present();
+        win
+    }
+
+    /// Keeps the window open while a job that cannot be stopped runs, and reads the disks
+    /// again every so often while nothing runs.
+    fn keep_open_and_fresh(self: &Rc<Self>) {
         // A job that cannot be stopped writes its progress into this process's pipes; closing
         // the window would end the process, and the next write would kill the job halfway.
-        let this = win.clone();
-        win.window.connect_close_request(move |_| {
+        let this = self.clone();
+        self.window.connect_close_request(move |_| {
             if this.busy.get() && !this.busy_cancel.is_visible() {
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
             }
         });
-        let this = win.clone();
+        let this = self.clone();
         glib::timeout_add_local(REFRESH, move || {
             if !this.busy.get() {
                 this.reload();
             }
             glib::ControlFlow::Continue
         });
-        win.window.present();
-        win
+    }
+
+    /// The sidebar: the disks and images in `list` under the headings `groups` names, with a
+    /// button to open an image.
+    fn sidebar_page(list: &gtk::ListBox, groups: &Rc<RefCell<Vec<&'static str>>>, open_image: &gtk::Button) -> adw::NavigationPage {
+        let known_groups = groups.clone();
+        list.set_header_func(move |row, before| {
+            let groups = known_groups.borrow();
+            let here = groups.get(row.index() as usize).copied();
+            let before = before.and_then(|row| groups.get(row.index() as usize).copied());
+            match (here, before) {
+                (Some(here), before) if before != Some(here) => row.set_header(Some(&label(here, &["dm-group"]))),
+                _ => row.set_header(None::<&gtk::Widget>),
+            }
+        });
+        let sidebar_bar = adw::HeaderBar::new();
+        sidebar_bar.pack_end(open_image);
+        let sidebar_view = adw::ToolbarView::new();
+        sidebar_view.add_top_bar(&sidebar_bar);
+        sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build()));
+        adw::NavigationPage::builder().title("磁碟").child(&sidebar_view).build()
+    }
+
+    /// The button for what else can be done with a whole disk.
+    fn more_button() -> gtk::MenuButton {
+        let menu = gio::Menu::new();
+        let reading = gio::Menu::new();
+        reading.append(Some("SMART 資料"), Some("win.smart"));
+        reading.append(Some("測試速度"), Some("win.speed"));
+        menu.append_section(None, &reading);
+        let images = gio::Menu::new();
+        images.append(Some("建立磁碟映像檔…"), Some("win.image-create"));
+        images.append(Some("還原磁碟映像檔…"), Some("win.image-restore"));
+        menu.append_section(None, &images);
+        let wipe = gio::Menu::new();
+        wipe.append(Some("清除磁碟…"), Some("win.wipe"));
+        menu.append_section(None, &wipe);
+        gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).tooltip_text("更多").build()
+    }
+
+    /// The header bar over a disk: its name and chip, and the button for more.
+    fn content_bar(title: &gtk::Label, chip: &gtk::Label, more: &gtk::MenuButton) -> adw::HeaderBar {
+        let heading = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).build();
+        heading.append(title);
+        heading.append(chip);
+        let content_bar = adw::HeaderBar::new();
+        content_bar.set_title_widget(Some(&heading));
+        content_bar.pack_end(more);
+        content_bar
+    }
+
+    /// The page for a disk with no partition table, which offers to make one.
+    fn blank_page(blank_meta: &gtk::Box, blank_map: &PartMap) -> gtk::Box {
+        let make_table = gtk::Button::builder().label("建立分割表").action_name("win.new-table").css_classes(["suggested-action", "pill"]).halign(gtk::Align::Center).build();
+        let blank_empty = adw::StatusPage::builder().title("沒有分割表").child(&make_table).vexpand(true).build();
+        let blank_page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(20).margin_bottom(20).margin_start(24).margin_end(24).build();
+        blank_page.append(blank_meta);
+        blank_page.append(&blank_map.area);
+        blank_page.append(&blank_empty);
+        blank_page
     }
 
     fn header_row(columns: &[gtk::SizeGroup]) -> gtk::Box {
@@ -422,7 +451,7 @@ impl Window {
         on_part("unmount", |this, _, part| this.unmount(part));
         on_part("swap", |this, _, part| this.run_job("處理 swap", "無法處理 swap".into(), ops::swap(&part, !part.mounted())));
         on_part("resize", Window::resize);
-        on_part("check", |this, _, part| this.check(part));
+        on_part("check", |this, _, part| this.check(&part));
         on_part("format", |this, _, part| this.format(part));
         let new_partition = gio::SimpleAction::new("new-partition", None);
         let this = self.clone();
@@ -814,8 +843,8 @@ impl Window {
         enable("smart", whole && ops::which("smartctl").is_some());
         enable("speed", true);
         enable("image-create", true);
-        enable("image-restore", whole && !disk.read_only && !disk.parts.iter().any(|part| part.is_system()));
-        enable("wipe", whole && !disk.read_only && !disk.parts.iter().any(|part| part.is_system()));
+        enable("image-restore", whole && !disk.read_only && !disk.parts.iter().any(Part::is_system));
+        enable("wipe", whole && !disk.read_only && !disk.parts.iter().any(Part::is_system));
         self.more.set_sensitive(!self.busy.get());
     }
 
@@ -984,8 +1013,8 @@ impl Window {
         );
     }
 
-    fn check(self: &Rc<Self>, part: Part) {
-        let Some(job) = ops::check(&part) else { return };
+    fn check(self: &Rc<Self>, part: &Part) {
+        let Some(job) = ops::check(part) else { return };
         let name = part.label();
         self.run(&format!("檢查「{name}」"), job, move |this, result| match result {
             Err(why) => this.failed(&format!("無法檢查「{name}」"), &why),
@@ -1106,7 +1135,7 @@ impl Window {
             let this = this.clone();
             let window = this.window.clone();
             let disk = disk.clone();
-            let title = title.clone();
+            let title = title;
             dialog.save(Some(&window), gio::Cancellable::NONE, move |chosen| {
                 if let Some(path) = chosen.ok().and_then(|file| file.path()) {
                     let job = ops::image_create(&disk, &path, zstd);
@@ -1126,7 +1155,7 @@ impl Window {
             let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let extra = alert::form(&[fact("映像檔", &file).upcast_ref(), fact("目標", &title).upcast_ref()]);
             let this = this.clone();
-            let disk = disk.clone();
+            let disk = disk;
             let again = this.clone();
             again.ask("還原磁碟映像檔", Some("目標磁碟上的所有資料會被覆寫，無法復原。"), &extra, "還原", true, move || {
                 let Some(disk) = disk_now(&disk) else {
@@ -1169,7 +1198,7 @@ impl Window {
                 Err(why) => return this.failed("無法讀取 SMART 資料", &why),
             };
             let Some(smart) = smart else { return alert::notice(&this.window, "沒有 SMART 資料", None) };
-            this.health.borrow_mut().insert(disk.kname.clone(), Some(ops::Smart { passed: smart.passed, temperature: smart.temperature, rows: smart.rows.clone() }));
+            this.health.borrow_mut().insert(disk.kname, Some(ops::Smart { passed: smart.passed, temperature: smart.temperature, rows: smart.rows.clone() }));
             let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).width_request(alert::FIELD_WIDTH + 80).build();
             for (name, value) in &smart.rows {
                 rows.append(&fact(name, value));
@@ -1181,6 +1210,8 @@ impl Window {
         });
     }
 
+    // Taken by value as the other actions on a whole disk are, which `wire` keeps in one list.
+    #[allow(clippy::needless_pass_by_value)]
     fn show_speed(self: &Rc<Self>, disk: Disk) {
         let home = std::env::var("HOME").unwrap_or_default();
         let point = disk
@@ -1269,13 +1300,13 @@ fn main() -> glib::ExitCode {
         }
     });
     // An image opened with it is a drive.
-    let held = window.clone();
+    let held = window;
     app.connect_open(move |app, files, _| {
         if held.borrow().is_none() {
             held.replace(Some(Window::open(app)));
         }
         let win = held.borrow().clone();
-        for path in files.iter().filter_map(|file| file.path()).collect::<Vec<PathBuf>>() {
+        for path in files.iter().filter_map(gio::prelude::FileExt::path) {
             if let Some(win) = &win {
                 win.open_image(&path);
             }

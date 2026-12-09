@@ -491,6 +491,139 @@ fn draw(width: i32, height: i32, paint: impl FnOnce(&cairo::Context)) -> Option<
     text::picture(surface)
 }
 
+/// The desktops' bar closed, where the menu bar was: the names in a row, centered, the current
+/// one on a pill, and the add button at the right end; with where each of them is.
+fn draw_strip(
+    output: Rectangle<i32, Logical>,
+    names: &[String],
+    active: usize,
+    colors: &BarColors,
+    font: &pango::FontDescription,
+) -> (Option<Picture>, Vec<BarItem>) {
+    let count = names.len();
+    let widths: Vec<i32> = names
+        .iter()
+        .map(|name| text_size(name, font).0 + NAME_PADDING * 2)
+        .collect();
+    let row: i32 = widths.iter().sum::<i32>() + NAME_GAP * (count as i32 - 1).max(0);
+    let active_at: i32 = widths.iter().take(active).map(|width| width + NAME_GAP).sum();
+    let active_width = widths.get(active).copied().unwrap_or(0);
+    let mut strip_items = Vec::with_capacity(count + 1);
+    let strip = draw(output.size.w, MENU_BAR_HEIGHT, |cr| {
+        let mut x = strip_start(output.size.w, row, active_at, active_width);
+        for (index, (name, width)) in names.iter().zip(&widths).enumerate() {
+            let pill = Rectangle::new(
+                Point::from((x, (MENU_BAR_HEIGHT - NAME_PILL) / 2)),
+                Size::from((*width, NAME_PILL)),
+            );
+            let ink = if index == active {
+                colors.fill_pill(cr, pill);
+                colors.on_ink
+            } else {
+                colors.ink
+            };
+            show_centered(cr, name, font, pill, ink);
+            strip_items.push(BarItem {
+                rect: Rectangle::new(output.loc + pill.loc, pill.size),
+                action: BarAction::Switch(index),
+            });
+            x += width + NAME_GAP;
+        }
+        let plus = Rectangle::new(
+            Point::from((output.size.w - MENU_BAR_HEIGHT - 8, 0)),
+            Size::from((MENU_BAR_HEIGHT, MENU_BAR_HEIGHT)),
+        );
+        colors.draw_plus(cr, plus, 12.0);
+        strip_items.push(BarItem {
+            rect: Rectangle::new(output.loc + plus.loc, plus.size),
+            action: BarAction::Add,
+        });
+    });
+    (strip, strip_items)
+}
+
+/// A desktop's frame in the opened-up bar, behind its live picture, which is drawn over it:
+/// its tile, its own wallpaper if it has one, a ring when it is the current desktop, and under
+/// it its name, or the field it is being renamed in with what is typed and whether it is chosen.
+fn draw_frame(
+    colors: &BarColors,
+    (tile, label_height): (Size<i32, Logical>, i32),
+    wallpaper: Option<&cairo::ImageSurface>,
+    current: bool,
+    name: &str,
+    typed: Option<(&str, bool)>,
+    label_font: &pango::FontDescription,
+) -> Option<Picture> {
+    let on_frame = Rectangle::new(Point::from((FRAME_MARGIN, FRAME_MARGIN)), tile);
+    draw(
+        tile.w + FRAME_MARGIN * 2,
+        tile.h + label_height + FRAME_MARGIN * 2,
+        |cr| {
+            colors.fill_tile(cr, on_frame);
+            if let Some(wallpaper) = wallpaper {
+                let _ = cr.save();
+                text::rounded_rectangle(
+                    cr,
+                    f64::from(on_frame.loc.x),
+                    f64::from(on_frame.loc.y),
+                    f64::from(on_frame.size.w),
+                    f64::from(on_frame.size.h),
+                    6.0,
+                );
+                cr.clip();
+                let _ = cr.set_source_surface(wallpaper, f64::from(on_frame.loc.x), f64::from(on_frame.loc.y));
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            if current {
+                colors.ring(cr, on_frame);
+            }
+            let on_label = Rectangle::new(
+                Point::from((FRAME_MARGIN, FRAME_MARGIN + tile.h + 4)),
+                Size::from((tile.w, label_height - 4)),
+            );
+            match typed {
+                Some((typed, chosen)) => colors.field(cr, on_label, typed, chosen, label_font),
+                None => show_centered(cr, name, label_font, on_label, colors.ink),
+            }
+        },
+    )
+}
+
+/// The add button's plus, over the wallpaper's picture dimmed.
+fn draw_add_plus(size: Size<i32, Logical>) -> Option<Picture> {
+    draw(size.w, size.h, |cr| {
+        cr.set_source_rgba(0.0, 0.0, 0.0, ADD_DIM);
+        let _ = cr.paint();
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.set_line_width(1.75);
+        let (x, y, arm) = (f64::from(size.w) / 2.0, f64::from(size.h) / 2.0, 9.0);
+        cr.move_to(x - arm, y);
+        cr.line_to(x + arm, y);
+        cr.move_to(x, y - arm);
+        cr.line_to(x, y + arm);
+        let _ = cr.stroke();
+    })
+}
+
+/// A dark disc with a cross, as the Mac shows on a desktop to take it away.
+fn draw_close(colors: &BarColors) -> Option<Picture> {
+    draw(CLOSE_SIZE, CLOSE_SIZE, |cr| {
+        let radius = f64::from(CLOSE_SIZE) / 2.0;
+        cr.arc(radius, radius, radius - 0.5, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+        let _ = cr.fill();
+        cr.set_source_rgb(colors.on_ink.0, colors.on_ink.1, colors.on_ink.2);
+        cr.set_line_width(1.75);
+        let arm = radius * 0.4;
+        cr.move_to(radius - arm, radius - arm);
+        cr.line_to(radius + arm, radius + arm);
+        cr.move_to(radius + arm, radius - arm);
+        cr.line_to(radius - arm, radius + arm);
+        let _ = cr.stroke();
+    })
+}
+
 pub struct Overview {
     started: Instant,
     pub(crate) closing: bool,
@@ -553,6 +686,93 @@ impl Overview {
         let linear = (self.started.elapsed().as_secs_f64() / DURATION.as_secs_f64()).min(1.0);
         let linear = if self.closing { 1.0 - linear } else { linear };
         linear * linear * (3.0 - 2.0 * linear)
+    }
+
+    /// Whether the desktops' bar is opening up or closing, with the pointer at `pos`.
+    fn update_expanding(
+        &mut self,
+        pos: Point<f64, Logical>,
+        output: Rectangle<i32, Logical>,
+        settled: bool,
+        dragging: bool,
+    ) {
+        let y = pos.y - f64::from(output.loc.y);
+        // With the applications shown in the overview, the bar stays open over them; shown
+        // any other way, it is not there.
+        let apps = self.apps.as_ref();
+        if self.closing || apps.is_some_and(|apps| apps.style() != crate::config::AppsView::Overview) {
+            self.expanding = false;
+        } else if dragging
+            || self.renaming.is_some()
+            || self.desktop_drag.as_ref().is_some_and(|drag| drag.moving)
+            || (settled && y < f64::from(MENU_BAR_HEIGHT))
+        {
+            self.expanding = true;
+        } else if let Some(apps) = apps {
+            // Over the applications it opens up once they have mostly come in.
+            self.expanding = apps.shown_for().is_some_and(|shown| shown >= BAR_AFTER_APPS);
+        } else if y > f64::from(expanded_height(output) + 8) || !settled {
+            self.expanding = false;
+        }
+    }
+
+    /// Swings the desktops' bar on toward open or closed, and glides each desktop's picture
+    /// along it toward its place, by the time since the last frame.
+    fn move_bar(&mut self, animations: bool) {
+        let now = Instant::now();
+        let seconds = now.duration_since(self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        let (goal, rate) = if self.expanding {
+            (1.0, BAR_OPEN_RATE)
+        } else {
+            (0.0, BAR_CLOSE_RATE)
+        };
+        if animations {
+            // A frame late by much is not taken as a jump.
+            let seconds = seconds.min(0.05);
+            let (swing, speed) = (&mut self.swing, &mut self.expansion_speed);
+            if self.expanding {
+                crate::motion::swing(swing, speed, goal, rate, BAR_OPEN_DAMPING, seconds);
+            } else {
+                crate::motion::settle(swing, speed, goal, rate, seconds);
+            }
+        }
+        if !animations || ((self.swing - goal).abs() < 0.002 && self.expansion_speed.abs() < 0.05) {
+            (self.swing, self.expansion_speed) = (goal, 0.0);
+        }
+        self.swing = self.swing.max(0.0);
+        self.expansion = self.swing.min(1.0);
+
+        for ((x, speed, _), place) in self.glides.iter_mut().zip(&self.bar.thumbnails) {
+            let goal = f64::from(place.loc.x);
+            if animations && seconds < 0.1 {
+                crate::motion::settle(x, speed, goal, BAR_GLIDE_RATE, seconds);
+            }
+            if !animations || seconds >= 0.1 || ((*x - goal).abs() < 0.3 && speed.abs() < 1.0) {
+                (*x, *speed) = (goal, 0.0);
+            }
+        }
+    }
+
+    /// A window being dragged follows the pointer, and shrinks over the bar.
+    fn follow_drag(&mut self, pointer: Option<Point<f64, Logical>>, output: Option<Rectangle<i32, Logical>>) {
+        if let (Some(drag), Some(pos)) = (self.drag.as_ref().filter(|drag| drag.moving), pointer) {
+            if let Some(slot) = self.slots.get_mut(drag.slot) {
+                let over_bar =
+                    output.is_some_and(|output| pos.y < f64::from(output.loc.y + expanded_height(output)));
+                let size = if over_bar {
+                    let height = DRAGGED_OVER_BAR_WIDTH * slot.to.size.h / slot.to.size.w.max(1);
+                    Size::from((DRAGGED_OVER_BAR_WIDTH, height.max(1)))
+                } else {
+                    slot.now.size
+                };
+                let loc = Point::from((
+                    pos.x - drag.grab.0 * f64::from(size.w),
+                    pos.y - drag.grab.1 * f64::from(size.h),
+                ));
+                slot.now = Rectangle::new(loc.to_i32_round(), size);
+            }
+        }
     }
 }
 
@@ -826,45 +1046,7 @@ impl Nekoland {
         let expanded_height = expanded_height(output);
         let font = text::font("Medium 10");
 
-        // The strip, where the menu bar was: names in a row, centered.
-        let widths: Vec<i32> = names
-            .iter()
-            .map(|name| text_size(name, &font).0 + NAME_PADDING * 2)
-            .collect();
-        let row: i32 = widths.iter().sum::<i32>() + NAME_GAP * (count as i32 - 1).max(0);
-        let active_at: i32 = widths.iter().take(active).map(|width| width + NAME_GAP).sum();
-        let active_width = widths.get(active).copied().unwrap_or(0);
-        let mut strip_items = Vec::with_capacity(count + 1);
-        let strip = draw(output.size.w, MENU_BAR_HEIGHT, |cr| {
-            let mut x = strip_start(output.size.w, row, active_at, active_width);
-            for (index, (name, width)) in names.iter().zip(&widths).enumerate() {
-                let pill = Rectangle::new(
-                    Point::from((x, (MENU_BAR_HEIGHT - NAME_PILL) / 2)),
-                    Size::from((*width, NAME_PILL)),
-                );
-                let ink = if index == active {
-                    colors.fill_pill(cr, pill);
-                    colors.on_ink
-                } else {
-                    colors.ink
-                };
-                show_centered(cr, name, &font, pill, ink);
-                strip_items.push(BarItem {
-                    rect: Rectangle::new(output.loc + pill.loc, pill.size),
-                    action: BarAction::Switch(index),
-                });
-                x += width + NAME_GAP;
-            }
-            let plus = Rectangle::new(
-                Point::from((output.size.w - MENU_BAR_HEIGHT - 8, 0)),
-                Size::from((MENU_BAR_HEIGHT, MENU_BAR_HEIGHT)),
-            );
-            colors.draw_plus(cr, plus, 12.0);
-            strip_items.push(BarItem {
-                rect: Rectangle::new(output.loc + plus.loc, plus.size),
-                action: BarAction::Add,
-            });
-        });
+        let (strip, strip_items) = draw_strip(output, &names, active, &colors, &font);
 
         // Opened up: the pictures with their names, each centered top to bottom, and the add
         // button at the right end, a smaller picture of the wallpaper under a plus.
@@ -894,41 +1076,12 @@ impl Nekoland {
                 Point::from((x, top + tile_height + 4)),
                 Size::from((tile_width, label_height - 4)),
             );
-            // Behind the live picture, which is drawn over it.
-            let on_frame = Rectangle::new(Point::from((FRAME_MARGIN, FRAME_MARGIN)), tile.size);
-            frames.extend(draw(
-                tile_width + FRAME_MARGIN * 2,
-                tile_height + label_height + FRAME_MARGIN * 2,
-                |cr| {
-                    colors.fill_tile(cr, on_frame);
-                    if let Some(wallpaper) = &own_wallpapers[index] {
-                        let _ = cr.save();
-                        text::rounded_rectangle(
-                            cr,
-                            f64::from(on_frame.loc.x),
-                            f64::from(on_frame.loc.y),
-                            f64::from(on_frame.size.w),
-                            f64::from(on_frame.size.h),
-                            6.0,
-                        );
-                        cr.clip();
-                        let _ = cr.set_source_surface(wallpaper, f64::from(on_frame.loc.x), f64::from(on_frame.loc.y));
-                        let _ = cr.paint();
-                        let _ = cr.restore();
-                    }
-                    if index == active {
-                        colors.ring(cr, on_frame);
-                    }
-                    let on_label = Rectangle::new(
-                        Point::from((FRAME_MARGIN, FRAME_MARGIN + tile_height + 4)),
-                        label.size,
-                    );
-                    match renaming.as_ref().filter(|(at, ..)| *at == index) {
-                        Some((_, typed, chosen)) => colors.field(cr, on_label, typed, *chosen, &label_font),
-                        None => show_centered(cr, name, &label_font, on_label, colors.ink),
-                    }
-                },
-            ));
+            let typed = (renaming.as_ref())
+                .filter(|(at, ..)| *at == index)
+                .map(|(_, typed, chosen)| (typed.as_str(), *chosen));
+            let wallpaper = own_wallpapers[index].as_ref();
+            let sizes = (tile.size, label_height);
+            frames.extend(draw_frame(&colors, sizes, wallpaper, index == active, name, typed, &label_font));
             thumbnails.push(Rectangle::new(output.loc + tile.loc, tile.size));
             expanded_items.push(BarItem {
                 rect: Rectangle::new(output.loc + tile.loc, tile.size),
@@ -946,39 +1099,14 @@ impl Nekoland {
             output.loc + Point::from((output.size.w - add_size.w - ADD_MARGIN, top + (tile_height - add_size.h) / 2)),
             add_size,
         );
-        let plus = draw(add.size.w, add.size.h, |cr| {
-            cr.set_source_rgba(0.0, 0.0, 0.0, ADD_DIM);
-            let _ = cr.paint();
-            cr.set_source_rgb(1.0, 1.0, 1.0);
-            cr.set_line_width(1.75);
-            let (x, y, arm) = (f64::from(add.size.w) / 2.0, f64::from(add.size.h) / 2.0, 9.0);
-            cr.move_to(x - arm, y);
-            cr.line_to(x + arm, y);
-            cr.move_to(x, y - arm);
-            cr.line_to(x, y + arm);
-            let _ = cr.stroke();
-        });
+        let plus = draw_add_plus(add.size);
         // First, over desktops scrolled under it.
         expanded_items.insert(0, BarItem {
             rect: add,
             action: BarAction::Add,
         });
 
-        // A dark disc with a cross, as the Mac shows on a desktop to take it away.
-        let close = draw(CLOSE_SIZE, CLOSE_SIZE, |cr| {
-            let radius = f64::from(CLOSE_SIZE) / 2.0;
-            cr.arc(radius, radius, radius - 0.5, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
-            let _ = cr.fill();
-            cr.set_source_rgb(colors.on_ink.0, colors.on_ink.1, colors.on_ink.2);
-            cr.set_line_width(1.75);
-            let arm = radius * 0.4;
-            cr.move_to(radius - arm, radius - arm);
-            cr.line_to(radius + arm, radius + arm);
-            cr.move_to(radius + arm, radius - arm);
-            cr.line_to(radius - arm, radius + arm);
-            let _ = cr.stroke();
-        });
+        let close = draw_close(&colors);
 
         SpacesBar {
             area: output,
@@ -1274,58 +1402,9 @@ impl Nekoland {
         // The bar opens up when the pointer comes onto the strip or a window is dragged, and
         // closes when the pointer leaves the opened-up bar.
         if let (Some(pos), Some(output)) = (pointer, output) {
-            let y = pos.y - f64::from(output.loc.y);
-            // With the applications shown in the overview, the bar stays open over them; shown
-            // any other way, it is not there.
-            let apps = overview.apps.as_ref();
-            if overview.closing || apps.is_some_and(|apps| apps.style() != crate::config::AppsView::Overview) {
-                overview.expanding = false;
-            } else if dragging
-                || overview.renaming.is_some()
-                || overview.desktop_drag.as_ref().is_some_and(|drag| drag.moving)
-                || (settled && y < f64::from(MENU_BAR_HEIGHT))
-            {
-                overview.expanding = true;
-            } else if let Some(apps) = apps {
-                // Over the applications it opens up once they have mostly come in.
-                overview.expanding = apps.shown_for().is_some_and(|shown| shown >= BAR_AFTER_APPS);
-            } else if y > f64::from(expanded_height(output) + 8) || !settled {
-                overview.expanding = false;
-            }
+            overview.update_expanding(pos, output, settled, dragging);
         }
-        let now = Instant::now();
-        let seconds = now.duration_since(overview.last_tick).as_secs_f64();
-        overview.last_tick = now;
-        let (goal, rate) = if overview.expanding {
-            (1.0, BAR_OPEN_RATE)
-        } else {
-            (0.0, BAR_CLOSE_RATE)
-        };
-        if self.config.animations {
-            // A frame late by much is not taken as a jump.
-            let seconds = seconds.min(0.05);
-            let (swing, speed) = (&mut overview.swing, &mut overview.expansion_speed);
-            if overview.expanding {
-                crate::motion::swing(swing, speed, goal, rate, BAR_OPEN_DAMPING, seconds);
-            } else {
-                crate::motion::settle(swing, speed, goal, rate, seconds);
-            }
-        }
-        if !self.config.animations || ((overview.swing - goal).abs() < 0.002 && overview.expansion_speed.abs() < 0.05) {
-            (overview.swing, overview.expansion_speed) = (goal, 0.0);
-        }
-        overview.swing = overview.swing.max(0.0);
-        overview.expansion = overview.swing.min(1.0);
-
-        for ((x, speed, _), place) in overview.glides.iter_mut().zip(&overview.bar.thumbnails) {
-            let goal = f64::from(place.loc.x);
-            if self.config.animations && seconds < 0.1 {
-                crate::motion::settle(x, speed, goal, BAR_GLIDE_RATE, seconds);
-            }
-            if !self.config.animations || seconds >= 0.1 || ((*x - goal).abs() < 0.3 && speed.abs() < 1.0) {
-                (*x, *speed) = (goal, 0.0);
-            }
-        }
+        overview.move_bar(self.config.animations);
 
         // The windows make room as the bar opens up; under the applications, whose glass
         // they show through blurred, they stay where they are.
@@ -1335,24 +1414,7 @@ impl Nekoland {
             let target = lerp(slot.to, slot.to_open, open);
             slot.now = lerp(slot.from, target, spread);
         }
-        // A window being dragged follows the pointer, and shrinks over the bar.
-        if let (Some(drag), Some(pos)) = (overview.drag.as_ref().filter(|drag| drag.moving), pointer) {
-            if let Some(slot) = overview.slots.get_mut(drag.slot) {
-                let over_bar =
-                    output.is_some_and(|output| pos.y < f64::from(output.loc.y + expanded_height(output)));
-                let size = if over_bar {
-                    let height = DRAGGED_OVER_BAR_WIDTH * slot.to.size.h / slot.to.size.w.max(1);
-                    Size::from((DRAGGED_OVER_BAR_WIDTH, height.max(1)))
-                } else {
-                    slot.now.size
-                };
-                let loc = Point::from((
-                    pos.x - drag.grab.0 * f64::from(size.w),
-                    pos.y - drag.grab.1 * f64::from(size.h),
-                ));
-                slot.now = Rectangle::new(loc.to_i32_round(), size);
-            }
-        }
+        overview.follow_drag(pointer, output);
 
         overview.hovered = pointer.filter(|_| settled && !dragging).and_then(|pos| {
             overview

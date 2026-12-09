@@ -123,6 +123,11 @@ const WIDGET_NAMES: [(&str, &str); 15] = [
     ("icon", "圖示"),
 ];
 
+/// The kinds of widget that can show the reading's name, and those drawn in a colour.
+const LABELLED: [&str; 8] =
+    ["mini", "line_chart", "bar_chart", "cores", "pie_chart", "tachometer", "ring", "network_chart"];
+const COLORED: [&str; 9] =
+    ["mini", "line_chart", "bar_chart", "cores", "pie_chart", "tachometer", "ring", "memory", "sensors"];
 const COLORS: [&str; 2] = ["alert", "mono"];
 const FRAMES: [&str; 3] = ["none", "box", "frame"];
 const SCALES: [&str; 4] = ["linear", "square", "cube", "log"];
@@ -250,7 +255,47 @@ fn reading_page(config: &Config, reading: &'static Reading) -> adw::PreferencesP
     if reading.key == "sensors" {
         bar.add(&shown_sensors_row(config));
     }
+    let read = read_group(config, reading);
 
+    let panel = group("面板");
+    panel.add(&integer_choice_row(
+        config,
+        "圖表筆數",
+        key("history"),
+        (&PANEL_HISTORY, &["60", "120", "180", "300"]),
+        60,
+    ));
+    match reading.key {
+        "cpu" => panel.add(&switch_row(config, "核心", "stats_cpu_cores")),
+        "disk" => {
+            panel.add(&choice_row(
+                config,
+                "圖表縮放",
+                "stats_disk_chart_scale",
+                &SCALES,
+                &SCALE_NAMES,
+            ));
+            panel.add(&switch_row(config, "SMART", "stats_disk_smart"));
+        }
+        "network" => {
+            panel.add(&choice_row(
+                config,
+                "圖表縮放",
+                "stats_network_chart_scale",
+                &SCALES,
+                &SCALE_NAMES,
+            ));
+            panel.add(&switch_row(config, "上傳在前", "stats_network_reverse"));
+        }
+        _ => {}
+    }
+    let alerts = alerts_group(config, reading);
+    page_of_groups(&[bar, read, panel, alerts])
+}
+
+/// How often the reading is read, and what of, as its kind has it.
+fn read_group(config: &Config, reading: &'static Reading) -> adw::PreferencesGroup {
+    let key = |name: &str| key_of(reading, name);
     let read = group("");
     read.add(&integer_choice_row(
         config,
@@ -327,40 +372,12 @@ fn reading_page(config: &Config, reading: &'static Reading) -> adw::PreferencesP
         "sensors" if has_fan_control() => read.add(&switch_row(config, "風扇控制", "stats_fan_control")),
         _ => {}
     }
+    read
+}
 
-    let panel = group("面板");
-    panel.add(&integer_choice_row(
-        config,
-        "圖表筆數",
-        key("history"),
-        (&PANEL_HISTORY, &["60", "120", "180", "300"]),
-        60,
-    ));
-    match reading.key {
-        "cpu" => panel.add(&switch_row(config, "核心", "stats_cpu_cores")),
-        "disk" => {
-            panel.add(&choice_row(
-                config,
-                "圖表縮放",
-                "stats_disk_chart_scale",
-                &SCALES,
-                &SCALE_NAMES,
-            ));
-            panel.add(&switch_row(config, "SMART", "stats_disk_smart"));
-        }
-        "network" => {
-            panel.add(&choice_row(
-                config,
-                "圖表縮放",
-                "stats_network_chart_scale",
-                &SCALES,
-                &SCALE_NAMES,
-            ));
-            panel.add(&switch_row(config, "上傳在前", "stats_network_reverse"));
-        }
-        _ => {}
-    }
-
+/// The notices the reading gives, as its kind has them.
+fn alerts_group(config: &Config, reading: &'static Reading) -> adw::PreferencesGroup {
+    let key = |name: &str| key_of(reading, name);
     let alerts = group("通知");
     let usage = |title: &str, name: &str| {
         integer_choice_row(config, title, key(name), (&USAGE_ALERTS, &USAGE_ALERT_NAMES), 0)
@@ -399,7 +416,7 @@ fn reading_page(config: &Config, reading: &'static Reading) -> adw::PreferencesP
         }
         _ => sensor_alert_rows(config, &alerts),
     }
-    page_of_groups(&[bar, read, panel, alerts])
+    alerts
 }
 
 /// The mounted filesystems of disks, by where they are mounted, the root's left to its own choice.
@@ -521,7 +538,7 @@ impl WidgetList {
     }
     /// The rows of one widget's options, as its kind has them.
     fn options(&self, kind: &str, widget: &toml::Table, index: usize) -> Vec<gtk::Widget> {
-        let update = {
+        let update: Rc<dyn Fn(&str, toml::Value)> = {
             let list = self.clone();
             Rc::new(move |field: &str, value: toml::Value| {
                 if let Some(widget) = list.widgets.borrow_mut().get_mut(index) {
@@ -564,57 +581,16 @@ impl WidgetList {
             });
             row.upcast::<gtk::Widget>()
         };
-        let labelled = [
-            "mini",
-            "line_chart",
-            "bar_chart",
-            "cores",
-            "pie_chart",
-            "tachometer",
-            "ring",
-            "network_chart",
-        ];
-        let colored = [
-            "mini",
-            "line_chart",
-            "bar_chart",
-            "cores",
-            "pie_chart",
-            "tachometer",
-            "ring",
-            "memory",
-            "sensors",
-        ];
         let speeds = matches!(reading.key, "disk" | "network");
-        if labelled.contains(&kind) {
+        if LABELLED.contains(&kind) {
             options.push(switch("名稱", "label", true));
         }
-        if colored.contains(&kind) {
+        if COLORED.contains(&kind) {
             options.push(choice("顏色", "color", &COLORS, &["警示色", "單色"]));
         }
         if matches!(kind, "line_chart" | "network_chart") {
             options.push(choice("背景", "frame", &FRAMES, &["無", "底色", "外框"]));
-            let current = widget
-                .get("history")
-                .and_then(toml::Value::as_integer)
-                .unwrap_or(24);
-            let row = adw::ComboRow::builder()
-                .title("筆數")
-                .model(&gtk::StringList::new(&["12", "24", "36", "48", "60"]))
-                .selected(
-                    WIDGET_HISTORY
-                        .iter()
-                        .position(|count| *count == current)
-                        .unwrap_or(1) as u32,
-                )
-                .build();
-            let update = update.clone();
-            row.connect_selected_notify(move |row| {
-                if let Some(count) = WIDGET_HISTORY.get(row.selected() as usize) {
-                    update("history", (*count).into());
-                }
-            });
-            options.push(row.upcast());
+            options.push(history_row(widget, update.clone()).upcast());
         }
         if kind == "line_chart" && !speeds {
             options.push(switch("數值", "value", false));
@@ -650,6 +626,30 @@ impl WidgetList {
         }
         options
     }
+}
+
+/// How many readings a chart widget draws, given to `update` as its `history`.
+fn history_row(widget: &toml::Table, update: Rc<dyn Fn(&str, toml::Value)>) -> adw::ComboRow {
+    let current = widget
+        .get("history")
+        .and_then(toml::Value::as_integer)
+        .unwrap_or(24);
+    let row = adw::ComboRow::builder()
+        .title("筆數")
+        .model(&gtk::StringList::new(&["12", "24", "36", "48", "60"]))
+        .selected(
+            WIDGET_HISTORY
+                .iter()
+                .position(|count| *count == current)
+                .unwrap_or(1) as u32,
+        )
+        .build();
+    row.connect_selected_notify(move |row| {
+        if let Some(count) = WIDGET_HISTORY.get(row.selected() as usize) {
+            update("history", (*count).into());
+        }
+    });
+    row
 }
 
 /// The reading's widgets, and a row that adds one, in the group of its bar.

@@ -578,7 +578,7 @@ fn display_identity(target: &Target) -> (String, Option<String>) {
         Target::All => None,
         Target::Display(name) => Some(name.as_str()),
     };
-    crate::edid::connector(name).map_or(("顯示器".into(), None), |connector| crate::edid::identity(&connector))
+    crate::edid::connector(name).map_or_else(|| ("顯示器".into(), None), |connector| crate::edid::identity(&connector))
 }
 
 /// A display as `nekoland msg displays` tells it: where it is on the desktop, in points, and

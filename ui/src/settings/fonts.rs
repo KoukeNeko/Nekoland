@@ -31,7 +31,7 @@ pub(crate) fn font_row(
     let title = format!("{title}字型");
     row.connect_activated(move |row| {
         let applied = font.borrow().clone();
-        font_picker(row, &title, mono, applied, apply.clone());
+        font_picker(row, &title, mono, applied, &apply);
     });
     row
 }
@@ -43,7 +43,7 @@ pub(crate) fn font_picker(
     title: &str,
     mono: bool,
     applied: gtk::pango::FontDescription,
-    apply: Rc<dyn Fn(&gtk::pango::FontDescription)>,
+    apply: &Rc<dyn Fn(&gtk::pango::FontDescription)>,
 ) {
     use gtk::pango::{self, prelude::*};
     let applied = Rc::new(RefCell::new(applied));
@@ -75,6 +75,66 @@ pub(crate) fn font_picker(
         }
     };
 
+    let (preview, show) = font_preview(mono, &applied.borrow());
+    let rows = Rc::new(family_rows(&list, &context, &families, &applied.borrow()));
+    let (search, tools) = font_search(&list, &rows, mono);
+    let (face_line, fill_faces, set_font) = face_and_size(mono, &applied, &size, &rows, apply, &show);
+
+    list.connect_row_selected(glib::clone!(
+        #[strong]
+        rows,
+        #[strong]
+        show,
+        #[strong]
+        font_for,
+        move |_, row| {
+            if let Some((family, ..)) = row.and_then(|row| rows.get(row.index() as usize)) {
+                show(&font_for(family));
+            }
+        }
+    ));
+    list.connect_row_activated(glib::clone!(
+        #[strong]
+        rows,
+        move |_, row| {
+            let Some((family, ..)) = rows.get(row.index() as usize) else {
+                return;
+            };
+            set_font(font_for(family));
+            for (other, _, check) in rows.iter() {
+                check.set_visible(other.name() == family.name());
+            }
+            if mono {
+                fill_faces();
+            }
+        }
+    ));
+
+    let dialog = picker_dialog(title, &[preview.upcast_ref(), face_line.upcast_ref(), tools.upcast_ref()], &list);
+    search.set_key_capture_widget(Some(&dialog));
+    dialog.present(Some(parent));
+    // Focus, which scrolls to the row, takes once the dialog is shown.
+    let applied_name = applied.borrow().family().map(|family| family.to_string());
+    let index = rows
+        .iter()
+        .position(|(family, ..)| Some(family.name().to_string()) == applied_name);
+    glib::idle_add_local_once(move || {
+        if let Some(row) = index.and_then(|index| list.row_at_index(index as i32)) {
+            list.select_row(Some(&row));
+            row.grab_focus();
+        }
+    });
+}
+
+/// The families of the font picker, each with whether it writes Chinese and its check mark.
+type FamilyRows = Rc<Vec<(gtk::pango::FontFamily, bool, gtk::Image)>>;
+
+/// The font picker's preview, two pages of Nekoland's own text in `applied`, and what shows
+/// another font on it.
+fn font_preview(
+    mono: bool,
+    applied: &gtk::pango::FontDescription,
+) -> (gtk::Stack, Rc<dyn Fn(&gtk::pango::FontDescription)>) {
     let preview = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .transition_duration(120)
@@ -83,26 +143,41 @@ pub(crate) fn font_picker(
     let pages = [preview_page(mono), preview_page(mono)];
     for (page, labels) in &pages {
         preview.add_child(page);
-        labels.iter().for_each(|label| write_in(label, &applied.borrow()));
+        for label in labels {
+            write_in(label, applied);
+        }
     }
     // The page out of sight takes the font, then fades in over the other.
-    let show = Rc::new(glib::clone!(
+    let show: Rc<dyn Fn(&gtk::pango::FontDescription)> = Rc::new(glib::clone!(
         #[weak]
         preview,
-        move |font: &pango::FontDescription| {
+        move |font: &gtk::pango::FontDescription| {
             let shown = preview.visible_child();
             let (page, labels) = if shown.as_ref() == Some(pages[0].0.upcast_ref()) {
                 &pages[1]
             } else {
                 &pages[0]
             };
-            labels.iter().for_each(|label| write_in(label, font));
+            for label in labels {
+                write_in(label, font);
+            }
             preview.set_visible_child(page);
         }
     ));
+    (preview, show)
+}
 
+/// A row in `list` for each family that can write a name, in itself, with a check on the one
+/// `applied` has; gives the families as the rows are.
+fn family_rows(
+    list: &gtk::ListBox,
+    context: &gtk::pango::Context,
+    families: &[gtk::pango::FontFamily],
+    applied: &gtk::pango::FontDescription,
+) -> Vec<(gtk::pango::FontFamily, bool, gtk::Image)> {
+    use gtk::pango::{self, prelude::*};
     let mut rows = Vec::new();
-    for family in &families {
+    for family in families {
         let name = family.name();
         let mut own = pango::FontDescription::new();
         own.set_family(&name);
@@ -129,7 +204,7 @@ pub(crate) fn font_picker(
             .build();
         let check = gtk::Image::builder()
             .icon_name("object-select-symbolic")
-            .visible(applied.borrow().family().as_deref() == Some(name.as_str()))
+            .visible(applied.family().as_deref() == Some(name.as_str()))
             .build();
         let line = gtk::Box::builder()
             .spacing(8)
@@ -142,7 +217,6 @@ pub(crate) fn font_picker(
         list.append(&line);
         rows.push((family.clone(), chinese, check));
     }
-    let rows = Rc::new(rows);
     list.set_placeholder(Some(
         &gtk::Label::builder()
             .label("沒有符合的字型")
@@ -151,7 +225,13 @@ pub(crate) fn font_picker(
             .margin_bottom(24)
             .build(),
     ));
+    rows
+}
 
+/// The search over the families, with the choice of those writing Chinese but for monospace
+/// ones; gives the search and the line it is in.
+fn font_search(list: &gtk::ListBox, rows: &FamilyRows, mono: bool) -> (gtk::SearchEntry, gtk::Box) {
+    use gtk::pango::prelude::*;
     let search = gtk::SearchEntry::builder()
         .placeholder_text("搜尋")
         .hexpand(true)
@@ -197,13 +277,25 @@ pub(crate) fn font_picker(
         );
         tools.append(&only);
     }
+    (search, tools)
+}
 
-    // The monospace font's face, among its family's, and its size.
+/// The monospace font's face, among its family's, and its size: the line choosing them, what
+/// lists the faces of the family applied, and what sets a font, applying and showing it.
+fn face_and_size(
+    mono: bool,
+    applied: &Rc<RefCell<gtk::pango::FontDescription>>,
+    size: &Rc<Cell<i32>>,
+    rows: &FamilyRows,
+    apply: &Rc<dyn Fn(&gtk::pango::FontDescription)>,
+    show: &Rc<dyn Fn(&gtk::pango::FontDescription)>,
+) -> (gtk::Box, Rc<dyn Fn()>, Rc<dyn Fn(gtk::pango::FontDescription)>) {
+    use gtk::pango::{self, prelude::*};
     let faces = Rc::new(RefCell::new(Vec::<pango::FontFace>::new()));
     let face_names = gtk::StringList::new(&[]);
     let face = gtk::DropDown::builder().model(&face_names).build();
     let filling = Rc::new(Cell::new(false));
-    let fill_faces = Rc::new(glib::clone!(
+    let fill_faces: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[strong]
         faces,
         #[strong]
@@ -236,7 +328,7 @@ pub(crate) fn font_picker(
     ));
     let points = gtk::SpinButton::with_range(6.0, 72.0, 1.0);
     points.set_value(f64::from(size.get() / pango::SCALE));
-    let set_font = Rc::new(glib::clone!(
+    let set_font: Rc<dyn Fn(pango::FontDescription)> = Rc::new(glib::clone!(
         #[strong]
         applied,
         #[strong]
@@ -262,7 +354,7 @@ pub(crate) fn font_picker(
             let Some(chosen) = faces
                 .borrow()
                 .get(face.selected() as usize)
-                .map(|one| one.describe())
+                .map(FontFaceExt::describe)
             else {
                 return;
             };
@@ -294,37 +386,11 @@ pub(crate) fn font_picker(
     if mono {
         fill_faces();
     }
+    (face_line, fill_faces, set_font)
+}
 
-    list.connect_row_selected(glib::clone!(
-        #[strong]
-        rows,
-        #[strong]
-        show,
-        #[strong]
-        font_for,
-        move |_, row| {
-            if let Some((family, ..)) = row.and_then(|row| rows.get(row.index() as usize)) {
-                show(&font_for(family));
-            }
-        }
-    ));
-    list.connect_row_activated(glib::clone!(
-        #[strong]
-        rows,
-        move |_, row| {
-            let Some((family, ..)) = rows.get(row.index() as usize) else {
-                return;
-            };
-            set_font(font_for(family));
-            for (other, _, check) in rows.iter() {
-                check.set_visible(other.name() == family.name());
-            }
-            if mono {
-                fill_faces();
-            }
-        }
-    ));
-
+/// The font picker's dialog: `parts` over the scrolled `list`.
+fn picker_dialog(title: &str, parts: &[&gtk::Widget], list: &gtk::ListBox) -> adw::Dialog {
     let body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(12)
@@ -333,40 +399,27 @@ pub(crate) fn font_picker(
         .margin_end(24)
         .margin_bottom(24)
         .build();
-    body.append(&preview);
-    body.append(&face_line);
-    body.append(&tools);
+    for part in parts {
+        body.append(*part);
+    }
     body.append(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .css_classes(["card"])
             .overflow(gtk::Overflow::Hidden)
-            .child(&list)
+            .child(list)
             .build(),
     );
     let view = adw::ToolbarView::new();
     view.add_top_bar(&adw::HeaderBar::new());
     view.set_content(Some(&body));
-    let dialog = adw::Dialog::builder()
+    adw::Dialog::builder()
         .title(title)
         .content_width(520)
         .content_height(640)
         .child(&view)
-        .build();
-    search.set_key_capture_widget(Some(&dialog));
-    dialog.present(Some(parent));
-    // Focus, which scrolls to the row, takes once the dialog is shown.
-    let applied_name = applied.borrow().family().map(|family| family.to_string());
-    let index = rows
-        .iter()
-        .position(|(family, ..)| Some(family.name().to_string()) == applied_name);
-    glib::idle_add_local_once(move || {
-        if let Some(row) = index.and_then(|index| list.row_at_index(index as i32)) {
-            list.select_row(Some(&row));
-            row.grab_focus();
-        }
-    });
+        .build()
 }
 
 /// A page of Nekoland's own text, for the font picker to show a font in, and its labels.

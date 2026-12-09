@@ -55,6 +55,8 @@ impl Entry {
         self.page.message()
     }
 
+    // Every tab has the terminal's icon so far, though the sidebar asks each tab for its own.
+    #[allow(clippy::unused_self)]
     fn icon(&self) -> &'static str {
         TERMINAL_ICON
     }

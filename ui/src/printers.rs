@@ -116,63 +116,7 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<PrintersPage>) {
     }
     for name in &names {
         let is_default = default.as_deref() == Some(name.as_str());
-        let mut subtitle = state(&states, name).unwrap_or("可使用").to_string();
-        if is_default {
-            subtitle = format!("預設 · {subtitle}");
-        }
-        let row = adw::ExpanderRow::builder()
-            .title(name.as_str())
-            .subtitle(subtitle.as_str())
-            .use_markup(false)
-            .build();
-        row.add_prefix(&gtk::Image::from_icon_name("printer-symbolic"));
-        if !is_default {
-            let make_default = adw::ActionRow::builder().title("設為預設").activatable(true).build();
-            let (name, refresh) = (name.clone(), refresh.clone());
-            // The person's own default, which needs no password; the system's stays as it was.
-            make_default.connect_activated(move |_| {
-                run("lpoptions", &["-d", &name]);
-                refresh();
-            });
-            row.add_row(&make_default);
-        }
-        let test = adw::ActionRow::builder().title("列印測試頁").activatable(true).build();
-        let printer = name.clone();
-        test.connect_activated(glib::clone!(
-            #[strong]
-            refresh,
-            move |row| {
-                if output("lp", &["-d", &printer, TEST_PAGE]).is_none() {
-                    alert::notice(row, "無法列印測試頁", None);
-                }
-                refresh();
-            }
-        ));
-        row.add_row(&test);
-        // Only a queue made on this computer can be removed; one CUPS found comes back.
-        if state(&states, name).is_some() {
-            let remove = adw::ActionRow::builder().title("移除印表機").activatable(true).build();
-            remove.add_css_class("error");
-            let (name, refresh) = (name.clone(), refresh.clone());
-            remove.connect_activated(glib::clone!(
-                #[weak]
-                page,
-                move |_| {
-                    let (name, refresh) = (name.clone(), refresh.clone());
-                    let parent = page.clone();
-                    alert::confirm(&parent, &format!("移除「{name}」？"), None, "移除", move || {
-                        as_root("移除印表機", &["lpadmin", "-x", &name], None, move |worked| {
-                            if !worked {
-                                alert::notice(&page, "無法移除印表機", Some("請確認密碼正確後再試一次。"));
-                            }
-                            refresh();
-                        });
-                    });
-                }
-            ));
-            row.add_row(&remove);
-        }
-        printers.add(&row);
+        printers.add(&printer_row(page, name, is_default, &states, &refresh));
     }
     page.add(&printers);
 
@@ -198,6 +142,68 @@ fn fill(page: &adw::PreferencesPage, shown: &Rc<PrintersPage>) {
     }
     page.add(&queue);
     shown.groups.replace(vec![printers, queue]);
+}
+
+/// A printer's row, which opens to make it the default, print a test page, or remove it;
+/// `states` is what `lpstat -p` said.
+fn printer_row(page: &adw::PreferencesPage, name: &str, is_default: bool, states: &str, refresh: &Rc<dyn Fn()>) -> adw::ExpanderRow {
+    let mut subtitle = state(states, name).unwrap_or("可使用").to_string();
+    if is_default {
+        subtitle = format!("預設 · {subtitle}");
+    }
+    let row = adw::ExpanderRow::builder()
+        .title(name)
+        .subtitle(subtitle.as_str())
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk::Image::from_icon_name("printer-symbolic"));
+    if !is_default {
+        let make_default = adw::ActionRow::builder().title("設為預設").activatable(true).build();
+        let (name, refresh) = (name.to_owned(), refresh.clone());
+        // The person's own default, which needs no password; the system's stays as it was.
+        make_default.connect_activated(move |_| {
+            run("lpoptions", &["-d", &name]);
+            refresh();
+        });
+        row.add_row(&make_default);
+    }
+    let test = adw::ActionRow::builder().title("列印測試頁").activatable(true).build();
+    let printer = name.to_owned();
+    test.connect_activated(glib::clone!(
+        #[strong]
+        refresh,
+        move |row| {
+            if output("lp", &["-d", &printer, TEST_PAGE]).is_none() {
+                alert::notice(row, "無法列印測試頁", None);
+            }
+            refresh();
+        }
+    ));
+    row.add_row(&test);
+    // Only a queue made on this computer can be removed; one CUPS found comes back.
+    if state(states, name).is_some() {
+        let remove = adw::ActionRow::builder().title("移除印表機").activatable(true).build();
+        remove.add_css_class("error");
+        let (name, refresh) = (name.to_owned(), refresh.clone());
+        remove.connect_activated(glib::clone!(
+            #[weak]
+            page,
+            move |_| {
+                let (name, refresh) = (name.clone(), refresh.clone());
+                let parent = page.clone();
+                alert::confirm(&parent, &format!("移除「{name}」？"), None, "移除", move || {
+                    as_root("移除印表機", &["lpadmin", "-x", &name], None, move |worked| {
+                        if !worked {
+                            alert::notice(&page, "無法移除印表機", Some("請確認密碼正確後再試一次。"));
+                        }
+                        refresh();
+                    });
+                });
+            }
+        ));
+        row.add_row(&remove);
+    }
+    row
 }
 
 /// Adds a network printer by its address, as IPP Everywhere, which needs no driver.

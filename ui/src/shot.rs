@@ -131,7 +131,7 @@ fn add_app_actions(app: &adw::Application) {
     };
     action("history", history_window);
     action("prefs", |app| {
-        prefs_dialog(app.active_window().as_ref().map(|w| w.upcast_ref()), None);
+        prefs_dialog(app.active_window().as_ref().map(glib::prelude::Cast::upcast_ref), None);
     });
     for (name, accels) in [
         ("win.copy", &["<Control>c"][..]),
@@ -196,13 +196,13 @@ fn run(app: &adw::Application, command: &str, rest: &[String]) {
             Some(Err(err)) => failed(&err),
             None => failed("沒有指定檔案"),
         },
-        "edit" => match path
-            .as_deref()
-            .or(output::history().first().map(|(entry, _)| entry.as_path()))
-        {
-            Some(entry) => open_entry(app, entry),
-            None => history_window(app),
-        },
+        "edit" => {
+            let history = output::history();
+            match path.as_deref().or_else(|| history.first().map(|(entry, _)| entry.as_path())) {
+                Some(entry) => open_entry(app, entry),
+                None => history_window(app),
+            }
+        }
         "thumbnail" => match path {
             Some(entry) => thumbnail::show(app, entry, rest.get(1).map(PathBuf::from)),
             None => failed("沒有指定截圖"),
@@ -239,7 +239,7 @@ fn choose(app: &adw::Application, mode: Mode, style: Style, hold: Hold) {
         let app = &app2;
         match choice {
             Choice::Area(Mode::Scroll, area) => scroll(app, area, hold.clone()),
-            Choice::Area(Mode::Ocr, area) => read_text(shown.crop(area), hold.clone()),
+            Choice::Area(Mode::Ocr, area) => read_text(&shown.crop(area), hold.clone()),
             Choice::Area(Mode::Record, area) => record::start(Some(area)),
             Choice::Area(_, area) => {
                 output::remember_area(area);
@@ -384,8 +384,8 @@ fn open_entry(app: &adw::Application, entry: &Path) {
 // ---- Text in a picture ----
 
 /// Reads the text out of an area and copies it.
-fn read_text(img: Img, hold: Hold) {
-    let Some(path) = output::scratch(&img, "ocr.png") else {
+fn read_text(img: &Img, hold: Hold) {
+    let Some(path) = output::scratch(img, "ocr.png") else {
         return failed("無法寫入暫存檔");
     };
     glib::spawn_future_local(async move {
@@ -680,51 +680,7 @@ fn pin_window(app: &adw::Application, path: &Path) {
         glib::Propagation::Stop
     });
     window.add_controller(scroll);
-
-    let actions = gio::SimpleActionGroup::new();
-    let add = |name: &str, f: Box<dyn Fn()>| {
-        let a = gio::SimpleAction::new(name, None);
-        a.connect_activate(move |_, _| f());
-        actions.add_action(&a);
-    };
-    let file = path.to_path_buf();
-    add(
-        "copy",
-        Box::new(move || {
-            if let Err(err) = Img::load(&file).and_then(|img| output::copy_image(&img)) {
-                eprintln!("nekoland-shot: {err}");
-            }
-        }),
-    );
-    let file = path.to_path_buf();
-    add("edit", Box::new(move || open_in_editor(&file)));
-    let (sz, win) = (size.clone(), window.clone());
-    add(
-        "actual",
-        Box::new(move || {
-            sz.set(1.0);
-            win.set_opacity(1.0);
-            win.set_default_size(w.round() as i32, h.round() as i32);
-        }),
-    );
-    let win = window.clone();
-    add("close", Box::new(move || win.close()));
-    window.insert_action_group("pin", Some(&actions));
-    let menu = gio::Menu::new();
-    menu.append(Some("複製"), Some("pin.copy"));
-    menu.append(Some("在截圖中開啟"), Some("pin.edit"));
-    menu.append(Some("實際大小"), Some("pin.actual"));
-    menu.append(Some("關閉"), Some("pin.close"));
-    let popover = gtk::PopoverMenu::from_model(Some(&menu));
-    popover.set_parent(&picture);
-    popover.set_has_arrow(false);
-    let context = gtk::GestureClick::new();
-    context.set_button(gdk::BUTTON_SECONDARY);
-    context.connect_pressed(move |_, _, x, y| {
-        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        popover.popup();
-    });
-    picture.add_controller(context);
+    pin_menu(&window, &picture, path, size, (w, h));
 
     let keys = gtk::EventControllerKey::new();
     let win = window.clone();
@@ -749,6 +705,55 @@ fn pin_window(app: &adw::Application, path: &Path) {
         }
     });
     window.present();
+}
+
+/// A pin's menu, on its secondary click: copy it, open it in 截圖, show it at its actual
+/// size `(w, h)`, or close it.
+fn pin_menu(window: &gtk::ApplicationWindow, picture: &gtk::Picture, path: &Path, size: Rc<Cell<f64>>, (w, h): (f64, f64)) {
+    let actions = gio::SimpleActionGroup::new();
+    let add = |name: &str, f: Box<dyn Fn()>| {
+        let a = gio::SimpleAction::new(name, None);
+        a.connect_activate(move |_, _| f());
+        actions.add_action(&a);
+    };
+    let file = path.to_path_buf();
+    add(
+        "copy",
+        Box::new(move || {
+            if let Err(err) = Img::load(&file).and_then(|img| output::copy_image(&img)) {
+                eprintln!("nekoland-shot: {err}");
+            }
+        }),
+    );
+    let file = path.to_path_buf();
+    add("edit", Box::new(move || open_in_editor(&file)));
+    let (sz, win) = (size, window.clone());
+    add(
+        "actual",
+        Box::new(move || {
+            sz.set(1.0);
+            win.set_opacity(1.0);
+            win.set_default_size(w.round() as i32, h.round() as i32);
+        }),
+    );
+    let win = window.clone();
+    add("close", Box::new(move || win.close()));
+    window.insert_action_group("pin", Some(&actions));
+    let menu = gio::Menu::new();
+    menu.append(Some("複製"), Some("pin.copy"));
+    menu.append(Some("在截圖中開啟"), Some("pin.edit"));
+    menu.append(Some("實際大小"), Some("pin.actual"));
+    menu.append(Some("關閉"), Some("pin.close"));
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(picture);
+    popover.set_has_arrow(false);
+    let context = gtk::GestureClick::new();
+    context.set_button(gdk::BUTTON_SECONDARY);
+    context.connect_pressed(move |_, _, x, y| {
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.popup();
+    });
+    picture.add_controller(context);
 }
 
 /// Opens a pinned picture in 截圖's window, which is another program: a pin's windows stay in front.
@@ -892,34 +897,7 @@ pub fn prefs_dialog(parent: Option<&gtk::Widget>, page: Option<&str>) -> adw::Pr
     general.add(&after_group);
 
     let file_group = adw::PreferencesGroup::builder().title("檔案").build();
-    let folder = adw::ActionRow::builder()
-        .title("位置")
-        .subtitle(pr.folder().display().to_string())
-        .build();
-    let choose_folder = gtk::Button::builder()
-        .icon_name("folder-open-symbolic")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .tooltip_text("選擇資料夾")
-        .build();
-    folder.add_suffix(&choose_folder);
-    let (p, row) = (prefs.clone(), folder.clone());
-    choose_folder.connect_clicked(move |button| {
-        let dialog = gtk::FileDialog::builder()
-            .title("選擇資料夾")
-            .initial_folder(&gio::File::for_path(p.borrow().folder()))
-            .build();
-        let (p, row) = (p.clone(), row.clone());
-        let parent = button.root().and_downcast::<gtk::Window>();
-        dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |file| {
-            if let Some(path) = file.ok().and_then(|f| f.path()) {
-                row.set_subtitle(&path.display().to_string());
-                p.borrow_mut().folder = path.display().to_string();
-                p.borrow().save();
-            }
-        });
-    });
-    file_group.add(&folder);
+    file_group.add(&folder_row(&prefs, &pr));
     let template = adw::EntryRow::builder()
         .title("檔名")
         .text(&pr.template)
@@ -961,7 +939,50 @@ pub fn prefs_dialog(parent: Option<&gtk::Widget>, page: Option<&str>) -> adw::Pr
     });
     capture_group.add(&delay);
     general.add(&capture_group);
+    general.add(&shortcuts_group());
+    dialog.add(&general);
+    dialog.add(&upload_page(&prefs));
+    if let Some(page) = page {
+        dialog.set_visible_page_name(page);
+    }
+    dialog.present(parent);
+    dialog
+}
 
+/// The row that says where pictures are saved, with a button to choose another folder.
+fn folder_row(prefs: &Rc<RefCell<Prefs>>, pr: &Prefs) -> adw::ActionRow {
+    let folder = adw::ActionRow::builder()
+        .title("位置")
+        .subtitle(pr.folder().display().to_string())
+        .build();
+    let choose_folder = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .tooltip_text("選擇資料夾")
+        .build();
+    folder.add_suffix(&choose_folder);
+    let (p, row) = (prefs.clone(), folder.clone());
+    choose_folder.connect_clicked(move |button| {
+        let dialog = gtk::FileDialog::builder()
+            .title("選擇資料夾")
+            .initial_folder(&gio::File::for_path(p.borrow().folder()))
+            .build();
+        let (p, row) = (p.clone(), row.clone());
+        let parent = button.root().and_downcast::<gtk::Window>();
+        dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |file| {
+            if let Some(path) = file.ok().and_then(|f| f.path()) {
+                row.set_subtitle(&path.display().to_string());
+                p.borrow_mut().folder = path.display().to_string();
+                p.borrow().save();
+            }
+        });
+    });
+    folder
+}
+
+/// The system's shortcuts for taking pictures, listed to be learnt.
+fn shortcuts_group() -> adw::PreferencesGroup {
     let keys_group = adw::PreferencesGroup::builder().title("快速鍵").build();
     for (title, accel) in [
         ("擷取區域", "<Super><Shift>4"),
@@ -982,16 +1003,18 @@ pub fn prefs_dialog(parent: Option<&gtk::Widget>, page: Option<&str>) -> adw::Pr
         );
         keys_group.add(&row);
     }
-    general.add(&keys_group);
-    dialog.add(&general);
+    keys_group
+}
 
+/// The page for where 上傳 sends pictures: an S3-compatible store.
+fn upload_page(prefs: &Rc<RefCell<Prefs>>) -> adw::PreferencesPage {
     let upload = adw::PreferencesPage::builder()
         .title("上傳")
         .icon_name("send-to-symbolic")
         .name("upload")
         .build();
     let s3_group = adw::PreferencesGroup::builder().title("S3 相容儲存").build();
-    let s3 = pr.s3.clone();
+    let s3 = prefs.borrow().s3.clone();
     for (title, value, set, secret) in [
         (
             "端點",
@@ -1019,12 +1042,7 @@ pub fn prefs_dialog(parent: Option<&gtk::Widget>, page: Option<&str>) -> adw::Pr
         s3_group.add(&row);
     }
     upload.add(&s3_group);
-    dialog.add(&upload);
-    if let Some(page) = page {
-        dialog.set_visible_page_name(page);
-    }
-    dialog.present(parent);
-    dialog
+    upload
 }
 
 #[cfg(test)]

@@ -192,7 +192,7 @@ impl HintLayer {
 /// The font the screen draws with, at its scale.
 pub fn screen_font(screen: &vte4::Terminal) -> Option<gtk::pango::FontDescription> {
     screen.font().map(|font| {
-        let mut font = font.clone();
+        let mut font = font;
         let size = f64::from(font.size()) * screen.font_scale();
         font.set_size(size as i32);
         font

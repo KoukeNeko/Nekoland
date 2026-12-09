@@ -143,7 +143,7 @@ impl XdgActivationHandler for Nekoland {
     // something, and then once.
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         self.forget_old_tokens();
-        let Some(client) = data.surface.as_ref().and_then(|surface| surface.client()) else {
+        let Some(client) = data.surface.as_ref().and_then(smithay::reexports::wayland_server::Resource::client) else {
             return false;
         };
         if !self.client_has_keyboard(&client.id()) {

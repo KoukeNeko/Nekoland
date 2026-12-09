@@ -188,7 +188,6 @@ impl Nekoland {
         let index = parts.iter().position(|at| *at == snap.selected).unwrap_or(0);
         let count = parts.len();
         match sym {
-            Keysym::Escape => self.snap_layouts = None,
             Keysym::Return | Keysym::KP_Enter | Keysym::space => {
                 let selected = snap.selected;
                 self.apply_snap_layout(selected);
@@ -201,6 +200,7 @@ impl Nekoland {
                 let other = (layout + row) % LAYOUTS.len();
                 snap.selected = (other, part.min(LAYOUTS[other].len() - 1));
             }
+            // Esc, and any other key, closes them.
             _ => self.snap_layouts = None,
         }
         true

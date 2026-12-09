@@ -399,59 +399,12 @@ pub fn draw_time(
     if days.is_empty() {
         return;
     }
-    let column_width = (width - GUTTER) / days.len() as f64;
-    let head = head_height(days);
-    let bottom = body_height();
-
     if part == Part::Head {
-        for (index, day) in days.iter().enumerate() {
-            let x = GUTTER + index as f64 * column_width;
-            let is_today = day.date == today;
-            hits.push(Hit { rect: (x, 0.0, column_width, head), target: Target::Day(day.date) });
-
-            let weekday = format!("週{}", WEEKDAY_NAMES[day.date.weekday()]);
-            if is_today {
-                set_color(cr, &look.accent, 1.0);
-            } else {
-                set_color(cr, &look.ink, SOFT_ALPHA);
-            }
-            put(cr, layout, &weekday, (x, PADDING, column_width), (TEXT_SMALL + 1.0, is_today, Align::Center));
-            let disc_x = x + (column_width - DAY_NUMBER_SIZE) / 2.0;
-            let disc_y = PADDING + 20.0;
-            day_number(cr, layout, look, (disc_x, disc_y), day.date, is_today);
-            if day.date == chosen && !is_today {
-                set_color(cr, &look.accent, 1.0);
-                cr.set_line_width(2.0);
-                cr.arc(disc_x + DAY_NUMBER_SIZE / 2.0, disc_y + DAY_NUMBER_SIZE / 2.0, DAY_NUMBER_SIZE / 2.0, 0.0, std::f64::consts::TAU);
-                let _ = cr.stroke();
-            }
-            if !day.note.is_empty() {
-                if day.holiday {
-                    cr.set_source_rgb(HOLIDAY.0, HOLIDAY.1, HOLIDAY.2);
-                } else {
-                    set_color(cr, &look.ink, DIM_ALPHA + 0.1);
-                }
-                put(cr, layout, &day.note, (x, disc_y + DAY_NUMBER_SIZE + INSET, column_width), (TEXT_SMALL, false, Align::Center));
-            }
-            let all_day = day.items.iter().filter(|item| item.start.is_none());
-            for (slot, item) in all_day.enumerate() {
-                let rect = (x + INSET, DAY_HEAD + GAP + slot as f64 * ALL_DAY_STEP, column_width - INSET * 2.0, ALL_DAY_STEP - INSET);
-                draw_chip(cr, layout, rect, item);
-                hits.push(Hit { rect, target: Target::Item(item.clone()) });
-            }
-        }
-        set_color(cr, &look.ink, LINE_ALPHA);
-        cr.set_line_width(1.0);
-        for index in 0..=days.len() {
-            let x = (GUTTER + index as f64 * column_width).round() + 0.5;
-            cr.move_to(x, DAY_HEAD - INSET);
-            cr.line_to(x, head);
-        }
-        cr.move_to(0.0, head - 0.5);
-        cr.line_to(width, head - 0.5);
-        let _ = cr.stroke();
+        draw_heads(cr, layout, width, days, (chosen, today), look, hits);
         return;
     }
+    let column_width = (width - GUTTER) / days.len() as f64;
+    let bottom = body_height();
 
     for (index, day) in days.iter().enumerate() {
         let x = GUTTER + index as f64 * column_width;
@@ -521,6 +474,67 @@ pub fn draw_time(
         cr.arc(x, y, NOW_DOT, 0.0, std::f64::consts::TAU);
         let _ = cr.fill();
     }
+}
+
+/// The time grid's heads: each day's name, number and note over its column, and the events
+/// that take the whole day as bars under them.
+fn draw_heads(
+    cr: &cairo::Context,
+    layout: &pango::Layout,
+    width: f64,
+    days: &[Day],
+    (chosen, today): (Date, Date),
+    look: &Look,
+    hits: &mut Vec<Hit>,
+) {
+    let column_width = (width - GUTTER) / days.len() as f64;
+    let head = head_height(days);
+    for (index, day) in days.iter().enumerate() {
+        let x = GUTTER + index as f64 * column_width;
+        let is_today = day.date == today;
+        hits.push(Hit { rect: (x, 0.0, column_width, head), target: Target::Day(day.date) });
+
+        let weekday = format!("週{}", WEEKDAY_NAMES[day.date.weekday()]);
+        if is_today {
+            set_color(cr, &look.accent, 1.0);
+        } else {
+            set_color(cr, &look.ink, SOFT_ALPHA);
+        }
+        put(cr, layout, &weekday, (x, PADDING, column_width), (TEXT_SMALL + 1.0, is_today, Align::Center));
+        let disc_x = x + (column_width - DAY_NUMBER_SIZE) / 2.0;
+        let disc_y = PADDING + 20.0;
+        day_number(cr, layout, look, (disc_x, disc_y), day.date, is_today);
+        if day.date == chosen && !is_today {
+            set_color(cr, &look.accent, 1.0);
+            cr.set_line_width(2.0);
+            cr.arc(disc_x + DAY_NUMBER_SIZE / 2.0, disc_y + DAY_NUMBER_SIZE / 2.0, DAY_NUMBER_SIZE / 2.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+        }
+        if !day.note.is_empty() {
+            if day.holiday {
+                cr.set_source_rgb(HOLIDAY.0, HOLIDAY.1, HOLIDAY.2);
+            } else {
+                set_color(cr, &look.ink, DIM_ALPHA + 0.1);
+            }
+            put(cr, layout, &day.note, (x, disc_y + DAY_NUMBER_SIZE + INSET, column_width), (TEXT_SMALL, false, Align::Center));
+        }
+        let all_day = day.items.iter().filter(|item| item.start.is_none());
+        for (slot, item) in all_day.enumerate() {
+            let rect = (x + INSET, DAY_HEAD + GAP + slot as f64 * ALL_DAY_STEP, column_width - INSET * 2.0, ALL_DAY_STEP - INSET);
+            draw_chip(cr, layout, rect, item);
+            hits.push(Hit { rect, target: Target::Item(item.clone()) });
+        }
+    }
+    set_color(cr, &look.ink, LINE_ALPHA);
+    cr.set_line_width(1.0);
+    for index in 0..=days.len() {
+        let x = (GUTTER + index as f64 * column_width).round() + 0.5;
+        cr.move_to(x, DAY_HEAD - INSET);
+        cr.line_to(x, head);
+    }
+    cr.move_to(0.0, head - 0.5);
+    cr.line_to(width, head - 0.5);
+    let _ = cr.stroke();
 }
 
 /// An event that has a time: a pale block of its calendar's colour with a bar down its edge.

@@ -23,7 +23,7 @@ const CARRIED_LINES: usize = 2000;
 /// What a pane shows, its scrollback with it, down to the cursor: what is written next goes where it would have.
 fn pane_text(pane: &Pane) -> String {
     let mut lines = palette_items::screen_lines(pane.screen.upcast_ref());
-    while lines.last().is_some_and(|line| line.is_empty()) {
+    while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
     let (first_row, _) = screen_rows::kept(pane.screen.upcast_ref());

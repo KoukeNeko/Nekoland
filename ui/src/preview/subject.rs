@@ -68,7 +68,9 @@ fn model_input(picture: &Rgba) -> Vec<f32> {
         }
     }
     let brightest = input.iter().copied().fold(1e-6, f32::max);
-    input.iter_mut().for_each(|value| *value = *value / brightest - 0.5);
+    for value in &mut input {
+        *value = *value / brightest - 0.5;
+    }
     input
 }
 

@@ -378,7 +378,7 @@ fn write() -> Option<PathBuf> {
 /// program of its own, so a computer without it runs X11 programs as they are.
 pub fn start() {
     std::thread::spawn(|| {
-        let _writing = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(path) = write() else {
             return;
         };
@@ -413,7 +413,7 @@ pub fn sync() {
         return;
     }
     std::thread::spawn(|| {
-        let _writing = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if write().is_none() {
             return;
         }

@@ -225,7 +225,7 @@ pub(crate) fn input_method_group() -> adw::PreferencesGroup {
             input_method_picker(
                 add,
                 &bus,
-                current,
+                &current,
                 glib::clone!(
                     #[weak]
                     methods,
@@ -342,76 +342,89 @@ pub(crate) fn list_input_methods(
         row.add_suffix(&up);
         row.add_suffix(&remove);
         row.add_prefix(&gtk::Image::from_icon_name("list-drag-handle-symbolic"));
-        let drag = gtk::DragSource::new();
-        drag.set_actions(gdk::DragAction::MOVE);
-        let dragged = id.clone();
-        let grabbed = Rc::new(Cell::new((0, 0)));
-        drag.connect_prepare(glib::clone!(
-            #[strong]
-            grabbed,
-            move |_, x, y| {
-                grabbed.set((x as i32, y as i32));
-                Some(gdk::ContentProvider::for_value(&dragged.to_value()))
-            }
-        ));
-        // The row is drawn anew on a card of its own to follow the pointer, as GNOME's
-        // Settings does: a picture of the row itself would be clear where the list is.
-        let name = name.clone();
-        drag.connect_drag_begin(glib::clone!(
-            #[weak]
-            row,
-            move |_, drag| {
-                let copy = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&name))
-                    .build();
-                copy.add_prefix(&gtk::Image::from_icon_name("list-drag-handle-symbolic"));
-                let card = gtk::ListBox::builder().css_classes(["boxed-list"]).build();
-                card.set_size_request(row.width(), row.height());
-                card.append(&copy);
-                gtk::DragIcon::for_drag(drag).set_child(Some(&card));
-                let (x, y) = grabbed.get();
-                drag.set_hotspot(x, y);
-            }
-        ));
-        row.add_controller(drag);
-        // A row dropped on another takes its place.
-        let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
-        let target = id.clone();
-        drop.connect_drop(glib::clone!(
-            #[weak]
-            group,
-            #[weak]
-            add,
-            #[strong]
-            rows,
-            #[strong]
-            bus,
-            #[upgrade_or]
-            false,
-            move |_, value, _, _| {
-                let Ok(dragged) = value.get::<String>() else {
-                    return false;
-                };
-                let Some(mut changed) = input_methods(&bus) else {
-                    return false;
-                };
-                let at = |id: &str| changed.methods.iter().position(|(listed, ..)| listed == id);
-                let (Some(from), Some(to)) = (at(&dragged), at(&target)) else {
-                    return false;
-                };
-                let moved = changed.methods.remove(from);
-                changed.methods.insert(to, moved);
-                // The rows are made again once the drop is over, not while it runs on one.
-                let (rows, bus) = (rows.clone(), bus.clone());
-                glib::idle_add_local_once(move || save_input_methods(&group, &add, &rows, &bus, changed));
-                true
-            }
-        ));
-        row.add_controller(drop);
+        drag_to_reorder(&row, id, name, group, add, rows, bus);
         group.add(&row);
         rows.borrow_mut().push(row);
     }
     group.add(add);
+}
+
+/// Lets the row of the input method `id` be dragged onto another's, whose place it takes.
+fn drag_to_reorder(
+    row: &adw::ActionRow,
+    id: &str,
+    name: &str,
+    group: &adw::PreferencesGroup,
+    add: &adw::ActionRow,
+    rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
+    bus: &gio::DBusConnection,
+) {
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gdk::DragAction::MOVE);
+    let dragged = id.to_string();
+    let grabbed = Rc::new(Cell::new((0, 0)));
+    drag.connect_prepare(glib::clone!(
+        #[strong]
+        grabbed,
+        move |_, x, y| {
+            grabbed.set((x as i32, y as i32));
+            Some(gdk::ContentProvider::for_value(&dragged.to_value()))
+        }
+    ));
+    // The row is drawn anew on a card of its own to follow the pointer, as GNOME's
+    // Settings does: a picture of the row itself would be clear where the list is.
+    let name = name.to_string();
+    drag.connect_drag_begin(glib::clone!(
+        #[weak]
+        row,
+        move |_, drag| {
+            let copy = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&name))
+                .build();
+            copy.add_prefix(&gtk::Image::from_icon_name("list-drag-handle-symbolic"));
+            let card = gtk::ListBox::builder().css_classes(["boxed-list"]).build();
+            card.set_size_request(row.width(), row.height());
+            card.append(&copy);
+            gtk::DragIcon::for_drag(drag).set_child(Some(&card));
+            let (x, y) = grabbed.get();
+            drag.set_hotspot(x, y);
+        }
+    ));
+    row.add_controller(drag);
+    // A row dropped on another takes its place.
+    let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+    let target = id.to_string();
+    drop.connect_drop(glib::clone!(
+        #[weak]
+        group,
+        #[weak]
+        add,
+        #[strong]
+        rows,
+        #[strong]
+        bus,
+        #[upgrade_or]
+        false,
+        move |_, value, _, _| {
+            let Ok(dragged) = value.get::<String>() else {
+                return false;
+            };
+            let Some(mut changed) = input_methods(&bus) else {
+                return false;
+            };
+            let at = |id: &str| changed.methods.iter().position(|(listed, ..)| listed == id);
+            let (Some(from), Some(to)) = (at(&dragged), at(&target)) else {
+                return false;
+            };
+            let moved = changed.methods.remove(from);
+            changed.methods.insert(to, moved);
+            // The rows are made again once the drop is over, not while it runs on one.
+            let (rows, bus) = (rows.clone(), bus.clone());
+            glib::idle_add_local_once(move || save_input_methods(&group, &add, &rows, &bus, changed));
+            true
+        }
+    ));
+    row.add_controller(drop);
 }
 
 /// Fcitx's input methods not in the group, those of a language before its keyboard
@@ -419,7 +432,7 @@ pub(crate) fn list_input_methods(
 pub(crate) fn input_method_picker(
     parent: &adw::ActionRow,
     bus: &gio::DBusConnection,
-    current: InputMethods,
+    current: &InputMethods,
     picked: impl Fn(String, String) + 'static,
 ) {
     let mut available: Vec<(String, String)> = fcitx(bus, "AvailableInputMethods", None, "(a(ssssssb))")

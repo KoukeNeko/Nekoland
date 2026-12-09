@@ -96,6 +96,8 @@ fn rings(radius: f64) -> (f64, f64) {
 
 /// The wedge at `(x, y)` from the middle of a sunburst of `radius`, or None in the middle
 /// or outside it; `Some(None)` is the middle.
+// The middle is a third answer, which clicking takes as going up a folder.
+#[allow(clippy::option_option)]
 pub fn wedge_at(wedges: &[Wedge], radius: f64, x: f64, y: f64) -> Option<Option<&Wedge>> {
     let distance = x.hypot(y);
     let (middle, thickness) = rings(radius);

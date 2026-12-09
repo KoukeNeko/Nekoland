@@ -140,7 +140,7 @@ impl Event {
 
     /// A line of the file.
     pub fn line(&self) -> String {
-        let time = self.start.map_or(NO_TIME.to_string(), clock_text);
+        let time = self.start.map_or_else(|| NO_TIME.to_string(), clock_text);
         let mut columns = vec![
             self.date.key(),
             time,

@@ -235,46 +235,7 @@ fn serve(display: u32, events: &Sender<dbus::Event>, scale: f64) -> Result<(), B
         argb,
     )?;
 
-    let manager = connection.generate_id()?;
-    connection.create_window(
-        0,
-        manager,
-        screen.root,
-        -1,
-        -1,
-        1,
-        1,
-        0,
-        WindowClass::INPUT_ONLY,
-        0,
-        &CreateWindowAux::new(),
-    )?;
-    connection.change_property32(
-        PropMode::REPLACE,
-        manager,
-        atom("_NET_SYSTEM_TRAY_VISUAL")?,
-        AtomEnum::VISUALID,
-        &[argb],
-    )?;
-    connection.change_property32(
-        PropMode::REPLACE,
-        manager,
-        atom("_NET_SYSTEM_TRAY_ORIENTATION")?,
-        AtomEnum::CARDINAL,
-        &[0],
-    )?;
-    connection.set_selection_owner(manager, selection, CURRENT_TIME)?;
-    if connection.get_selection_owner(selection)?.reply()?.owner != manager {
-        return Err("another program is the tray".into());
-    }
-    let announce = ClientMessageEvent::new(
-        32,
-        screen.root,
-        atom("MANAGER")?,
-        [CURRENT_TIME, selection, manager, 0, 0],
-    );
-    connection.send_event(false, screen.root, EventMask::STRUCTURE_NOTIFY, announce)?;
-    connection.flush()?;
+    become_tray(&connection, screen.root, selection, argb)?;
 
     let tray = TRAY.get_or_init(|| Tray {
         connection,
@@ -316,6 +277,55 @@ fn serve(display: u32, events: &Sender<dbus::Event>, scale: f64) -> Result<(), B
             _ => {}
         }
     }
+}
+
+/// Takes the tray's `selection` with a window of ours under `root`, which asks for icons drawn
+/// with visual `argb`, laid in a row, and tells the programs there is a tray.
+fn become_tray(connection: &RustConnection, root: u32, selection: u32, argb: u32) -> Result<(), Box<dyn std::error::Error>> {
+    let atom = |name: &str| -> Result<u32, Box<dyn std::error::Error>> {
+        Ok(connection.intern_atom(false, name.as_bytes())?.reply()?.atom)
+    };
+    let manager = connection.generate_id()?;
+    connection.create_window(
+        0,
+        manager,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new(),
+    )?;
+    connection.change_property32(
+        PropMode::REPLACE,
+        manager,
+        atom("_NET_SYSTEM_TRAY_VISUAL")?,
+        AtomEnum::VISUALID,
+        &[argb],
+    )?;
+    connection.change_property32(
+        PropMode::REPLACE,
+        manager,
+        atom("_NET_SYSTEM_TRAY_ORIENTATION")?,
+        AtomEnum::CARDINAL,
+        &[0],
+    )?;
+    connection.set_selection_owner(manager, selection, CURRENT_TIME)?;
+    if connection.get_selection_owner(selection)?.reply()?.owner != manager {
+        return Err("another program is the tray".into());
+    }
+    let announce = ClientMessageEvent::new(
+        32,
+        root,
+        atom("MANAGER")?,
+        [CURRENT_TIME, selection, manager, 0, 0],
+    );
+    connection.send_event(false, root, EventMask::STRUCTURE_NOTIFY, announce)?;
+    connection.flush()?;
+    Ok(())
 }
 
 /// Puts `icon` in a window of ours and has its pictures reported; returns its damage.

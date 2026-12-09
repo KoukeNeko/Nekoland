@@ -636,92 +636,9 @@ thread_local! {
 
 impl Tasks {
     fn open(app: &adw::Application) -> Rc<Self> {
-        let meters: Vec<Meter> = [
-            ("CPU", Some(100.0)),
-            ("記憶體", Some(100.0)),
-            ("磁碟", None),
-            ("網路", None),
-            ("GPU", Some(100.0)),
-        ]
-        .into_iter()
-        .map(|(title, full)| Meter::new(title, full))
-        .collect();
-        for meter in &meters[1..RESOURCES.len()] {
-            meter.root.set_group(Some(&meters[0].root));
-        }
-        // What the network and the GPU carry is not known process by process, so there is
-        // nothing for these two to sort.
-        for meter in &meters[RESOURCES.len()..] {
-            meter.root.set_can_target(false);
-            meter.root.set_focusable(false);
-        }
-        let meter_grid = gtk::Grid::builder()
-            .column_spacing(GAP)
-            .row_spacing(GAP)
-            .column_homogeneous(true)
-            .margin_top(MARGIN)
-            .margin_bottom(MARGIN)
-            .margin_start(MARGIN)
-            .margin_end(MARGIN)
-            .build();
-
-        let columns_row = gtk::Box::builder()
-            .spacing(GAP)
-            .margin_top(GAP - 2)
-            .margin_bottom(GAP - 2)
-            .margin_start(MARGIN)
-            .margin_end(MARGIN)
-            .build();
-        columns_row.append(
-            &gtk::Label::builder()
-                .label("名稱")
-                .xalign(0.0)
-                .hexpand(true)
-                // Past the arrow and the icon, over the names.
-                .margin_start(2 * (16 + GAP))
-                .css_classes(["caption-heading", "dim-label"])
-                .build(),
-        );
-        let columns: Vec<gtk::Label> = RESOURCES
-            .iter()
-            .map(|_| {
-                let label = gtk::Label::builder()
-                    .xalign(1.0)
-                    .width_request(COLUMN_WIDTH - CELL_INSET)
-                    .margin_end(CELL_INSET)
-                    .css_classes(["caption-heading"])
-                    .build();
-                columns_row.append(&label);
-                label
-            })
-            .collect();
-
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
-            .css_classes(["tm-list"])
-            .build();
-        let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&list)
-            .build();
-        let count = gtk::Label::builder().xalign(0.0).hexpand(true).build();
-        let uptime = gtk::Label::builder().xalign(1.0).build();
-        let processes = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        processes.append(&meter_grid);
-        processes.append(&columns_row);
-        processes.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        processes.append(&scrolled);
-        processes.append(&footer(&[&count, &uptime]));
-
-        let stack = adw::ViewStack::new();
-        for (page, name, title, icon) in PAGES {
-            if page == Page::Processes {
-                stack.add_titled_with_icon(&processes, Some(name), title, icon);
-            } else {
-                stack.add_titled_with_icon(&adw::Bin::new(), Some(name), title, icon);
-            }
-        }
+        let (meters, meter_grid) = Self::meters();
+        let (columns_row, columns) = Self::columns_row();
+        let (stack, list, count, uptime) = Self::pages(&meter_grid, &columns_row);
 
         let info = Info::new();
         let split = adw::OverlaySplitView::builder()
@@ -739,79 +656,9 @@ impl Tasks {
             )
             .build();
 
-        let end = gtk::Button::builder()
-            .label("結束")
-            .action_name("win.end")
-            .css_classes(["suggested-action"])
-            .build();
-        let show_info = gtk::ToggleButton::builder()
-            .icon_name("sidebar-show-right-symbolic")
-            .tooltip_text("資訊")
-            .build();
-        show_info
-            .bind_property("active", &split, "show-sidebar")
-            .bidirectional()
-            .build();
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("更多")
-            .build();
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("搜尋")
-            .hexpand(true)
-            .build();
-        let search_bar = gtk::SearchBar::builder()
-            .child(&adw::Clamp::builder().maximum_size(360).child(&search).build())
-            .build();
-        // Not typed into from anywhere in the window: capturing keys keeps the field's
-        // text input on, and with it on, the window's menus close as soon as they open.
-        search_bar.connect_entry(&search);
-        let find = gtk::ToggleButton::builder()
-            .icon_name("system-search-symbolic")
-            .tooltip_text("搜尋")
-            .build();
-        find.bind_property("active", &search_bar, "search-mode-enabled")
-            .bidirectional()
-            .build();
-        let switcher = adw::ViewSwitcher::builder()
-            .stack(&stack)
-            .policy(adw::ViewSwitcherPolicy::Wide)
-            .build();
-        let switcher_bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
-        let header = adw::HeaderBar::builder().title_widget(&switcher).build();
-        header.pack_start(&end);
-        header.pack_start(&show_info);
-        header.pack_start(&more);
-        header.pack_end(&find);
-
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&header);
-        view.add_top_bar(&search_bar);
-        view.set_content(Some(&split));
-        view.add_bottom_bar(&switcher_bar);
-
-        let window = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("工作管理員")
-            .default_width(1000)
-            .default_height(680)
-            .width_request(640)
-            .height_request(400)
-            .content(&view)
-            .build();
-        // A narrow window has no room for the switcher between the header's buttons, nor
-        // for the pane beside the pages.
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            NARROW,
-            adw::LengthUnit::Sp,
-        ));
-        narrow.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
-        narrow.add_setter(&header, "title-widget", Some(&None::<gtk::Widget>.to_value()));
-        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(narrow.clone());
-        app.set_accels_for_action("win.search", &["<Control>f"]);
-        app.set_accels_for_action("win.info", &["<Control>i"]);
+        let (header, switcher_bar, end, show_info, more, search, search_bar, find) =
+            Self::header(&stack, &split);
+        let (window, narrow) = Self::window(app, &header, &search_bar, &split, &switcher_bar);
 
         let now = Instant::now();
         let tasks = Rc::new(Self {
@@ -858,6 +705,220 @@ impl Tasks {
             uid: unsafe { libc::getuid() },
             clock_ticks: u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).unwrap_or(100),
         });
+        tasks.start(&narrow);
+        tasks
+    }
+
+    /// The meters over the list, CPU, memory, disks, network and GPU, and the grid they are
+    /// laid in.
+    fn meters() -> (Vec<Meter>, gtk::Grid) {
+        let meters: Vec<Meter> = [
+            ("CPU", Some(100.0)),
+            ("記憶體", Some(100.0)),
+            ("磁碟", None),
+            ("網路", None),
+            ("GPU", Some(100.0)),
+        ]
+        .into_iter()
+        .map(|(title, full)| Meter::new(title, full))
+        .collect();
+        for meter in &meters[1..RESOURCES.len()] {
+            meter.root.set_group(Some(&meters[0].root));
+        }
+        // What the network and the GPU carry is not known process by process, so there is
+        // nothing for these two to sort.
+        for meter in &meters[RESOURCES.len()..] {
+            meter.root.set_can_target(false);
+            meter.root.set_focusable(false);
+        }
+        let meter_grid = gtk::Grid::builder()
+            .column_spacing(GAP)
+            .row_spacing(GAP)
+            .column_homogeneous(true)
+            .margin_top(MARGIN)
+            .margin_bottom(MARGIN)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
+            .build();
+        (meters, meter_grid)
+    }
+
+    /// The row of column headings over the list, and the headings of its amounts.
+    fn columns_row() -> (gtk::Box, Vec<gtk::Label>) {
+        let columns_row = gtk::Box::builder()
+            .spacing(GAP)
+            .margin_top(GAP - 2)
+            .margin_bottom(GAP - 2)
+            .margin_start(MARGIN)
+            .margin_end(MARGIN)
+            .build();
+        columns_row.append(
+            &gtk::Label::builder()
+                .label("名稱")
+                .xalign(0.0)
+                .hexpand(true)
+                // Past the arrow and the icon, over the names.
+                .margin_start(2 * (16 + GAP))
+                .css_classes(["caption-heading", "dim-label"])
+                .build(),
+        );
+        let columns: Vec<gtk::Label> = RESOURCES
+            .iter()
+            .map(|_| {
+                let label = gtk::Label::builder()
+                    .xalign(1.0)
+                    .width_request(COLUMN_WIDTH - CELL_INSET)
+                    .margin_end(CELL_INSET)
+                    .css_classes(["caption-heading"])
+                    .build();
+                columns_row.append(&label);
+                label
+            })
+            .collect();
+        (columns_row, columns)
+    }
+
+    /// The pages, the first of them the processes' with its list, count and uptime; the
+    /// others are filled when first shown.
+    fn pages(
+        meter_grid: &gtk::Grid,
+        columns_row: &gtk::Box,
+    ) -> (adw::ViewStack, gtk::ListBox, gtk::Label, gtk::Label) {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["tm-list"])
+            .build();
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .build();
+        let count = gtk::Label::builder().xalign(0.0).hexpand(true).build();
+        let uptime = gtk::Label::builder().xalign(1.0).build();
+        let processes = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        processes.append(meter_grid);
+        processes.append(columns_row);
+        processes.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        processes.append(&scrolled);
+        processes.append(&footer(&[&count, &uptime]));
+
+        let stack = adw::ViewStack::new();
+        for (page, name, title, icon) in PAGES {
+            if page == Page::Processes {
+                stack.add_titled_with_icon(&processes, Some(name), title, icon);
+            } else {
+                stack.add_titled_with_icon(&adw::Bin::new(), Some(name), title, icon);
+            }
+        }
+        (stack, list, count, uptime)
+    }
+
+    /// The header: its buttons, 結束, 資訊, ⋯ and the search, with the bar the search
+    /// opens, and the switcher between the pages, which a narrow window moves to the bottom.
+    fn header(
+        stack: &adw::ViewStack,
+        split: &adw::OverlaySplitView,
+    ) -> (
+        adw::HeaderBar,
+        adw::ViewSwitcherBar,
+        gtk::Button,
+        gtk::ToggleButton,
+        gtk::MenuButton,
+        gtk::SearchEntry,
+        gtk::SearchBar,
+        gtk::ToggleButton,
+    ) {
+        let end = gtk::Button::builder()
+            .label("結束")
+            .action_name("win.end")
+            .css_classes(["suggested-action"])
+            .build();
+        let show_info = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-right-symbolic")
+            .tooltip_text("資訊")
+            .build();
+        show_info
+            .bind_property("active", split, "show-sidebar")
+            .bidirectional()
+            .build();
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("更多")
+            .build();
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text("搜尋")
+            .hexpand(true)
+            .build();
+        let search_bar = gtk::SearchBar::builder()
+            .child(&adw::Clamp::builder().maximum_size(360).child(&search).build())
+            .build();
+        // Not typed into from anywhere in the window: capturing keys keeps the field's
+        // text input on, and with it on, the window's menus close as soon as they open.
+        search_bar.connect_entry(&search);
+        let find = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("搜尋")
+            .build();
+        find.bind_property("active", &search_bar, "search-mode-enabled")
+            .bidirectional()
+            .build();
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let switcher_bar = adw::ViewSwitcherBar::builder().stack(stack).build();
+        let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+        header.pack_start(&end);
+        header.pack_start(&show_info);
+        header.pack_start(&more);
+        header.pack_end(&find);
+        (header, switcher_bar, end, show_info, more, search, search_bar, find)
+    }
+
+    /// The window around the header, the search bar and the pages, with the breakpoint
+    /// that folds it when it is narrow, and the keys for the search and the pane.
+    fn window(
+        app: &adw::Application,
+        header: &adw::HeaderBar,
+        search_bar: &gtk::SearchBar,
+        split: &adw::OverlaySplitView,
+        switcher_bar: &adw::ViewSwitcherBar,
+    ) -> (adw::ApplicationWindow, adw::Breakpoint) {
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(header);
+        view.add_top_bar(search_bar);
+        view.set_content(Some(split));
+        view.add_bottom_bar(switcher_bar);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("工作管理員")
+            .default_width(1000)
+            .default_height(680)
+            .width_request(640)
+            .height_request(400)
+            .content(&view)
+            .build();
+        // A narrow window has no room for the switcher between the header's buttons, nor
+        // for the pane beside the pages.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            NARROW,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(switcher_bar, "reveal", Some(&true.to_value()));
+        narrow.add_setter(header, "title-widget", Some(&None::<gtk::Widget>.to_value()));
+        narrow.add_setter(split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow.clone());
+        app.set_accels_for_action("win.search", &["<Control>f"]);
+        app.set_accels_for_action("win.info", &["<Control>i"]);
+        (window, narrow)
+    }
+
+    /// Follows the window's width, opens the page asked for, and starts reading the
+    /// machine, then shows the window.
+    fn start(self: &Rc<Self>, narrow: &adw::Breakpoint) {
+        let tasks = self;
         let narrowed = |is_narrow: bool| {
             glib::clone!(
                 #[weak]
@@ -912,7 +973,6 @@ impl Tasks {
         );
         tasks.window.present();
         GtkWindowExt::set_focus(&tasks.window, gtk::Widget::NONE);
-        tasks
     }
 
     fn connect(self: &Rc<Self>) {
@@ -942,7 +1002,37 @@ impl Tasks {
             self,
             move |_| tasks.show_page()
         ));
+        self.connect_list();
+        self.search.connect_search_changed(glib::clone!(
+            #[weak(rename_to = tasks)]
+            self,
+            move |_| {
+                tasks.filter();
+                if let Some(details) = tasks.details.get() {
+                    details.table.list();
+                }
+                if let Some(services) = tasks.services.get() {
+                    services.refilter();
+                }
+            }
+        ));
+        self.split.connect_show_sidebar_notify(glib::clone!(
+            #[weak(rename_to = tasks)]
+            self,
+            move |_| {
+                tasks.lay_meters();
+                tasks.show_amounts();
+                tasks.show_selection();
+            }
+        ));
 
+        self.connect_menu();
+        self.list.add_controller(end_on_delete());
+        self.add_actions();
+    }
+
+    /// The list's order, filter and section headings, and what choosing a row shows.
+    fn connect_list(self: &Rc<Self>) {
         self.list.set_sort_func(glib::clone!(
             #[weak(rename_to = tasks)]
             self,
@@ -1002,29 +1092,10 @@ impl Tasks {
             self,
             move |_| tasks.show_selection()
         ));
-        self.search.connect_search_changed(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_| {
-                tasks.filter();
-                if let Some(details) = tasks.details.get() {
-                    details.table.list();
-                }
-                if let Some(services) = tasks.services.get() {
-                    services.refilter();
-                }
-            }
-        ));
-        self.split.connect_show_sidebar_notify(glib::clone!(
-            #[weak(rename_to = tasks)]
-            self,
-            move |_| {
-                tasks.lay_meters();
-                tasks.show_amounts();
-                tasks.show_selection();
-            }
-        ));
+    }
 
+    /// The menu a secondary click on a row opens, for the row it chooses.
+    fn connect_menu(self: &Rc<Self>) {
         let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = tasks)]
@@ -1062,8 +1133,10 @@ impl Tasks {
             }
         ));
         self.list.add_controller(click);
-        self.list.add_controller(end_on_delete());
+    }
 
+    /// The window's actions, which the header's buttons, the menus and the keys run.
+    fn add_actions(self: &Rc<Self>) {
         let action = |name: &str, run: fn(&Rc<Self>)| {
             let action = gio::SimpleAction::new(name, None);
             action.connect_activate(glib::clone!(
@@ -1494,6 +1567,33 @@ impl Tasks {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         line.append(&name);
+        let (amounts, cells) = Self::amounts_area();
+        line.append(&amounts);
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .transition_duration(160)
+            .reveal_child(true)
+            .child(&line)
+            .build();
+        let row = gtk::ListBoxRow::builder()
+            .name(entry.key.as_str())
+            .child(&revealer)
+            .build();
+        Row {
+            row,
+            revealer,
+            line,
+            expander,
+            name,
+            stuck: OnceCell::new(),
+            amounts,
+            cells,
+        }
+    }
+
+    /// A row's amounts, drawn in one area: each a figure in its column over a bar as long
+    /// as its share.
+    fn amounts_area() -> (gtk::DrawingArea, Rc<RefCell<[Amount; RESOURCES.len()]>>) {
         let cells: Rc<RefCell<[Amount; RESOURCES.len()]>> = Rc::default();
         let amounts = gtk::DrawingArea::builder()
             .content_width(RESOURCES.len() as i32 * (COLUMN_WIDTH + GAP) - GAP)
@@ -1529,27 +1629,7 @@ impl Tasks {
                 }
             }
         ));
-        line.append(&amounts);
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideUp)
-            .transition_duration(160)
-            .reveal_child(true)
-            .child(&line)
-            .build();
-        let row = gtk::ListBoxRow::builder()
-            .name(entry.key.as_str())
-            .child(&revealer)
-            .build();
-        Row {
-            row,
-            revealer,
-            line,
-            expander,
-            name,
-            stuck: OnceCell::new(),
-            amounts,
-            cells,
-        }
+        (amounts, cells)
     }
 
     /// 沒有回應 and 強制結束 on the row of an application that does not answer, made when
@@ -1744,27 +1824,8 @@ impl Tasks {
     /// The actions, for what is selected on the page that shows; and the information pane,
     /// while it is open.
     fn show_selection(&self) {
-        let page = self.page();
         let target = self.target();
-        let service = page == Page::Services && self.services.get().is_some_and(|services| services.has_selection());
-        if page == Page::Services {
-            self.end.set_label(self.services.get().map_or("停止", |services| services.verb().1));
-        }
-        for (name, enabled) in [
-            ("end", target.is_some() || service),
-            ("force-quit", target.is_some()),
-            ("info", matches!(page, Page::Processes | Page::Details)),
-            ("start", service),
-            ("restart", service),
-        ] {
-            if let Some(action) = self
-                .window
-                .lookup_action(name)
-                .and_downcast::<gio::SimpleAction>()
-            {
-                action.set_enabled(enabled);
-            }
-        }
+        self.enable_actions(self.page(), target.is_some());
         // What the pane tells is read from each of the processes, which is not worth doing
         // every second for a pane that is closed.
         if !self.split.shows_sidebar() {
@@ -1848,6 +1909,30 @@ impl Tasks {
             title.set_visible(value.is_some());
             label.set_visible(value.is_some());
             label.set_label(value.as_deref().unwrap_or_default());
+        }
+    }
+
+    /// Enables the actions that have something to act on: the process chosen, `targeted`,
+    /// or on 服務 the service chosen, whose verb the 結束 button then reads.
+    fn enable_actions(&self, page: Page, targeted: bool) {
+        let service = page == Page::Services && self.services.get().is_some_and(|services| services.has_selection());
+        if page == Page::Services {
+            self.end.set_label(self.services.get().map_or("停止", |services| services.verb().1));
+        }
+        for (name, enabled) in [
+            ("end", targeted || service),
+            ("force-quit", targeted),
+            ("info", matches!(page, Page::Processes | Page::Details)),
+            ("start", service),
+            ("restart", service),
+        ] {
+            if let Some(action) = self
+                .window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_enabled(enabled);
+            }
         }
     }
 

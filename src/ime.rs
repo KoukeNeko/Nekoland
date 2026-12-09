@@ -124,52 +124,7 @@ fn connect(events: Sender<Event>) -> Option<Ime> {
         .name("nekoland-ime-signals".into())
         .spawn(move || {
             for message in signals.flatten() {
-                let member = message
-                    .header()
-                    .member()
-                    .map(|member| member.to_string())
-                    .unwrap_or_default();
-                let body = message.body();
-                let event = match member.as_str() {
-                    "CommitString" => body.deserialize::<String>().ok().map(ImeEvent::Commit),
-                    "UpdateFormattedPreedit" => {
-                        body.deserialize::<(Vec<(String, i32)>, i32)>()
-                            .ok()
-                            .map(|(parts, _)| {
-                                ImeEvent::Preedit(parts.into_iter().map(|(text, _)| text).collect())
-                            })
-                    }
-                    "UpdateClientSideUI" => body
-                        .deserialize::<(
-                            Vec<(String, i32)>,
-                            i32,
-                            Vec<(String, i32)>,
-                            Vec<(String, i32)>,
-                            Vec<(String, String)>,
-                            i32,
-                            i32,
-                            bool,
-                            bool,
-                        )>()
-                        .ok()
-                        .map(|(_, _, aux_up, aux_down, candidates, index, ..)| {
-                            let note = aux_up.into_iter().chain(aux_down).map(|(text, _)| text).collect();
-                            let candidates: Vec<String> =
-                                candidates.into_iter().map(|(_, text)| text).collect();
-                            ImeEvent::Candidates(
-                                (!candidates.is_empty())
-                                    .then(|| (candidates, usize::try_from(index).ok(), note)),
-                            )
-                        }),
-                    // Fcitx gives a key back that it handled only in part.
-                    "ForwardKey" => body
-                        .deserialize::<(u32, u32, bool)>()
-                        .ok()
-                        .filter(|(_, _, release)| !release)
-                        .map(|(keysym, ..)| ImeEvent::Key(keysym)),
-                    _ => None,
-                };
-                if let Some(event) = event {
+                if let Some(event) = signal_event(&message) {
                     let _ = signal_events.send(Event::Ime(event));
                 }
             }
@@ -218,6 +173,55 @@ fn connect(events: Sender<Event>) -> Option<Ime> {
         })
         .ok()?;
     Some(Ime { requests })
+}
+
+/// What a signal of Fcitx's input context tells, when it is one Nekoland shows.
+fn signal_event(message: &zbus::Message) -> Option<ImeEvent> {
+    let member = message
+        .header()
+        .member()
+        .map(std::string::ToString::to_string)
+        .unwrap_or_default();
+    let body = message.body();
+    match member.as_str() {
+        "CommitString" => body.deserialize::<String>().ok().map(ImeEvent::Commit),
+        "UpdateFormattedPreedit" => {
+            body.deserialize::<(Vec<(String, i32)>, i32)>()
+                .ok()
+                .map(|(parts, _)| {
+                    ImeEvent::Preedit(parts.into_iter().map(|(text, _)| text).collect())
+                })
+        }
+        "UpdateClientSideUI" => body
+            .deserialize::<(
+                Vec<(String, i32)>,
+                i32,
+                Vec<(String, i32)>,
+                Vec<(String, i32)>,
+                Vec<(String, String)>,
+                i32,
+                i32,
+                bool,
+                bool,
+            )>()
+            .ok()
+            .map(|(_, _, aux_up, aux_down, candidates, index, ..)| {
+                let note = aux_up.into_iter().chain(aux_down).map(|(text, _)| text).collect();
+                let candidates: Vec<String> =
+                    candidates.into_iter().map(|(_, text)| text).collect();
+                ImeEvent::Candidates(
+                    (!candidates.is_empty())
+                        .then(|| (candidates, usize::try_from(index).ok(), note)),
+                )
+            }),
+        // Fcitx gives a key back that it handled only in part.
+        "ForwardKey" => body
+            .deserialize::<(u32, u32, bool)>()
+            .ok()
+            .filter(|(_, _, release)| !release)
+            .map(|(keysym, ..)| ImeEvent::Key(keysym)),
+        _ => None,
+    }
 }
 
 impl crate::state::Nekoland {

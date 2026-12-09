@@ -17,10 +17,10 @@ use crate::{
     arrange::{self, Arrangement, Part},
     control::{draw_panel, ease_out, show_line},
     glass::Tier,
-    menubar::{colors, font, Overlay},
+    menubar::{colors, font, Colors, Overlay},
     radius,
     text::{self, Picture},
-    windows::{app_id, is_managed, window_names, ALERT_APP_IDS, UNFOCUSED_APP_IDS},
+    windows::{app_id, has_fixed_size, is_managed, window_names, ALERT_APP_IDS, UNFOCUSED_APP_IDS},
     Nekoland,
 };
 
@@ -153,7 +153,7 @@ impl Nekoland {
         let windows: Vec<Window> = stacked
             .chain(minimized)
             .filter(|window| window.alive() && !placed.contains(window) && is_managed(window))
-            .filter(|window| !self.is_fixed_size(window))
+            .filter(|window| !has_fixed_size(window))
             .filter(|window| !self.config.glass.contains_key(&app_id(window)))
             .filter(|window| match window.underlying_surface() {
                 WindowSurface::Wayland(toplevel) => toplevel.parent().is_none(),
@@ -367,49 +367,7 @@ impl Nekoland {
                 origin + Point::from((column * (cell_w + GAP), row * (cell_h + GAP))),
                 (cell_w, cell_h).into(),
             );
-            let (x, y, w, h) = crate::control::to_f64(cell);
-            if index == assist.selected {
-                // A tile behind the window, ringed in ink, as the switcher's.
-                text::rounded_rectangle(
-                    &cr,
-                    x + 1.0,
-                    y + 1.0,
-                    w - 2.0,
-                    h - 2.0,
-                    f64::from(radius::WELL) - 1.0,
-                );
-                cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.16);
-                let _ = cr.fill_preserve();
-                cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.9);
-                cr.set_line_width(2.0);
-                let _ = cr.stroke();
-            } else {
-                // Each window on a well of its own, so one as dark as the glass still shows.
-                crate::control::draw_well(&cr, &colors, cell, f64::from(radius::WELL));
-            }
-            // The icon and the name over the window, as Windows' are.
-            let header_center = y + f64::from(CELL_INSET + HEADER / 2);
-            let mut text_x = x + f64::from(CELL_INSET);
-            if let Some(icon) = icon {
-                let (iw, ih) = text::points(&icon);
-                let scale = f64::from(ICON) / iw.max(ih).max(1.0);
-                let _ = cr.save();
-                cr.translate(text_x, header_center - f64::from(ICON) / 2.0);
-                cr.scale(scale, scale);
-                if cr.set_source_surface(&icon, 0.0, 0.0).is_ok() {
-                    let _ = cr.paint();
-                }
-                let _ = cr.restore();
-                text_x += f64::from(ICON + 8);
-            }
-            let text_width = x + w - f64::from(CELL_INSET) - text_x;
-            show_line(
-                &cr,
-                label,
-                &label_font,
-                (text_x, header_center, text_width),
-                colors.ink,
-            );
+            draw_cell(&cr, &colors, cell, index == assist.selected, icon, label, &label_font);
             let room = Rectangle::new(
                 rect.loc + cell.loc + Point::from((CELL_INSET, CELL_INSET + HEADER)),
                 (thumb_w, thumb_h).into(),
@@ -464,6 +422,62 @@ impl Nekoland {
             picture,
         })
     }
+}
+
+/// One window's cell on the panel: its tile, ringed when it is the one chosen, and the icon
+/// and the name over where the window is drawn.
+fn draw_cell(
+    cr: &cairo::Context,
+    colors: &Colors,
+    cell: Rectangle<i32, Logical>,
+    selected: bool,
+    icon: Option<cairo::ImageSurface>,
+    label: &str,
+    label_font: &pango::FontDescription,
+) {
+    let (x, y, w, h) = crate::control::to_f64(cell);
+    if selected {
+        // A tile behind the window, ringed in ink, as the switcher's.
+        text::rounded_rectangle(
+            cr,
+            x + 1.0,
+            y + 1.0,
+            w - 2.0,
+            h - 2.0,
+            f64::from(radius::WELL) - 1.0,
+        );
+        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.16);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, 0.9);
+        cr.set_line_width(2.0);
+        let _ = cr.stroke();
+    } else {
+        // Each window on a well of its own, so one as dark as the glass still shows.
+        crate::control::draw_well(cr, colors, cell, f64::from(radius::WELL));
+    }
+    // The icon and the name over the window, as Windows' are.
+    let header_center = y + f64::from(CELL_INSET + HEADER / 2);
+    let mut text_x = x + f64::from(CELL_INSET);
+    if let Some(icon) = icon {
+        let (iw, ih) = text::points(&icon);
+        let scale = f64::from(ICON) / iw.max(ih).max(1.0);
+        let _ = cr.save();
+        cr.translate(text_x, header_center - f64::from(ICON) / 2.0);
+        cr.scale(scale, scale);
+        if cr.set_source_surface(&icon, 0.0, 0.0).is_ok() {
+            let _ = cr.paint();
+        }
+        let _ = cr.restore();
+        text_x += f64::from(ICON + 8);
+    }
+    let text_width = x + w - f64::from(CELL_INSET) - text_x;
+    show_line(
+        cr,
+        label,
+        label_font,
+        (text_x, header_center, text_width),
+        colors.ink,
+    );
 }
 
 #[cfg(test)]

@@ -352,7 +352,7 @@ fn draw_count(cr: &Context, count: &pango::Layout, x: i32, middle: i32, ink: Rgb
     pangocairo::functions::show_layout(cr, count);
 }
 
-fn draw_banner(notification: &Notification, icon: Option<ImageSurface>, dark: bool, body: bool) -> Option<Picture> {
+fn draw_banner(notification: &Notification, icon: Option<&ImageSurface>, dark: bool, body: bool) -> Option<Picture> {
     let (_, _, _, tint) = colors(dark);
     let time = relative_time(Duration::ZERO);
     let face = Face {
@@ -381,7 +381,7 @@ fn draw_banner(notification: &Notification, icon: Option<ImageSurface>, dark: bo
         cr.set_source_rgba(1.0, 1.0, 1.0, if dark { 0.16 } else { 0.35 });
         cr.set_line_width(1.0);
         cr.stroke().ok()?;
-        draw_card(&cr, notification, icon.as_ref(), dark, &face)?;
+        draw_card(&cr, notification, icon, dark, &face)?;
     }
     text::picture(surface)
 }
@@ -626,7 +626,7 @@ impl Nekoland {
             let waits = text::icon_waits();
             let icon = self.notification_icon(&notification);
             let banner = &mut self.notices.banners[index];
-            banner.picture = draw_banner(&notification, icon, dark, previews);
+            banner.picture = draw_banner(&notification, icon.as_ref(), dark, previews);
             banner.drawn_dark = (text::icon_waits() == waits).then_some(dark);
         }
 

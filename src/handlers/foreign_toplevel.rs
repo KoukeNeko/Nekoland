@@ -185,7 +185,7 @@ impl Nekoland {
         state.entries.retain(|entry| {
             let alive = entry.window.alive();
             if !alive {
-                entry.handles.iter().for_each(|handle| handle.closed());
+                entry.handles.iter().for_each(smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1::closed);
                 list.remove_toplevel(&entry.listed);
             }
             alive
@@ -311,8 +311,8 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, Window> for Nekoland {
                     let _ = surface.close();
                 }
             },
-            // Where the taskbar shows the window; only an animation would use it.
-            Request::SetRectangle { .. } | Request::Destroy => {}
+            // SetRectangle, where the taskbar shows the window, only an animation would use;
+            // Destroy and the rest need nothing here.
             _ => {}
         }
     }

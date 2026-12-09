@@ -389,7 +389,7 @@ pub fn cli_request(args: &[String], pane: Option<String>, stdin: impl FnOnce() -
             _ => rest.push(word.to_string()),
         }
     }
-    let cmd = cmd.ok_or(format!("a command is missing: {COMMANDS}"))?;
+    let cmd = cmd.ok_or_else(|| format!("a command is missing: {COMMANDS}"))?;
     let mut request = json!({ "cmd": cmd });
     let object = request.as_object_mut().ok_or("a request is an object")?;
     let takes_pane = !matches!(cmd.as_str(), "list" | "new-tab" | "subscribe");

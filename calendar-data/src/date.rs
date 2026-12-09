@@ -77,11 +77,13 @@ impl Date {
         (self.epoch_days() + 4).rem_euclid(7) as usize
     }
 
+    #[must_use]
     pub fn plus_days(self, days: i64) -> Self {
         Self::from_epoch_days(self.epoch_days() + days)
     }
 
     /// The same day of another month, the last one that month has if it has no such day.
+    #[must_use]
     pub fn plus_months(self, months: i32) -> Self {
         let month = self.month_of().shifted(months);
         Self {
@@ -91,6 +93,7 @@ impl Date {
         }
     }
 
+    #[must_use]
     pub fn plus_years(self, years: i32) -> Self {
         self.plus_months(years * 12)
     }
@@ -148,6 +151,7 @@ impl Month {
         }
     }
 
+    #[must_use]
     pub fn shifted(self, by: i32) -> Self {
         let index = self.year * 12 + self.month as i32 - 1 + by;
         Self {

@@ -146,7 +146,7 @@ pub fn shortcuts_page(config: &Config) -> adw::PreferencesPage {
             state,
             #[strong]
             refresh,
-            move |row| record(row, action, state.clone(), refresh.clone())
+            move |row| record(row, action, &state, &refresh)
         ));
         reset.connect_clicked(glib::clone!(
             #[strong]
@@ -162,37 +162,34 @@ pub fn shortcuts_page(config: &Config) -> adw::PreferencesPage {
             }
         ));
     }
-    restore_row.connect_activated(glib::clone!(
-        #[strong]
-        state,
-        #[strong]
-        refresh,
-        move |row| {
-            let alert = adw::AlertDialog::new(Some("還原所有快速鍵？"), Some("自訂的快速鍵會全部移除。"));
-            alert.add_responses(&[("cancel", "取消"), ("restore", "還原")]);
-            alert.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
-            alert.set_close_response("cancel");
-            alert.connect_response(
-                Some("restore"),
-                glib::clone!(
-                    #[strong]
-                    state,
-                    #[strong]
-                    refresh,
-                    move |_, _| {
-                        let mut shortcuts = state.borrow_mut();
-                        shortcuts.custom.clear();
-                        shortcuts.write();
-                        drop(shortcuts);
-                        refresh();
-                    }
-                ),
-            );
-            alert.present(Some(row));
-        }
-    ));
+    restore_row.connect_activated(move |row| restore_all(row, &state, &refresh));
 
     page
+}
+
+/// Asks before taking every custom shortcut away, and takes them.
+fn restore_all(row: &adw::ActionRow, state: &Rc<RefCell<Shortcuts>>, refresh: &Rc<dyn Fn()>) {
+    let alert = adw::AlertDialog::new(Some("還原所有快速鍵？"), Some("自訂的快速鍵會全部移除。"));
+    alert.add_responses(&[("cancel", "取消"), ("restore", "還原")]);
+    alert.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
+    alert.set_close_response("cancel");
+    alert.connect_response(
+        Some("restore"),
+        glib::clone!(
+            #[strong]
+            state,
+            #[strong]
+            refresh,
+            move |_, _| {
+                let mut shortcuts = state.borrow_mut();
+                shortcuts.custom.clear();
+                shortcuts.write();
+                drop(shortcuts);
+                refresh();
+            }
+        ),
+    );
+    alert.present(Some(row));
 }
 
 /// Whether a key is a modifier, which a combination is made with rather than of.
@@ -222,8 +219,8 @@ fn may_be_alone(key: &str) -> bool {
 fn record(
     row: &adw::ActionRow,
     action: &'static Action,
-    state: Rc<RefCell<Shortcuts>>,
-    refresh: Rc<dyn Fn()>,
+    state: &Rc<RefCell<Shortcuts>>,
+    refresh: &Rc<dyn Fn()>,
 ) {
     let alert = adw::AlertDialog::new(Some(action.title), Some("按下新的組合鍵"));
     alert.add_response("cancel", "取消");
@@ -265,7 +262,7 @@ fn record(
             refresh();
         }
     );
-    let apply = Rc::new(apply);
+    let apply: Rc<dyn Fn(Combo, Option<&'static Action>)> = Rc::new(apply);
 
     let taken = glib::clone!(
         #[weak]
@@ -294,8 +291,16 @@ fn record(
             }
         }
     );
-    let taken = Rc::new(taken);
+    let taken: Rc<dyn Fn(Combo)> = Rc::new(taken);
+    alert.add_controller(key_controller(&alert, &taken));
+    connect_answer(&alert, action, (state, refresh), &pending, &apply);
+    inhibit_shortcuts_while_open(row, &alert);
+    alert.present(Some(row));
+}
 
+/// Takes what is pressed in `alert` as keys for `taken`, Super alone too, and says when they
+/// cannot be a shortcut.
+fn key_controller(alert: &adw::AlertDialog, taken: &Rc<dyn Fn(Combo)>) -> gtk::EventControllerKey {
     // Super pressed and let go with nothing between is a shortcut of its own.
     let super_alone = Rc::new(std::cell::Cell::new(false));
     let keys = gtk::EventControllerKey::new();
@@ -359,8 +364,18 @@ fn record(
             }
         }
     ));
-    alert.add_controller(keys);
+    keys
+}
 
+/// Does what `alert` is answered with: takes the keys waiting in `pending` from the action
+/// that has them, or clears `action`'s keys or puts its default back.
+fn connect_answer(
+    alert: &adw::AlertDialog,
+    action: &'static Action,
+    (state, refresh): (&Rc<RefCell<Shortcuts>>, &Rc<dyn Fn()>),
+    pending: &Rc<RefCell<Option<(Combo, &'static Action)>>>,
+    apply: &Rc<dyn Fn(Combo, Option<&'static Action>)>,
+) {
     alert.connect_response(
         None,
         glib::clone!(
@@ -389,9 +404,11 @@ fn record(
             }
         ),
     );
+}
 
-    // Nekoland's own shortcuts go to the dialog while it is open, as a key of theirs is
-    // what it may be given.
+/// Nekoland's own shortcuts go to the dialog while it is open, as a key of theirs is what it
+/// may be given.
+fn inhibit_shortcuts_while_open(row: &adw::ActionRow, alert: &adw::AlertDialog) {
     let toplevel = row
         .root()
         .and_then(|root| root.surface())
@@ -404,5 +421,4 @@ fn record(
             toplevel.restore_system_shortcuts();
         }
     });
-    alert.present(Some(row));
 }

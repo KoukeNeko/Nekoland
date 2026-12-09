@@ -236,7 +236,6 @@ pub fn parse(lsblk: &str, backing: &HashMap<String, String>) -> Result<Vec<Disk>
         let file = backing.get(&path).cloned().or_else(|| Some(text(node, "back-file")).filter(|file| !file.is_empty()));
         let image = match (kind.as_str(), file) {
             ("loop", Some(file)) if !file.starts_with("/var/lib/snapd") => Some(file),
-            ("loop", _) => continue,
             ("disk", _) if !name.starts_with("zram") && !name.starts_with("ram") => None,
             // A disc is shown while it holds something.
             ("rom", _) if !fstype.is_empty() => None,

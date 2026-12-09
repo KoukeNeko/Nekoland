@@ -133,7 +133,7 @@ pub fn watch(events: Sender<Event>) {
     }
     let spawned = std::thread::Builder::new().name("nekoland-vpn".into()).spawn(move || loop {
         let socket = std::env::var_os("PLAITWAY_SOCKET").filter(|socket| !socket.is_empty());
-        while !std::path::Path::new(socket.as_deref().unwrap_or(SOCKET.as_ref())).exists() {
+        while !std::path::Path::new(socket.as_deref().unwrap_or_else(|| SOCKET.as_ref())).exists() {
             std::thread::sleep(RETRY);
         }
         let mut told: Option<Vec<Tunnel>> = None;

@@ -110,32 +110,7 @@ pub(crate) fn devices_page() -> adw::PreferencesPage {
             }
         ),
     );
-
-    let actions = gio::SimpleActionGroup::new();
-    let hidden = gio::SimpleAction::new_stateful("show-hidden", None, &false.to_variant());
-    hidden.connect_change_state(glib::clone!(
-        #[strong]
-        shown,
-        move |action, state| {
-            let Some(on) = state.and_then(|state| state.get::<bool>()) else {
-                return;
-            };
-            action.set_state(&on.to_variant());
-            shown.hidden.set(on);
-            fill(&shown);
-        }
-    ));
-    actions.add_action(&hidden);
-    let scan = gio::SimpleAction::new("scan", None);
-    scan.connect_activate(glib::clone!(
-        #[strong]
-        shown,
-        #[weak]
-        page,
-        move |_, _| run_root(&shown, page.upcast_ref(), "無法掃描硬體變更".into(), ops::scan)
-    ));
-    actions.add_action(&scan);
-    page.insert_action_group("devices", Some(&actions));
+    page.insert_action_group("devices", Some(&device_actions(&shown, &page)));
 
     page.connect_map(glib::clone!(
         #[strong]
@@ -153,6 +128,35 @@ pub(crate) fn devices_page() -> adw::PreferencesPage {
         glib::ControlFlow::Continue
     });
     page
+}
+
+/// The page's actions: showing the hidden devices, and scanning for hardware changes.
+fn device_actions(shown: &Rc<Shown>, page: &adw::PreferencesPage) -> gio::SimpleActionGroup {
+    let actions = gio::SimpleActionGroup::new();
+    let hidden = gio::SimpleAction::new_stateful("show-hidden", None, &false.to_variant());
+    hidden.connect_change_state(glib::clone!(
+        #[strong]
+        shown,
+        move |action, state| {
+            let Some(on) = state.and_then(glib::Variant::get::<bool>) else {
+                return;
+            };
+            action.set_state(&on.to_variant());
+            shown.hidden.set(on);
+            fill(&shown);
+        }
+    ));
+    actions.add_action(&hidden);
+    let scan = gio::SimpleAction::new("scan", None);
+    scan.connect_activate(glib::clone!(
+        #[strong]
+        shown,
+        #[weak]
+        page,
+        move |_, _| run_root(&shown, page.upcast_ref(), "無法掃描硬體變更".into(), ops::scan)
+    ));
+    actions.add_action(&scan);
+    actions
 }
 
 fn reload(shown: &Rc<Shown>) {
@@ -732,7 +736,7 @@ fn open_device(shown: &Rc<Shown>, from: &impl IsA<gtk::Widget>, device: &Device)
         &device.name,
         &about,
         (device.state, device.state.name()),
-        action.as_ref().map(|button| button.upcast_ref()),
+        action.as_ref().map(Cast::upcast_ref),
     );
     // Laid out as the page of devices is, its card and its bar where that page has them.
     let page = adw::PreferencesPage::new();
@@ -762,7 +766,7 @@ fn general_page(shown: &Rc<Shown>, device: &Device) -> gtk::Box {
     facts.add(&fact("位置", &model::location(device)));
     facts.add(&fact(
         "驅動程式",
-        device.driver.as_deref().unwrap_or(State::NoDriver.name()),
+        device.driver.as_deref().unwrap_or_else(|| State::NoDriver.name()),
     ));
     for (name, value) in model::facts(device) {
         facts.add(&fact(name, &value));
@@ -822,7 +826,7 @@ fn driver_page(shown: &Rc<Shown>, device: &Device) -> gtk::Box {
     if device.usb_device {
         return page;
     }
-    let (node, facts) = (device.node.clone(), facts.clone());
+    let (node, facts) = (device.node.clone(), facts);
     glib::spawn_future_local(async move {
         let Ok(info) = gio::spawn_blocking(move || model::driver_info(&node, &driver)).await else {
             return;

@@ -537,6 +537,28 @@ pub struct Overlay<'a> {
 
 type Rgb = (f64, f64, f64);
 
+/// One of the bar's items right of the menus: what it is, its name, its icon's name and the
+/// folder of its theme, and its pixels when it sends them.
+type Icon = (Source, String, String, String, Option<(i32, i32, Vec<u8>)>);
+/// An item placed on the bar: where it is, the battery's percentage shown before it, and how
+/// wide what is shown before its icon is.
+type Placed = (Icon, Rectangle<i32, Logical>, Option<String>, i32);
+
+/// Lights `rect` of the bar, as an open menu's title is.
+fn highlight(cr: &Context, rect: Rectangle<i32, Logical>, colors: &Colors) {
+    let y = (MENU_BAR_HEIGHT - TITLE_HIGHLIGHT_HEIGHT) / 2;
+    text::rounded_rectangle(
+        cr,
+        f64::from(rect.loc.x),
+        f64::from(y),
+        f64::from(rect.size.w),
+        f64::from(TITLE_HIGHLIGHT_HEIGHT),
+        f64::from(crate::radius::INNER),
+    );
+    cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
+    let _ = cr.fill();
+}
+
 pub(crate) struct Colors {
     pub(crate) ink: Rgb,
     pub(crate) ink_3: Rgb,
@@ -808,6 +830,86 @@ impl MenuBar {
         icon.or_else(|| found.then(|| text::named_icon(FALLBACK_STATUS_ICON, "", STATUS_ICON, tint)).flatten())
     }
 
+    /// The network item's menu: what the connection is, and its address.
+    fn network_entries(&self) -> Vec<Entry> {
+        match &self.network {
+            Some(network) => {
+                let kind = if network.wireless { "Wi-Fi" } else { "乙太網路" };
+                let state = if network.connected {
+                    "已連線"
+                } else {
+                    "未連線"
+                };
+                let mut entries = vec![
+                    Entry::note(format!("{kind}：{state}")),
+                    Entry::note(network.interface.clone()),
+                ];
+                if let Some(address) = network.address {
+                    entries.push(Entry::note(format!("IP 位址 {address}")));
+                }
+                entries
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The battery item's menu: its charge, whether it is charging, and the power settings.
+    fn battery_entries(&self) -> Vec<Entry> {
+        match self.battery {
+            Some(battery) => {
+                let state = if battery.charging {
+                    "充電中"
+                } else if battery.plugged_full {
+                    "已接上電源"
+                } else {
+                    "使用電池"
+                };
+                vec![
+                    Entry::note(format!("電池 {}%", battery.percent)),
+                    Entry::note(state.to_string()),
+                    Entry::separator(),
+                    Entry::item("電源設定⋯", Command::SettingsPage("電源")),
+                ]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Looks again, every `RECORDING_POLL`, whether a screen recording is going on, for the
+    /// item that stops it.
+    fn poll_recording(&mut self) {
+        if self.recording_read.is_none_or(|read| read.elapsed() >= RECORDING_POLL) {
+            self.recording_read = Some(Instant::now());
+            // The file names the recorder's process first; one that ended leaves the file behind.
+            let recording = std::env::var_os("XDG_RUNTIME_DIR")
+                .and_then(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join(RECORDING_FILE)).ok())
+                .and_then(|text| text.lines().next()?.trim().parse::<u32>().ok())
+                .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+            if recording != self.recording {
+                self.recording = recording;
+                self.items_revision += 1;
+            }
+        }
+    }
+
+    /// Asks again for the menus of each program on the bus named `bus_name`, which changed.
+    fn ask_menus_again(&self, bus_name: &str) {
+        let addresses: Vec<AppMenuAddress> = self
+            .addresses
+            .values()
+            .chain(self.x11_addresses.values())
+            .filter(|address| match address {
+                AppMenuAddress::Dbusmenu { bus, .. } | AppMenuAddress::Gtk { bus, .. } => *bus == bus_name,
+            })
+            .cloned()
+            .collect();
+        if let Some(bus) = &self.bus {
+            for address in addresses {
+                bus.send(Request::AppMenus(address));
+            }
+        }
+    }
+
     /// Lays the bar out and draws it, its text for a `dark` background, on glass when it has
     /// a `background`.
     fn draw_bar(
@@ -820,8 +922,6 @@ impl MenuBar {
     ) {
         let colors = colors(dark);
         let open = self.menu().and_then(|open| open.title);
-        let title_font = font("Medium", 10.0);
-        let app_font = font("Bold", 10.0);
 
         let Ok(mut surface) = text::canvas(width.max(1), MENU_BAR_HEIGHT) else {
             return;
@@ -835,21 +935,78 @@ impl MenuBar {
             let _ = cr.paint();
         }
 
-        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
-        let highlight = |cr: &Context, rect: Rectangle<i32, Logical>| {
-            let y = (MENU_BAR_HEIGHT - TITLE_HIGHLIGHT_HEIGHT) / 2;
-            text::rounded_rectangle(
-                cr,
-                f64::from(rect.loc.x),
-                f64::from(y),
-                f64::from(rect.size.w),
-                f64::from(TITLE_HIGHLIGHT_HEIGHT),
-                f64::from(crate::radius::INNER),
-            );
-            cr.set_source_rgb(colors.ink.0, colors.ink.1, colors.ink.2);
-            let _ = cr.fill();
-        };
+        self.draw_titles(&cr, titles, open, &colors);
+        let mut right = self.draw_clock_side(&cr, (width, open), clock, dark, &colors, config);
 
+        let clock_font = font("Medium", 10.0);
+        let slot = STATUS_ICON + config.menu_bar_spacing.min(32) as i32;
+        let icons = self.status_icons(config);
+        // Those that move go in the order they were left in, the ones not in it on the left.
+        let order = self.reorder.as_ref().map_or(&config.menu_bar_order, |drag| &drag.order);
+        let (fixed, mut moving): (Vec<Icon>, Vec<Icon>) =
+            icons.into_iter().partition(|icon| self.order_name(&icon.0).is_none());
+        moving.sort_by_key(|icon| {
+            let name = self.order_name(&icon.0);
+            let rank = name.as_ref().and_then(|name| order.iter().position(|placed| placed == name));
+            // An input method not yet placed starts at the right, by the control centre, where
+            // Windows and the Mac have theirs.
+            let input_method = name.is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name.starts_with("item:fcitx") || name.starts_with("item:ibus")
+            });
+            (if rank.is_some() { 1 } else if input_method { 0 } else { 2 }, std::cmp::Reverse(rank))
+        });
+        let fixed_count = fixed.len();
+        // The left and right ends of the icons that move.
+        let mut region = (right, right);
+        let mut placed = Vec::new();
+        for (index, icon) in fixed.into_iter().chain(moving).enumerate() {
+            if index == fixed_count {
+                region.1 = right;
+            }
+            // The battery's percentage, when shown, goes before its icon, in the clock's type.
+            let percent = self
+                .battery
+                .filter(|_| icon.0 == Source::Battery && config.menu_bar_battery_percent)
+                .map(|battery| format!("{}%", battery.percent));
+            let label_width = match &icon.0 {
+                Source::Stats(View::Module(module)) => self.stats.item_width(*module, config) - STATUS_ICON,
+                Source::Stats(View::Summary) => self.stats.combined_width(config) - STATUS_ICON,
+                _ => percent.as_ref().map_or(0, |percent| text_size(percent, &clock_font).0 + 4),
+            };
+            let rect = Rectangle::new(
+                (right - slot - label_width, 0).into(),
+                (slot + label_width, MENU_BAR_HEIGHT).into(),
+            );
+            right = rect.loc.x;
+            placed.push((icon, rect, percent, label_width));
+        }
+        region.0 = right;
+
+        self.draw_status_icons(&cr, placed, (width, region, slot), open, &colors, config);
+        drop(cr);
+        // A reading that slides in asks for the bar many times a second, and most of those
+        // come out as the picture before: that one stays, and the display has nothing new.
+        let hash = text::pixels_hash(&mut surface);
+        if hash.is_some() && hash == self.picture_hash && self.picture.is_some() {
+            return;
+        }
+        self.picture_hash = hash;
+        self.picture = text::picture(surface);
+    }
+
+    /// Draws the bar's left side, the mark and then the application's menus, the one `open`
+    /// lit, and keeps where each is.
+    fn draw_titles(
+        &mut self,
+        cr: &Context,
+        titles: Vec<(Source, Option<String>)>,
+        open: Option<usize>,
+        colors: &Colors,
+    ) {
+        let title_font = font("Medium", 10.0);
+        let app_font = font("Bold", 10.0);
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
         // Left: the mark, then the application's menus.
         self.titles.clear();
         let mut x = 8;
@@ -868,17 +1025,30 @@ impl MenuBar {
             );
             let lit = open == Some(self.titles.len());
             if lit {
-                highlight(&cr, rect);
+                highlight(cr, rect, colors);
             }
             let color = if lit { colors.on_ink } else { colors.ink };
             match &label {
-                None => draw_logo(&cr, f64::from(x + TITLE_PADDING), center - LOGO / 2.0, color),
-                Some(label) => show_text(&cr, label, font, f64::from(x + TITLE_PADDING), center, color),
+                None => draw_logo(cr, f64::from(x + TITLE_PADDING), center - LOGO / 2.0, color),
+                Some(label) => show_text(cr, label, font, f64::from(x + TITLE_PADDING), center, color),
             }
             self.titles.push(Title { rect, source });
             x += rect.size.w;
         }
+    }
 
+    /// Draws the bar's right end, from the edge in: the bell, the clock and the island, and
+    /// keeps where each is. Returns where the system's items begin, on their right.
+    fn draw_clock_side(
+        &mut self,
+        cr: &Context,
+        (width, open): (i32, Option<usize>),
+        clock: &Face,
+        dark: bool,
+        colors: &Colors,
+        config: &config::Config,
+    ) -> i32 {
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
         // Right, from the edge in: the bell, the clock, the system's items, then the programs'.
         let slot = STATUS_ICON + config.menu_bar_spacing.min(32) as i32;
         let icon_at = |side| f64::from(side - STATUS_ICON) / 2.0;
@@ -886,10 +1056,10 @@ impl MenuBar {
         let bell_rect = Rectangle::new((width - CLOCK_PADDING - slot, 0).into(), (slot, MENU_BAR_HEIGHT).into());
         let bell_lit = self.notification_center().is_some();
         if bell_lit {
-            highlight(&cr, bell_rect);
+            highlight(cr, bell_rect, colors);
         }
         crate::notification_center::draw_bar_icon(
-            &cr,
+            cr,
             f64::from(bell_rect.loc.x) + icon_at(slot),
             icon_at(MENU_BAR_HEIGHT),
             f64::from(STATUS_ICON),
@@ -910,16 +1080,16 @@ impl MenuBar {
         // The flash lights the clock as an open menu's title is lit.
         let clock_lit = open == Some(self.titles.len()) || self.clock_panel().is_some() || clock.flash;
         if clock_lit {
-            highlight(&cr, clock_rect);
+            highlight(cr, clock_rect, colors);
         } else if config.clock_style != config::ClockStyle::Plain {
             let y = f64::from((MENU_BAR_HEIGHT - TITLE_HIGHLIGHT_HEIGHT) / 2);
             let (x, w, h) = (f64::from(clock_rect.loc.x), f64::from(clock_rect.size.w), f64::from(TITLE_HIGHLIGHT_HEIGHT));
             if config.clock_style == config::ClockStyle::Opaque {
-                text::rounded_rectangle(&cr, x, y, w, h, f64::from(crate::radius::INNER));
+                text::rounded_rectangle(cr, x, y, w, h, f64::from(crate::radius::INNER));
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, CLOCK_FILL_ALPHA);
                 let _ = cr.fill();
             } else {
-                text::rounded_rectangle(&cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(crate::radius::INNER) - 0.5);
+                text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(crate::radius::INNER) - 0.5);
                 cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, CLOCK_OUTLINE_ALPHA);
                 cr.set_line_width(1.0);
                 let _ = cr.stroke();
@@ -927,9 +1097,9 @@ impl MenuBar {
         }
         let clock_ink = if clock_lit { colors.on_ink } else { colors.ink };
         if let Some(day) = clock.glyph_day {
-            crate::clockbar::draw_glyph(&cr, f64::from(right), center, day, clock_ink);
+            crate::clockbar::draw_glyph(cr, f64::from(right), center, day, clock_ink);
         }
-        show_text(&cr, &clock.text, &clock_font, f64::from(right + glyph_room), center, clock_ink);
+        show_text(cr, &clock.text, &clock_font, f64::from(right + glyph_room), center, clock_ink);
         self.titles.push(Title {
             rect: clock_rect,
             source: Source::Clock,
@@ -938,12 +1108,15 @@ impl MenuBar {
         let island = self.stretch_island(config.animations);
         if island >= 1.0 {
             let rect = crate::island::pill(right, island);
-            crate::island::draw_pill(&cr, rect, self.island_uses(), (self.island().is_some(), dark));
+            crate::island::draw_pill(cr, rect, self.island_uses(), (self.island().is_some(), dark));
             self.titles.push(Title { rect, source: Source::Island });
             right = rect.loc.x;
         }
+        right
+    }
 
-        type Icon = (Source, String, String, String, Option<(i32, i32, Vec<u8>)>);
+    /// The items the bar shows right of the menus, the system's first and the programs' after.
+    fn status_icons(&self, config: &config::Config) -> Vec<Icon> {
         let mut icons: Vec<Icon> = vec![(Source::Control, String::new(), String::new(), String::new(), None)];
         if self.recording {
             icons.push((
@@ -988,8 +1161,7 @@ impl MenuBar {
         for view in views.into_iter().rev() {
             icons.push((Source::Stats(view), view.order_name().into(), String::new(), String::new(), None));
         }
-        let items: Vec<StatusItem> = self.items.iter().filter(|item| !item.passive).cloned().collect();
-        icons.extend(items.into_iter().map(|item| {
+        icons.extend(self.items.iter().filter(|item| !item.passive).cloned().map(|item| {
             (
                 Source::Status(item.key.clone()),
                 item.key,
@@ -998,48 +1170,23 @@ impl MenuBar {
                 item.pixmap,
             )
         }));
-        // Those that move go in the order they were left in, the ones not in it on the left.
-        let order = self.reorder.as_ref().map_or(&config.menu_bar_order, |drag| &drag.order);
-        let (fixed, mut moving): (Vec<Icon>, Vec<Icon>) =
-            icons.into_iter().partition(|icon| self.order_name(&icon.0).is_none());
-        moving.sort_by_key(|icon| {
-            let name = self.order_name(&icon.0);
-            let rank = name.as_ref().and_then(|name| order.iter().position(|placed| placed == name));
-            // An input method not yet placed starts at the right, by the control centre, where
-            // Windows and the Mac have theirs.
-            let input_method = name.is_some_and(|name| {
-                let name = name.to_ascii_lowercase();
-                name.starts_with("item:fcitx") || name.starts_with("item:ibus")
-            });
-            (if rank.is_some() { 1 } else if input_method { 0 } else { 2 }, std::cmp::Reverse(rank))
-        });
-        let fixed_count = fixed.len();
-        // The left and right ends of the icons that move.
-        let mut region = (right, right);
-        let mut placed = Vec::new();
-        for (index, icon) in fixed.into_iter().chain(moving).enumerate() {
-            if index == fixed_count {
-                region.1 = right;
-            }
-            // The battery's percentage, when shown, goes before its icon, in the clock's type.
-            let percent = self
-                .battery
-                .filter(|_| icon.0 == Source::Battery && config.menu_bar_battery_percent)
-                .map(|battery| format!("{}%", battery.percent));
-            let label_width = match &icon.0 {
-                Source::Stats(View::Module(module)) => self.stats.item_width(*module, config) - STATUS_ICON,
-                Source::Stats(View::Summary) => self.stats.combined_width(config) - STATUS_ICON,
-                _ => percent.as_ref().map_or(0, |percent| text_size(percent, &clock_font).0 + 4),
-            };
-            let rect = Rectangle::new(
-                (right - slot - label_width, 0).into(),
-                (slot + label_width, MENU_BAR_HEIGHT).into(),
-            );
-            right = rect.loc.x;
-            placed.push((icon, rect, percent, label_width));
-        }
-        region.0 = right;
+        icons
+    }
 
+    /// Draws the system's and the programs' items where they were `placed`, those that move
+    /// sliding within `region` to their places, and keeps where each is.
+    fn draw_status_icons(
+        &mut self,
+        cr: &Context,
+        placed: Vec<Placed>,
+        (width, region, slot): (i32, (i32, i32), i32),
+        open: Option<usize>,
+        colors: &Colors,
+        config: &config::Config,
+    ) {
+        let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
+        let clock_font = font("Medium", 10.0);
+        let icon_at = |side| f64::from(side - STATUS_ICON) / 2.0;
         let now = Instant::now();
         // A frame late by much is not taken as a jump.
         let seconds = now.duration_since(self.slid).as_secs_f64().min(0.05);
@@ -1067,20 +1214,20 @@ impl MenuBar {
                 || (source == Source::Sound && self.sound_panel().is_some())
                 || matches!(source, Source::Stats(view) if self.stats_panel().is_some_and(|open| view.owns(open.view)));
             if lit {
-                highlight(&cr, rect);
+                highlight(cr, rect, colors);
             }
             let tint = if lit { colors.on_ink } else { colors.ink };
             if let Some(percent) = &percent {
                 let at = f64::from(rect.loc.x + (base - STATUS_ICON) / 2);
-                show_text(&cr, percent, &clock_font, at, center, tint);
+                show_text(cr, percent, &clock_font, at, center, tint);
             }
             let (icon_x, icon_y) = (f64::from(rect.loc.x) + icon_at(rect.size.w), icon_at(MENU_BAR_HEIGHT));
             if source == Source::Control {
-                control::draw_bar_icon(&cr, icon_x, icon_y, f64::from(STATUS_ICON), tint);
+                control::draw_bar_icon(cr, icon_x, icon_y, f64::from(STATUS_ICON), tint);
             } else if let Source::Stats(View::Module(module)) = source {
-                self.stats.draw_item(&cr, module, rect, tint, config);
+                self.stats.draw_item(cr, module, rect, tint, config);
             } else if source == Source::Stats(View::Summary) {
-                self.stats.draw_combined(&cr, rect, tint, config);
+                self.stats.draw_combined(cr, rect, tint, config);
             } else if let Some(icon) = self.icon(&key, &name, &theme_path, pixmap.as_ref(), tint) {
                 let (w, h) = text::points(&icon);
                 let scale = f64::from(STATUS_ICON) / w.max(h).max(1.0);
@@ -1099,15 +1246,6 @@ impl MenuBar {
         if self.reorder.is_none() && !moved {
             self.slides.clear();
         }
-        drop(cr);
-        // A reading that slides in asks for the bar many times a second, and most of those
-        // come out as the picture before: that one stays, and the display has nothing new.
-        let hash = text::pixels_hash(&mut surface);
-        if hash.is_some() && hash == self.picture_hash && self.picture.is_some() {
-            return;
-        }
-        self.picture_hash = hash;
-        self.picture = text::picture(surface);
     }
 
     /// What the order of the bar's icons calls one that Ctrl and a drag move; none for one
@@ -1650,22 +1788,7 @@ impl Nekoland {
                 bus.send(Request::Actions(app_id.clone()));
             }
         }
-        if self
-            .menu_bar
-            .recording_read
-            .is_none_or(|read| read.elapsed() >= RECORDING_POLL)
-        {
-            self.menu_bar.recording_read = Some(Instant::now());
-            // The file names the recorder's process first; one that ended leaves the file behind.
-            let recording = std::env::var_os("XDG_RUNTIME_DIR")
-                .and_then(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join(RECORDING_FILE)).ok())
-                .and_then(|text| text.lines().next()?.trim().parse::<u32>().ok())
-                .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-            if recording != self.menu_bar.recording {
-                self.menu_bar.recording = recording;
-                self.menu_bar.items_revision += 1;
-            }
-        }
+        self.menu_bar.poll_recording();
 
         self.refresh_stats();
         let clock = self.clock_face();
@@ -1677,7 +1800,7 @@ impl Nekoland {
         };
         let drawn = Drawn {
             width: output.size.w,
-            app: app.clone(),
+            app,
             menus: self.menu_bar.menus_revision,
             open: self.menu_bar.menu().and_then(|open| open.title),
             control: self.menu_bar.control().is_some(),
@@ -1702,38 +1825,7 @@ impl Nekoland {
             || !self.menu_bar.slides.is_empty()
             || self.menu_bar.island_stretching()
         {
-            // A menu of an application that is no longer active goes with it.
-            if self
-                .menu_bar
-                .drawn
-                .as_ref()
-                .is_some_and(|before| before.app != drawn.app)
-                && self.menu_bar.menu().is_some()
-            {
-                self.menu_bar.popup = None;
-            }
-            let titles = self.left_titles();
-            // Drawn first, as drawing the bar keeps where its titles are, and without the
-            // open menu's title lit, which is the bar in use's.
-            let open = self.menu_bar.popup.take();
-            let waits = text::icon_waits();
-            let mut others = Vec::new();
-            for &width in &drawn.others {
-                if others.iter().any(|(drawn, _, _)| *drawn == width) {
-                    continue;
-                }
-                self.menu_bar.draw_bar(width, titles.clone(), &clock, (dark, background), &self.config);
-                if let Some(picture) = self.menu_bar.picture.take() {
-                    others.push((width, picture, Id::new()));
-                }
-            }
-            self.menu_bar.other_pictures = others;
-            self.menu_bar.popup = open;
-            self.menu_bar.draw_bar(output.size.w, titles, &clock, (dark, false), &self.config);
-            self.menu_bar.drawn = (text::icon_waits() == waits).then(|| Drawn {
-                open: self.menu_bar.menu().and_then(|open| open.title),
-                ..drawn
-            });
+            self.redraw_bar(drawn, &clock, output.size.w);
         }
         let tint = background.then(|| crate::glass::tint(dark, Tier::Bar));
         let key = tint.map(|tint| (output.size.w, dark, tint.3.to_bits()));
@@ -1770,6 +1862,44 @@ impl Nekoland {
         self.refresh_snap_assist();
         self.refresh_divider();
         self.refresh_widgets();
+    }
+
+    /// Draws the bar again as `drawn` describes it, `own_width` wide, and once for each other
+    /// display's width, as those bars are drawn.
+    fn redraw_bar(&mut self, drawn: Drawn, clock: &Face, own_width: i32) {
+        let (dark, background) = (drawn.dark, drawn.background);
+        // A menu of an application that is no longer active goes with it.
+        if self
+            .menu_bar
+            .drawn
+            .as_ref()
+            .is_some_and(|before| before.app != drawn.app)
+            && self.menu_bar.menu().is_some()
+        {
+            self.menu_bar.popup = None;
+        }
+        let titles = self.left_titles();
+        // Drawn first, as drawing the bar keeps where its titles are, and without the
+        // open menu's title lit, which is the bar in use's.
+        let open = self.menu_bar.popup.take();
+        let waits = text::icon_waits();
+        let mut others = Vec::new();
+        for &width in &drawn.others {
+            if others.iter().any(|(drawn, _, _)| *drawn == width) {
+                continue;
+            }
+            self.menu_bar.draw_bar(width, titles.clone(), clock, (dark, background), &self.config);
+            if let Some(picture) = self.menu_bar.picture.take() {
+                others.push((width, picture, Id::new()));
+            }
+        }
+        self.menu_bar.other_pictures = others;
+        self.menu_bar.popup = open;
+        self.menu_bar.draw_bar(own_width, titles, clock, (dark, false), &self.config);
+        self.menu_bar.drawn = (text::icon_waits() == waits).then(|| Drawn {
+            open: self.menu_bar.menu().and_then(|open| open.title),
+            ..drawn
+        });
     }
 
     /// What the bar and its open menus put on screen, front first.
@@ -1895,24 +2025,7 @@ impl Nekoland {
                 }
                 bar.menus_revision += 1;
             }
-            Event::MenusChanged(bus_name) => {
-                let addresses: Vec<AppMenuAddress> = bar
-                    .addresses
-                    .values()
-                    .chain(bar.x11_addresses.values())
-                    .filter(|address| match address {
-                        AppMenuAddress::Dbusmenu { bus, .. } | AppMenuAddress::Gtk { bus, .. } => {
-                            *bus == bus_name
-                        }
-                    })
-                    .cloned()
-                    .collect();
-                if let Some(bus) = &bar.bus {
-                    for address in addresses {
-                        bus.send(Request::AppMenus(address));
-                    }
-                }
-            }
+            Event::MenusChanged(bus_name) => bar.ask_menus_again(&bus_name),
             Event::Item(item) => {
                 match bar.items.iter_mut().find(|known| known.key == item.key) {
                     Some(known) => *known = item,
@@ -1937,28 +2050,14 @@ impl Nekoland {
             Event::Notify(_) | Event::CloseNotification(_) => {}
             // What is typed into the applications' search field.
             Event::Ime(event) => self.ime_event(event),
-            Event::Launcher { sender, app_id, update } => self.dock_launcher(sender, app_id, update),
+            Event::Launcher { sender, app_id, update } => self.dock_launcher(sender, &app_id, &update),
             Event::LauncherGone(sender) => self.dock_launcher_gone(&sender),
             Event::Orientation(orientation) => self.orientation_changed(orientation),
             Event::Sleeping(sleeping) => {
                 self.lighting.sleeping(sleeping);
                 self.prepare_for_sleep(sleeping)
             }
-            Event::Sound(mixer) => {
-                let volume = mixer.as_ref().and_then(|mixer| mixer.output()).map(|device| device.volume);
-                let muted = mixer.as_ref().and_then(|mixer| mixer.input()).is_some_and(|input| input.volume.muted);
-                self.lighting.muted(muted);
-                let recording = |mixer: &Option<crate::sound::Mixer>| mixer.as_ref().is_some_and(|mixer| !mixer.recorders.is_empty());
-                if recording(&bar.mixer) != recording(&mixer) {
-                    bar.items_revision += 1;
-                }
-                bar.mixer = mixer;
-                // The bar shows the default output's volume only.
-                if bar.sound != volume {
-                    bar.sound = volume;
-                    bar.items_revision += 1;
-                }
-            }
+            Event::Sound(mixer) => self.sound_event(mixer),
             Event::Network(network) => {
                 bar.network = network;
                 bar.items_revision += 1;
@@ -1967,24 +2066,48 @@ impl Nekoland {
                 bar.battery = battery;
                 bar.items_revision += 1;
             }
-            Event::Vpn(tunnels) => {
-                // A profile that comes to ask for a password is asked about in Settings, as
-                // Plaitway's app opened its window; Settings open already asks by itself.
-                let newly_asks = tunnels.iter().flatten().any(|tunnel| {
-                    tunnel.asks_for_password()
-                        && !bar.vpn.iter().flatten().any(|old| old.id == tunnel.id && old.asks_for_password())
-                });
-                bar.vpn = tunnels;
-                bar.items_revision += 1;
-                if newly_asks && self.app_windows(crate::vpn::SETTINGS_APP_ID).is_empty() {
-                    self.run_menu_command(Command::SettingsPage(crate::vpn::SETTINGS_PAGE));
-                }
-            }
+            Event::Vpn(tunnels) => self.vpn_event(tunnels),
             Event::InUse(devices, users) => {
                 bar.in_use = crate::privacy::InUse { screen: bar.in_use.screen, ..devices };
                 bar.users = users;
                 bar.items_revision += 1;
             }
+        }
+    }
+
+    /// Takes in what the sound watcher read of the mixer: the volume the bar shows, and
+    /// whether the microphone is muted or recorded from.
+    fn sound_event(&mut self, mixer: Option<crate::sound::Mixer>) {
+        let volume = mixer.as_ref().and_then(|mixer| mixer.output()).map(|device| device.volume);
+        let muted = mixer.as_ref().and_then(|mixer| mixer.input()).is_some_and(|input| input.volume.muted);
+        self.lighting.muted(muted);
+        let bar = &mut self.menu_bar;
+        let recording = |mixer: &Option<crate::sound::Mixer>| mixer.as_ref().is_some_and(|mixer| !mixer.recorders.is_empty());
+        if recording(&bar.mixer) != recording(&mixer) {
+            bar.items_revision += 1;
+        }
+        bar.mixer = mixer;
+        // The bar shows the default output's volume only.
+        if bar.sound != volume {
+            bar.sound = volume;
+            bar.items_revision += 1;
+        }
+    }
+
+    /// Takes in the VPN helper's profiles, and asks in Settings about one that came to ask
+    /// for a password.
+    fn vpn_event(&mut self, tunnels: Option<Vec<crate::vpn::Tunnel>>) {
+        let bar = &mut self.menu_bar;
+        // A profile that comes to ask for a password is asked about in Settings, as
+        // Plaitway's app opened its window; Settings open already asks by itself.
+        let newly_asks = tunnels.iter().flatten().any(|tunnel| {
+            tunnel.asks_for_password()
+                && !bar.vpn.iter().flatten().any(|old| old.id == tunnel.id && old.asks_for_password())
+        });
+        bar.vpn = tunnels;
+        bar.items_revision += 1;
+        if newly_asks && self.app_windows(crate::vpn::SETTINGS_APP_ID).is_empty() {
+            self.run_menu_command(Command::SettingsPage(crate::vpn::SETTINGS_PAGE));
         }
     }
 
@@ -2382,35 +2505,7 @@ impl Nekoland {
                 Entry::item("鎖定螢幕", Command::Lock).shortcut(&self.shortcut_label("lock")),
                 Entry::item("登出⋯", Command::LogOut),
             ],
-            Source::App => {
-                let mut entries = Vec::new();
-                if has("about") {
-                    entries.push(Entry::item(
-                        format!("關於「{name}」"),
-                        Command::Action("about".into()),
-                    ));
-                    entries.push(Entry::separator());
-                }
-                if has("preferences") {
-                    entries.push(Entry::item("設定⋯", Command::Action("preferences".into())));
-                }
-                if has("shortcuts") {
-                    entries.push(Entry::item("鍵盤快速鍵", Command::Action("shortcuts".into())));
-                }
-                if has("preferences") || has("shortcuts") {
-                    entries.push(Entry::separator());
-                }
-                entries.push(Entry::item(format!("隱藏「{name}」"), Command::Hide).shortcut(&self.shortcut_label("hide-app")));
-                entries.push(Entry::item("隱藏其他", Command::HideOthers).shortcut(&self.shortcut_label("hide-others")));
-                entries.push(
-                    Entry::item("顯示全部", Command::ShowAll)
-                        .enabled(!self.minimized.is_empty())
-                        .shortcut(&self.shortcut_label("show-all")),
-                );
-                entries.push(Entry::separator());
-                entries.push(Entry::item(format!("結束「{name}」"), Command::Quit).shortcut(&self.shortcut_label("quit-app")));
-                entries
-            }
+            Source::App => self.app_entries(&actions, &name),
             Source::AppMenu(index) => self
                 .active_menus()
                 .get(*index)
@@ -2428,41 +2523,7 @@ impl Nekoland {
                 );
                 entries
             }
-            Source::Edit => {
-                // With no window in front, copying, pasting and choosing all act on the
-                // desktop's files, as the Finder's do.
-                let desktop = self.desktop_edit_targets().filter(|_| !has_window);
-                let chosen = desktop.map(<[_]>::to_vec).unwrap_or_default();
-                let on_desktop = |id, command| match desktop {
-                    Some(_) => Command::Desktop(command),
-                    None => Command::AppAction(id),
-                };
-                let copy = on_desktop("copy", DesktopCommand::Copy(chosen.clone()));
-                let paste = on_desktop("paste", DesktopCommand::Paste);
-                let all = on_desktop("select-all", DesktopCommand::SelectAll);
-                let label = |id| self.shortcut_label(id);
-                vec![
-                    Entry::item("還原", Command::AppAction("undo"))
-                        .shortcut(&label("undo"))
-                        .enabled(has_window),
-                    Entry::item("重做", Command::AppAction("redo"))
-                        .shortcut(&label("redo"))
-                        .enabled(has_window),
-                    Entry::separator(),
-                    Entry::item("剪下", Command::AppAction("cut"))
-                        .shortcut(&label("cut"))
-                        .enabled(has_window),
-                    Entry::item("拷貝", copy)
-                        .shortcut(&label("copy"))
-                        .enabled(has_window || !chosen.is_empty()),
-                    Entry::item("貼上", paste)
-                        .shortcut(&label("paste"))
-                        .enabled(has_window || desktop.is_some()),
-                    Entry::item("全選", all)
-                        .shortcut(&label("select-all"))
-                        .enabled(has_window || desktop.is_some()),
-                ]
-            }
+            Source::Edit => self.edit_entries(has_window),
             Source::View => {
                 let fullscreen = focused.as_ref().is_some_and(|window| self.is_fullscreen(window));
                 let label = if fullscreen {
@@ -2475,58 +2536,8 @@ impl Nekoland {
                     .enabled(has_window)]
             }
             Source::Window => {
-                let mut entries = vec![
-                    Entry::item("縮到最小", Command::Minimize)
-                        .shortcut(&self.shortcut_label("minimize"))
-                        .enabled(has_window),
-                    Entry::item("縮放", Command::Zoom)
-                        .shortcut(&self.shortcut_label("arrange-maximize"))
-                        .enabled(has_window),
-                    Entry {
-                        children: self.arrange_entries(),
-                        ..Entry::note("移動與調整大小").enabled(has_window)
-                    },
-                ];
-                let desktops = self.workspaces.count();
-                let active = self.workspaces.active;
-                let mut targets: Vec<Entry> = (0..desktops)
-                    .filter(|&index| index != active)
-                    .map(|index| Entry::item(self.workspaces.name(index), Command::MoveToDesktop(index)))
-                    .collect();
-                if !targets.is_empty() {
-                    targets.push(Entry::separator());
-                }
-                targets.push(Entry::item("新桌面", Command::MoveToNewDesktop));
-                entries.push(Entry {
-                    children: targets,
-                    ..Entry::note("移到").enabled(has_window)
-                });
-                let sticky = focused.as_ref().is_some_and(|window| self.workspaces.is_sticky(window));
-                entries.push(
-                    Entry::item("在所有桌面上顯示", Command::ShowOnAllDesktops)
-                        .checked(sticky)
-                        .enabled(has_window),
-                );
-                entries.push(Entry::separator());
-                entries.push(Entry::item("全部移到最前面", Command::BringAllToFront));
-                if let Some((app_id, _)) = &app {
-                    // Minimized ones too, as the Mac's Window menu lists them.
-                    let windows: Vec<Window> = self
-                        .all_windows()
-                        .filter(|window| is_managed(window) && window_names(window).1 == *app_id)
-                        .cloned()
-                        .collect();
-                    if !windows.is_empty() {
-                        entries.push(Entry::separator());
-                    }
-                    for window in windows {
-                        let title = crate::windows::title_without_app(&window_names(&window).0, &name);
-                        let title = if title.is_empty() { name.clone() } else { title };
-                        let current = focused.as_ref() == Some(&window);
-                        entries.push(Entry::item(title, Command::Focus(window)).checked(current));
-                    }
-                }
-                entries
+                let app_id = app.as_ref().map(|(app_id, _)| app_id.as_str());
+                self.window_entries(app_id, &name, focused.as_ref())
             }
             Source::Help => {
                 if has("help") {
@@ -2545,44 +2556,9 @@ impl Nekoland {
                 .find(|item| item.key == *key)
                 .map(|item| item.menu.iter().map(Entry::from_menu).collect())
                 .unwrap_or_default(),
-            Source::Network => match &self.menu_bar.network {
-                Some(network) => {
-                    let kind = if network.wireless { "Wi-Fi" } else { "乙太網路" };
-                    let state = if network.connected {
-                        "已連線"
-                    } else {
-                        "未連線"
-                    };
-                    let mut entries = vec![
-                        Entry::note(format!("{kind}：{state}")),
-                        Entry::note(network.interface.clone()),
-                    ];
-                    if let Some(address) = network.address {
-                        entries.push(Entry::note(format!("IP 位址 {address}")));
-                    }
-                    entries
-                }
-                None => Vec::new(),
-            },
+            Source::Network => self.menu_bar.network_entries(),
             Source::Vpn => self.menu_bar.vpn.as_deref().map(crate::vpn::menu).unwrap_or_default(),
-            Source::Battery => match self.menu_bar.battery {
-                Some(battery) => {
-                    let state = if battery.charging {
-                        "充電中"
-                    } else if battery.plugged_full {
-                        "已接上電源"
-                    } else {
-                        "使用電池"
-                    };
-                    vec![
-                        Entry::note(format!("電池 {}%", battery.percent)),
-                        Entry::note(state.to_string()),
-                        Entry::separator(),
-                        Entry::item("電源設定⋯", Command::SettingsPage("電源")),
-                    ]
-                }
-                None => Vec::new(),
-            },
+            Source::Battery => self.menu_bar.battery_entries(),
             Source::Island
             | Source::Control
             | Source::Sound
@@ -2591,6 +2567,133 @@ impl Nekoland {
             | Source::Recording
             | Source::Stats(_) => Vec::new(),
         }
+    }
+
+    /// The application's menu, named `name`, with the actions it exports.
+    fn app_entries(&self, actions: &[String], name: &str) -> Vec<Entry> {
+        let has = |action: &str| actions.iter().any(|known| known == action);
+        let mut entries = Vec::new();
+        if has("about") {
+            entries.push(Entry::item(
+                format!("關於「{name}」"),
+                Command::Action("about".into()),
+            ));
+            entries.push(Entry::separator());
+        }
+        if has("preferences") {
+            entries.push(Entry::item("設定⋯", Command::Action("preferences".into())));
+        }
+        if has("shortcuts") {
+            entries.push(Entry::item("鍵盤快速鍵", Command::Action("shortcuts".into())));
+        }
+        if has("preferences") || has("shortcuts") {
+            entries.push(Entry::separator());
+        }
+        entries.push(Entry::item(format!("隱藏「{name}」"), Command::Hide).shortcut(&self.shortcut_label("hide-app")));
+        entries.push(Entry::item("隱藏其他", Command::HideOthers).shortcut(&self.shortcut_label("hide-others")));
+        entries.push(
+            Entry::item("顯示全部", Command::ShowAll)
+                .enabled(!self.minimized.is_empty())
+                .shortcut(&self.shortcut_label("show-all")),
+        );
+        entries.push(Entry::separator());
+        entries.push(Entry::item(format!("結束「{name}」"), Command::Quit).shortcut(&self.shortcut_label("quit-app")));
+        entries
+    }
+
+    /// The Edit menu, for the window in front when there is one.
+    fn edit_entries(&self, has_window: bool) -> Vec<Entry> {
+        // With no window in front, copying, pasting and choosing all act on the
+        // desktop's files, as the Finder's do.
+        let desktop = self.desktop_edit_targets().filter(|_| !has_window);
+        let chosen = desktop.map(<[_]>::to_vec).unwrap_or_default();
+        let on_desktop = |id, command| match desktop {
+            Some(_) => Command::Desktop(command),
+            None => Command::AppAction(id),
+        };
+        let copy = on_desktop("copy", DesktopCommand::Copy(chosen.clone()));
+        let paste = on_desktop("paste", DesktopCommand::Paste);
+        let all = on_desktop("select-all", DesktopCommand::SelectAll);
+        let label = |id| self.shortcut_label(id);
+        vec![
+            Entry::item("還原", Command::AppAction("undo"))
+                .shortcut(&label("undo"))
+                .enabled(has_window),
+            Entry::item("重做", Command::AppAction("redo"))
+                .shortcut(&label("redo"))
+                .enabled(has_window),
+            Entry::separator(),
+            Entry::item("剪下", Command::AppAction("cut"))
+                .shortcut(&label("cut"))
+                .enabled(has_window),
+            Entry::item("拷貝", copy)
+                .shortcut(&label("copy"))
+                .enabled(has_window || !chosen.is_empty()),
+            Entry::item("貼上", paste)
+                .shortcut(&label("paste"))
+                .enabled(has_window || desktop.is_some()),
+            Entry::item("全選", all)
+                .shortcut(&label("select-all"))
+                .enabled(has_window || desktop.is_some()),
+        ]
+    }
+
+    /// The Window menu, for the `focused` window, listing the windows of the application
+    /// `app_id`, named `name`.
+    fn window_entries(&self, app_id: Option<&str>, name: &str, focused: Option<&Window>) -> Vec<Entry> {
+        let has_window = focused.is_some();
+        let mut entries = vec![
+            Entry::item("縮到最小", Command::Minimize)
+                .shortcut(&self.shortcut_label("minimize"))
+                .enabled(has_window),
+            Entry::item("縮放", Command::Zoom)
+                .shortcut(&self.shortcut_label("arrange-maximize"))
+                .enabled(has_window),
+            Entry {
+                children: self.arrange_entries(),
+                ..Entry::note("移動與調整大小").enabled(has_window)
+            },
+        ];
+        let desktops = self.workspaces.count();
+        let active = self.workspaces.active;
+        let mut targets: Vec<Entry> = (0..desktops)
+            .filter(|&index| index != active)
+            .map(|index| Entry::item(self.workspaces.name(index), Command::MoveToDesktop(index)))
+            .collect();
+        if !targets.is_empty() {
+            targets.push(Entry::separator());
+        }
+        targets.push(Entry::item("新桌面", Command::MoveToNewDesktop));
+        entries.push(Entry {
+            children: targets,
+            ..Entry::note("移到").enabled(has_window)
+        });
+        let sticky = focused.is_some_and(|window| self.workspaces.is_sticky(window));
+        entries.push(
+            Entry::item("在所有桌面上顯示", Command::ShowOnAllDesktops)
+                .checked(sticky)
+                .enabled(has_window),
+        );
+        entries.push(Entry::separator());
+        entries.push(Entry::item("全部移到最前面", Command::BringAllToFront));
+        if let Some(app_id) = app_id {
+            // Minimized ones too, as the Mac's Window menu lists them.
+            let windows: Vec<Window> = self
+                .all_windows()
+                .filter(|window| is_managed(window) && window_names(window).1 == app_id)
+                .cloned()
+                .collect();
+            if !windows.is_empty() {
+                entries.push(Entry::separator());
+            }
+            for window in windows {
+                let title = crate::windows::title_without_app(&window_names(&window).0, name);
+                let title = if title.is_empty() { name.to_string() } else { title };
+                let current = focused == Some(&window);
+                entries.push(Entry::item(title, Command::Focus(window)).checked(current));
+            }
+        }
+        entries
     }
 
     /// Whether the open popup is the one of the bar's title at `title`.
@@ -2847,17 +2950,12 @@ impl Nekoland {
         let opens_submenu = highlighted.is_some_and(|row| !current.entries[row].children.is_empty());
 
         match sym {
-            Keysym::Escape if depth > 0 => {
+            Keysym::Escape | Keysym::Left if depth > 0 => {
                 if let Some(open) = self.menu_bar.menu_mut() {
                     open.levels.truncate(depth);
                 }
             }
             Keysym::Escape => self.close_menu(),
-            Keysym::Left if depth > 0 => {
-                if let Some(open) = self.menu_bar.menu_mut() {
-                    open.levels.truncate(depth);
-                }
-            }
             Keysym::Left => {
                 if let Some(title) = title {
                     self.open_menu((title + titles - 1) % titles, true);
@@ -2957,7 +3055,7 @@ impl Nekoland {
 
     /// Ends an application: through its quit action if it exports one, else by closing
     /// every window it has, which is how such a program ends.
-    pub(crate) fn quit_app(&mut self, app_id: &str) {
+    pub(crate) fn quit_app(&self, app_id: &str) {
         let quits = self
             .menu_bar
             .actions
@@ -2990,7 +3088,7 @@ impl Nekoland {
 
     /// Ends an application at once, whether it answers or not: the processes behind its
     /// windows are killed.
-    pub(crate) fn force_quit_app(&mut self, app_id: &str) {
+    pub(crate) fn force_quit_app(&self, app_id: &str) {
         let mut pids: Vec<i32> = self
             .all_windows()
             .filter(|window| is_managed(window) && window_names(window).1 == app_id)
@@ -3071,6 +3169,19 @@ impl Nekoland {
                     self.quit_app(&app_id);
                 }
             }
+            command => self.run_window_menu_command(command, app, focused),
+        }
+    }
+
+    /// Does what `run_menu_command` leaves to it: the window, desktop and Dock commands, for
+    /// `focused` or the windows of `app`.
+    fn run_window_menu_command(
+        &mut self,
+        command: Command,
+        app: Option<(String, String)>,
+        focused: Option<Window>,
+    ) {
+        match command {
             Command::CloseWindow => {
                 if let Some(window) = focused {
                     close(&window);
@@ -3127,9 +3238,24 @@ impl Nekoland {
             Command::Focus(window) => self.restore_from_dock(&window),
             Command::Dock(command) => self.run_dock_command(command),
             Command::Desktop(command) => self.run_desktop_command(command),
-            Command::Apps(command) => self.run_apps_command(command),
+            Command::Apps(command) => self.run_apps_command(&command),
             Command::Spawn(command) => config::spawn_asked(&command),
             Command::ShowDesktop => self.toggle_show_desktop(),
+            // `run_menu_command` does these itself.
+            Command::Sleep
+            | Command::Lock
+            | Command::Settings
+            | Command::SettingsPage(_)
+            | Command::Restart
+            | Command::ShutDown
+            | Command::LogOut
+            | Command::Action(_)
+            | Command::Invoke(_)
+            | Command::AppAction(_)
+            | Command::Hide
+            | Command::HideOthers
+            | Command::ShowAll
+            | Command::Quit => {}
         }
     }
 }
@@ -3259,7 +3385,7 @@ mod tests {
 
     #[test]
     fn icons_not_on_the_bar_keep_their_place_in_the_order() {
-        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let names = |names: &[&str]| names.iter().map(std::string::ToString::to_string).collect::<Vec<_>>();
         let before = names(&["vpn", "sound", "network", "battery"]);
         assert_eq!(
             merged_order(&before, names(&["network", "sound", "battery"])),

@@ -128,13 +128,6 @@ impl Nekoland {
             .collect();
         let battery = self.menu_bar.battery;
 
-        let colors = colors(dark);
-        let ink = colors.ink;
-        let title = font("600", 10.0);
-        let body = font("400", 10.5);
-        let big = font("600", 20.0);
-        let room = WIDTH - 2 * PADDING;
-
         // Each widget's rows: a heading, then what it says, measured before it is drawn.
         let mut height = PADDING + 36;
         // The agenda stays when the day is free, as the way into the calendar.
@@ -154,57 +147,15 @@ impl Nekoland {
         let Some((surface, cr)) = draw_panel(WIDTH, height, dark, crate::radius::WINDOW) else {
             return;
         };
-        let x = f64::from(PADDING);
-        let center = |top: i32, row: i32| f64::from(top + ROW * row + ROW / 2);
-        let heading = |top: i32, label: &str| show_text(&cr, label, &title, x, center(top, 0), colors.ink_3);
-        let day = format!(
-            "{}月{}日 週{}",
-            today.month,
-            today.day,
-            WEEKDAY_NAMES[today.weekday()]
+        draw_board(
+            &cr,
+            dark,
+            today,
+            &events,
+            widgets.player.as_ref(),
+            battery,
+            (agenda_top, player_top, battery_top),
         );
-        show_text(&cr, &day, &big, x, f64::from(PADDING + 18), ink);
-
-        heading(agenda_top, "今天");
-        if events.is_empty() {
-            show_text(&cr, "沒有行程", &body, x, center(agenda_top, 1), ink);
-        }
-        for (row, (when, what)) in events.iter().enumerate() {
-            let y = center(agenda_top, row as i32 + 1);
-            let (when_width, _) = text_size(when, &body);
-            show_text(&cr, when, &body, x, y, ink);
-            let at = when_width + 12;
-            show_line(&cr, what, &font("500", 10.5), (x + f64::from(at), y, f64::from(room - at)), ink);
-        }
-        if let Some(player) = &widgets.player {
-            heading(
-                player_top,
-                if player.playing {
-                    "正在播放"
-                } else {
-                    "已暫停"
-                },
-            );
-            show_line(&cr, &player.title, &font("500", 10.5), (x, center(player_top, 1), f64::from(room)), ink);
-            let by = if player.artist.is_empty() {
-                &player.app
-            } else {
-                &player.artist
-            };
-            show_line(&cr, by, &body, (x, center(player_top, 2), f64::from(room)), colors.ink_3);
-        }
-        if let Some(battery) = battery {
-            heading(battery_top, "電池");
-            let state = if battery.charging { "，充電中" } else { "" };
-            show_text(
-                &cr,
-                &format!("{}%{state}", battery.percent),
-                &body,
-                x,
-                center(battery_top, 1),
-                ink,
-            );
-        }
         drop(cr);
         widgets.picture = text::picture(surface);
         widgets.drawn = Some(drawn);
@@ -229,5 +180,75 @@ impl Nekoland {
             fade: ease_out(widgets.opened.elapsed().as_secs_f64() / OPEN_TIME) as f32,
             picture,
         })
+    }
+}
+
+/// Draws the day, what is on today, what plays and the battery, each widget from the top
+/// measured for it; what plays and the battery only when there are any.
+fn draw_board(
+    cr: &cairo::Context,
+    dark: bool,
+    today: Date,
+    events: &[(String, String)],
+    player: Option<&Player>,
+    battery: Option<Battery>,
+    (agenda_top, player_top, battery_top): (i32, i32, i32),
+) {
+    let colors = colors(dark);
+    let ink = colors.ink;
+    let title = font("600", 10.0);
+    let body = font("400", 10.5);
+    let big = font("600", 20.0);
+    let room = WIDTH - 2 * PADDING;
+    let x = f64::from(PADDING);
+    let center = |top: i32, row: i32| f64::from(top + ROW * row + ROW / 2);
+    let heading = |top: i32, label: &str| show_text(cr, label, &title, x, center(top, 0), colors.ink_3);
+    let day = format!(
+        "{}月{}日 週{}",
+        today.month,
+        today.day,
+        WEEKDAY_NAMES[today.weekday()]
+    );
+    show_text(cr, &day, &big, x, f64::from(PADDING + 18), ink);
+
+    heading(agenda_top, "今天");
+    if events.is_empty() {
+        show_text(cr, "沒有行程", &body, x, center(agenda_top, 1), ink);
+    }
+    for (row, (when, what)) in events.iter().enumerate() {
+        let y = center(agenda_top, row as i32 + 1);
+        let (when_width, _) = text_size(when, &body);
+        show_text(cr, when, &body, x, y, ink);
+        let at = when_width + 12;
+        show_line(cr, what, &font("500", 10.5), (x + f64::from(at), y, f64::from(room - at)), ink);
+    }
+    if let Some(player) = player {
+        heading(
+            player_top,
+            if player.playing {
+                "正在播放"
+            } else {
+                "已暫停"
+            },
+        );
+        show_line(cr, &player.title, &font("500", 10.5), (x, center(player_top, 1), f64::from(room)), ink);
+        let by = if player.artist.is_empty() {
+            &player.app
+        } else {
+            &player.artist
+        };
+        show_line(cr, by, &body, (x, center(player_top, 2), f64::from(room)), colors.ink_3);
+    }
+    if let Some(battery) = battery {
+        heading(battery_top, "電池");
+        let state = if battery.charging { "，充電中" } else { "" };
+        show_text(
+            cr,
+            &format!("{}%{state}", battery.percent),
+            &body,
+            x,
+            center(battery_top, 1),
+            ink,
+        );
     }
 }

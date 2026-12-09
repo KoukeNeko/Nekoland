@@ -403,13 +403,12 @@ fn pci_kind(class: u32) -> Kind {
     match (class >> 16, (class >> 8) & 0xff) {
         (0x00, _) | (0xff, _) => Kind::Other,
         (0x01, _) => Kind::Storage,
-        (0x02, _) => Kind::Network,
         (0x03, _) => Kind::Display,
         (0x04, _) => Kind::Audio,
         (0x09, _) => Kind::Hid,
         (0x0c, 0x03) => Kind::UsbController,
         (0x0d, 0x11) => Kind::Bluetooth,
-        (0x0d, _) => Kind::Network,
+        (0x02 | 0x0d, _) => Kind::Network,
         (0x10, _) => Kind::Security,
         _ => Kind::System,
     }
@@ -472,60 +471,8 @@ fn classify(record: &Record, machine: &Machine) -> Option<(Kind, bool, String, O
                 .unwrap_or_else(|| format!("PCI 裝置 {}", record.get("PCI_ID").unwrap_or_default()));
             (pci_kind(class), false, name, get("ID_VENDOR_FROM_DATABASE"))
         }
-        ("usb", "usb_device") => {
-            let hub = record
-                .get("TYPE")
-                .is_some_and(|kind| kind.split('/').next() == Some(USB_HUB_CLASS));
-            if hub && record.get("ID_VENDOR_ID") == Some(LINUX_FOUNDATION) {
-                let version = attr("version")
-                    .and_then(|version| version.trim().parse::<f64>().ok())
-                    .map(|version| format!("{version:.1}"))
-                    .unwrap_or_default();
-                (
-                    Kind::UsbController,
-                    false,
-                    format!("USB {version} 根集線器"),
-                    None,
-                )
-            } else if hub {
-                let (name, vendor) = usb_name(record);
-                (
-                    Kind::UsbController,
-                    false,
-                    if record.get("ID_MODEL_FROM_DATABASE").is_some() {
-                        name
-                    } else {
-                        "USB 集線器".into()
-                    },
-                    vendor,
-                )
-            } else {
-                let (name, vendor) = usb_name(record);
-                (Kind::Usb, false, name, vendor)
-            }
-        }
-        ("input", _) if record.sysname().starts_with("input") => {
-            let name = get("NAME")?.trim_matches('"').to_string();
-            let on = |key: &str| record.get(key) == Some("1");
-            let vendor = get("ID_VENDOR_ENC").map(|vendor| decode(&vendor));
-            // What a program makes through uinput is software, hidden as Windows hides it.
-            if on("ID_INPUT_KEYBOARD") {
-                (Kind::Keyboard, is_virtual, name, vendor)
-            } else if [
-                "ID_INPUT_MOUSE",
-                "ID_INPUT_TOUCHPAD",
-                "ID_INPUT_POINTINGSTICK",
-                "ID_INPUT_TABLET",
-                "ID_INPUT_TOUCHSCREEN",
-            ]
-            .iter()
-            .any(|key| on(key))
-            {
-                (Kind::Mouse, is_virtual, name, vendor)
-            } else {
-                (Kind::Hid, !on("ID_INPUT_JOYSTICK"), name, vendor)
-            }
-        }
+        ("usb", "usb_device") => usb_kind(record, machine),
+        ("input", _) if record.sysname().starts_with("input") => input_kind(record)?,
         ("hid", _) => (
             Kind::Hid,
             false,
@@ -563,7 +510,7 @@ fn classify(record: &Record, machine: &Machine) -> Option<(Kind, bool, String, O
             (
                 Kind::Network,
                 is_virtual,
-                model.unwrap_or_else(|| record.get("INTERFACE").unwrap_or(record.sysname()).to_string()),
+                model.unwrap_or_else(|| record.get("INTERFACE").unwrap_or_else(|| record.sysname()).to_string()),
                 vendor,
             )
         }
@@ -601,6 +548,76 @@ fn classify(record: &Record, machine: &Machine) -> Option<(Kind, bool, String, O
                 vendor,
             )
         }
+        _ => return machine_part(record, machine),
+    })
+}
+
+/// A USB device's kind, name and maker, a hub among the USB controllers.
+fn usb_kind(record: &Record, machine: &Machine) -> (Kind, bool, String, Option<String>) {
+    let hub = record
+        .get("TYPE")
+        .is_some_and(|kind| kind.split('/').next() == Some(USB_HUB_CLASS));
+    if hub && record.get("ID_VENDOR_ID") == Some(LINUX_FOUNDATION) {
+        let version = (machine.attr)(&record.path, "version")
+            .and_then(|version| version.trim().parse::<f64>().ok())
+            .map(|version| format!("{version:.1}"))
+            .unwrap_or_default();
+        (
+            Kind::UsbController,
+            false,
+            format!("USB {version} 根集線器"),
+            None,
+        )
+    } else if hub {
+        let (name, vendor) = usb_name(record);
+        (
+            Kind::UsbController,
+            false,
+            if record.get("ID_MODEL_FROM_DATABASE").is_some() {
+                name
+            } else {
+                "USB 集線器".into()
+            },
+            vendor,
+        )
+    } else {
+        let (name, vendor) = usb_name(record);
+        (Kind::Usb, false, name, vendor)
+    }
+}
+
+/// An input device's kind, whether it is hidden, its name and its maker; None for one
+/// without a name.
+fn input_kind(record: &Record) -> Option<(Kind, bool, String, Option<String>)> {
+    let is_virtual = record.path.starts_with("/devices/virtual/");
+    let name = record.get("NAME")?.trim_matches('"').to_string();
+    let on = |key: &str| record.get(key) == Some("1");
+    let vendor = record.get("ID_VENDOR_ENC").map(decode);
+    // What a program makes through uinput is software, hidden as Windows hides it.
+    Some(if on("ID_INPUT_KEYBOARD") {
+        (Kind::Keyboard, is_virtual, name, vendor)
+    } else if [
+        "ID_INPUT_MOUSE",
+        "ID_INPUT_TOUCHPAD",
+        "ID_INPUT_POINTINGSTICK",
+        "ID_INPUT_TABLET",
+        "ID_INPUT_TOUCHSCREEN",
+    ]
+    .iter()
+    .any(|key| on(key))
+    {
+        (Kind::Mouse, is_virtual, name, vendor)
+    } else {
+        (Kind::Hid, !on("ID_INPUT_JOYSTICK"), name, vendor)
+    })
+}
+
+/// `classify` for the machine's own parts: its displays, processors, batteries, security
+/// chip, sensors, the computer itself and what its firmware lists.
+fn machine_part(record: &Record, machine: &Machine) -> Option<(Kind, bool, String, Option<String>)> {
+    let get = |key: &str| record.get(key).map(str::to_string);
+    let attr = |name: &str| (machine.attr)(&record.path, name);
+    Some(match (record.subsystem(), record.devtype()) {
         ("drm", "drm_connector") => {
             if attr("status").as_deref() != Some("connected") {
                 return None;
@@ -705,30 +722,7 @@ pub fn devices(records: &[Record], machine: &Machine) -> Vec<Device> {
         let bus = node.map(|node| node.subsystem().to_string()).unwrap_or_default();
         let node_path = node.map(|node| node.path.clone()).unwrap_or_default();
         let usb_device = node.is_some_and(|node| node.subsystem() == "usb" && node.devtype() == "usb_device");
-        let interfaces: Vec<&Record> = if usb_device {
-            children
-                .get(node_path.as_str())
-                .map(|list| {
-                    list.iter()
-                        .copied()
-                        .filter(|child| child.devtype() == "usb_interface")
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let driver = if usb_device {
-            let mut drivers: Vec<&str> = Vec::new();
-            for driver in interfaces.iter().filter_map(|interface| interface.get("DRIVER")) {
-                if !drivers.contains(&driver) {
-                    drivers.push(driver);
-                }
-            }
-            (!drivers.is_empty()).then(|| drivers.join("、"))
-        } else {
-            node.and_then(|node| node.get("DRIVER")).map(str::to_string)
-        };
+        let driver = node_driver(node, &node_path, usb_device, &children);
         let off = usb_device && (machine.attr)(&node_path, "authorized").as_deref() == Some("0");
         let state = if off
             || machine
@@ -782,6 +776,40 @@ pub fn devices(records: &[Record], machine: &Machine) -> Vec<Device> {
         (order(a.kind), &a.name, a.path.len(), &a.path).cmp(&(order(b.kind), &b.name, b.path.len(), &b.path))
     });
     shown
+}
+
+/// The driver of a device's node on its bus: for a USB device, its interfaces' drivers, each
+/// named once.
+fn node_driver(
+    node: Option<&Record>,
+    node_path: &str,
+    usb_device: bool,
+    children: &HashMap<&str, Vec<&Record>>,
+) -> Option<String> {
+    let interfaces: Vec<&Record> = if usb_device {
+        children
+            .get(node_path)
+            .map(|list| {
+                list.iter()
+                    .copied()
+                    .filter(|child| child.devtype() == "usb_interface")
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if usb_device {
+        let mut drivers: Vec<&str> = Vec::new();
+        for driver in interfaces.iter().filter_map(|interface| interface.get("DRIVER")) {
+            if !drivers.contains(&driver) {
+                drivers.push(driver);
+            }
+        }
+        (!drivers.is_empty()).then(|| drivers.join("、"))
+    } else {
+        node.and_then(|node| node.get("DRIVER")).map(str::to_string)
+    }
 }
 
 /// The devices as what each is connected to: each one's place in `devices`, how deep it is and
@@ -1259,7 +1287,7 @@ S: never/shown
 
     fn machine(disabled: &[(&str, &str)]) -> Machine {
         Machine {
-            buses: ["pci", "usb", "hid"].iter().map(|bus| bus.to_string()).collect(),
+            buses: ["pci", "usb", "hid"].iter().map(ToString::to_string).collect(),
             attr: Box::new(|path, name| match name {
                 "version" if path.ends_with("usb1") => Some(" 2.00".into()),
                 "authorized" if path.ends_with("1-9") => Some("1".into()),

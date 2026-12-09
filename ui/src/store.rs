@@ -360,6 +360,16 @@ fn build(app: &adw::Application) -> Rc<Store> {
     let kept = store.clone();
     app.connect_shutdown(move |_| drop(kept.rows.take()));
     fill_sidebar(&store);
+    connect_places(&store, &split, &search);
+    open_start(&store, &search);
+    count_updates(&store);
+    store.window.present();
+    focus::let_fields_go(&store.window);
+    store
+}
+
+/// Opens the page of the sidebar row chosen, or of what is searched for.
+fn connect_places(store: &Rc<Store>, split: &adw::NavigationSplitView, search: &gtk::SearchEntry) {
     store.sidebar.connect_row_selected(glib::clone!(
         #[weak]
         store,
@@ -398,6 +408,10 @@ fn build(app: &adw::Application) -> Rc<Store> {
             split.set_show_content(true);
         }
     ));
+}
+
+/// Opens the page the store was started on: a search, an app, or a sidebar row.
+fn open_start(store: &Rc<Store>, search: &gtk::SearchEntry) {
     let start = std::env::var(PAGE_ENV).unwrap_or_default();
     if let Some(query) = start.strip_prefix("search:") {
         search.set_text(query);
@@ -426,10 +440,6 @@ fn build(app: &adw::Application) -> Rc<Store> {
         };
         store.sidebar.select_row(store.sidebar.row_at_index(at).as_ref());
     }
-    count_updates(&store);
-    store.window.present();
-    focus::let_fields_go(&store.window);
-    store
 }
 
 fn fill_sidebar(store: &Rc<Store>) {
@@ -866,12 +876,12 @@ fn app_list(
     list
 }
 
-fn chips(app: &App) -> Option<gtk::Widget> {
+fn chips(app: &App) -> gtk::Widget {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     for offer in &app.offers {
         line.append(&chip(&place_name(offer), offer.installed.is_some()));
     }
-    Some(line.upcast())
+    line.upcast()
 }
 
 // Explore.
@@ -971,10 +981,9 @@ fn card(store: &Rc<Store>, app: App) -> gtk::Widget {
             .css_classes(["caption", "dim-label"])
             .build(),
     );
-    if let Some(chips) = chips(&app) {
-        chips.set_margin_top(6);
-        text.append(&chips);
-    }
+    let chips = chips(&app);
+    chips.set_margin_top(6);
+    text.append(&chips);
     line.append(&text);
     button.set_child(Some(&line));
     button.connect_clicked(glib::clone!(
@@ -1119,7 +1128,7 @@ const FOLDERS: [(&str, &str); 5] = [
 fn icon_theme(name: &str) -> gtk::IconTheme {
     let theme = gtk::IconTheme::new();
     let dirs = themes::dirs();
-    theme.set_search_path(&dirs.iter().map(|dir| dir.as_path()).collect::<Vec<_>>());
+    theme.set_search_path(&dirs.iter().map(PathBuf::as_path).collect::<Vec<_>>());
     theme.set_theme_name(Some(name));
     theme
 }
@@ -1563,168 +1572,175 @@ fn show_hero(detail: &Rc<ThemeDetail>) {
     let theme = detail.theme.borrow().clone();
     let at = detail.picked.get();
     match theme.look {
-        Look::Cursors => {
-            detail.hero.append(&section("試用", ""));
-            let pad = gtk::Box::builder()
-                .homogeneous(true)
-                .css_classes(["card"])
-                .overflow(gtk::Overflow::Hidden)
-                .build();
-            pad.append(&loading());
-            detail.hero.append(&pad);
-            let folder = theme
-                .folders
-                .get(at.min(theme.folders.len().saturating_sub(1)))
-                .cloned();
-            background(
-                move || {
-                    // Not installed, the pack is fetched to the cache to try it on.
-                    let path = match folder {
-                        Some(folder) => {
-                            pling::folder_path(&folder).ok_or_else(|| format!("找不到 {folder}"))?
-                        }
-                        None => {
-                            let file = theme.files.get(at).ok_or_else(String::new)?;
-                            pling::fetch(&theme, file)?.remove(0)
-                        }
-                    };
-                    Ok((pling::shapes(&path, 48), pling::shapes(&path, 24)))
-                },
-                glib::clone!(
-                    #[weak]
-                    detail,
-                    #[weak]
-                    pad,
-                    move |found: Result<(pling::Shapes, pling::Shapes), String>| {
-                        if detail.round.get() != round {
-                            return;
-                        }
-                        while let Some(child) = pad.first_child() {
-                            pad.remove(&child);
-                        }
-                        let (big, small) = match found {
-                            Ok(frames) => frames,
-                            Err(err) => {
-                                pad.append(&empty(&err));
-                                return;
-                            }
-                        };
-                        while let Some(child) = detail.tile.first_child() {
-                            detail.tile.remove(&child);
-                        }
-                        if let Some(arrow) = &big[0] {
-                            let image = cursor_image(arrow, 40);
-                            image.set_hexpand(true);
-                            detail.tile.append(&image);
-                        }
-                        for (((label, _), big), small) in pling::SHAPES.iter().zip(big).zip(small) {
-                            let zone = gtk::Box::builder()
-                                .orientation(gtk::Orientation::Vertical)
-                                .spacing(14)
-                                .css_classes(["store-zone"])
-                                .build();
-                            let inner = gtk::Box::builder()
-                                .orientation(gtk::Orientation::Vertical)
-                                .spacing(14)
-                                .valign(gtk::Align::Center)
-                                .vexpand(true)
-                                .build();
-                            if let Some(big) = &big {
-                                inner.append(&cursor_image(big, 30));
-                            }
-                            inner.append(
-                                &gtk::Label::builder()
-                                    .label(*label)
-                                    .css_classes(["caption", "dim-label"])
-                                    .build(),
-                            );
-                            zone.append(&inner);
-                            if let Some(small) = small {
-                                zone.set_cursor(Some(&gdk::Cursor::from_texture(
-                                    &small.texture(),
-                                    small.xhot as i32,
-                                    small.yhot as i32,
-                                    None,
-                                )));
-                            }
-                            pad.append(&zone);
-                        }
-                    }
-                ),
-            );
-        }
-        Look::Icons => {
-            let Some(folder) = theme
-                .folders
-                .get(at.min(theme.folders.len().saturating_sub(1)))
-                .cloned()
-            else {
-                if let Some(url) = theme.previews.first() {
-                    let picture = web_picture(url, 320);
-                    picture.set_content_fit(gtk::ContentFit::Contain);
-                    picture.add_css_class("store-screenshot");
-                    detail.hero.append(&picture);
-                }
-                return;
-            };
-            let icons = icon_theme(&folder);
-            while let Some(child) = detail.tile.first_child() {
-                detail.tile.remove(&child);
-            }
-            if let Some(image) = themed(&icons, SAMPLE_ICONS[0], 72) {
-                detail.tile.remove_css_class("store-tile");
-                detail.tile.append(&image);
-            }
-            detail.hero.append(&section("你的 Dock", ""));
-            let stage = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(22)
-                .css_classes(["card"])
-                .build();
-            let dock = gtk::Box::builder()
-                .spacing(10)
-                .halign(gtk::Align::Center)
-                .margin_top(28)
-                .css_classes(["store-dock"])
-                .build();
-            stage.append(&dock);
-            let folders = gtk::Box::builder()
-                .spacing(28)
-                .halign(gtk::Align::Center)
-                .margin_bottom(22)
-                .build();
-            for (label, name) in FOLDERS {
-                let figure = gtk::Box::new(gtk::Orientation::Vertical, 6);
-                if let Some(image) = themed(&icons, &[name, "folder"], 44) {
-                    figure.append(&image);
-                }
-                figure.append(
-                    &gtk::Label::builder()
-                        .label(label)
-                        .css_classes(["caption"])
-                        .build(),
-                );
-                folders.append(&figure);
-            }
-            stage.append(&folders);
-            detail.hero.append(&stage);
-            background(pling::dock, move |apps: Vec<String>| {
-                for app in apps {
-                    let info = gio::DesktopAppInfo::new(&format!("{app}.desktop"))
-                        .or_else(|| gio::DesktopAppInfo::new(&app));
-                    let names: Vec<String> = info
-                        .and_then(|info| info.icon())
-                        .and_then(|icon| icon.downcast::<gio::ThemedIcon>().ok())
-                        .map(|icon| icon.names().iter().map(|name| name.to_string()).collect())
-                        .unwrap_or_default();
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    if let Some(image) = themed(&icons, &names, 44) {
-                        dock.append(&image);
-                    }
-                }
-            });
-        }
+        Look::Cursors => show_cursors(detail, theme, at, round),
+        Look::Icons => show_icons(detail, &theme, at),
     }
+}
+
+/// The pad of cursors to try on, from the pack picked, installed or fetched to the cache.
+fn show_cursors(detail: &Rc<ThemeDetail>, theme: Theme, at: usize, round: u32) {
+    detail.hero.append(&section("試用", ""));
+    let pad = gtk::Box::builder()
+        .homogeneous(true)
+        .css_classes(["card"])
+        .overflow(gtk::Overflow::Hidden)
+        .build();
+    pad.append(&loading());
+    detail.hero.append(&pad);
+    let folder = theme
+        .folders
+        .get(at.min(theme.folders.len().saturating_sub(1)))
+        .cloned();
+    background(
+        move || {
+            // Not installed, the pack is fetched to the cache to try it on.
+            let path = match folder {
+                Some(folder) => {
+                    pling::folder_path(&folder).ok_or_else(|| format!("找不到 {folder}"))?
+                }
+                None => {
+                    let file = theme.files.get(at).ok_or_else(String::new)?;
+                    pling::fetch(&theme, file)?.remove(0)
+                }
+            };
+            Ok((pling::shapes(&path, 48), pling::shapes(&path, 24)))
+        },
+        glib::clone!(
+            #[weak]
+            detail,
+            #[weak]
+            pad,
+            move |found: Result<(pling::Shapes, pling::Shapes), String>| {
+                if detail.round.get() != round {
+                    return;
+                }
+                while let Some(child) = pad.first_child() {
+                    pad.remove(&child);
+                }
+                let (big, small) = match found {
+                    Ok(frames) => frames,
+                    Err(err) => {
+                        pad.append(&empty(&err));
+                        return;
+                    }
+                };
+                while let Some(child) = detail.tile.first_child() {
+                    detail.tile.remove(&child);
+                }
+                if let Some(arrow) = &big[0] {
+                    let image = cursor_image(arrow, 40);
+                    image.set_hexpand(true);
+                    detail.tile.append(&image);
+                }
+                for (((label, _), big), small) in pling::SHAPES.iter().zip(big).zip(small) {
+                    let zone = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(14)
+                        .css_classes(["store-zone"])
+                        .build();
+                    let inner = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(14)
+                        .valign(gtk::Align::Center)
+                        .vexpand(true)
+                        .build();
+                    if let Some(big) = &big {
+                        inner.append(&cursor_image(big, 30));
+                    }
+                    inner.append(
+                        &gtk::Label::builder()
+                            .label(*label)
+                            .css_classes(["caption", "dim-label"])
+                            .build(),
+                    );
+                    zone.append(&inner);
+                    if let Some(small) = small {
+                        zone.set_cursor(Some(&gdk::Cursor::from_texture(
+                            &small.texture(),
+                            small.xhot as i32,
+                            small.yhot as i32,
+                            None,
+                        )));
+                    }
+                    pad.append(&zone);
+                }
+            }
+        ),
+    );
+}
+
+/// The person's Dock and folders drawn in the icon theme picked, or before it is
+/// installed, Pling's picture of it.
+fn show_icons(detail: &Rc<ThemeDetail>, theme: &Theme, at: usize) {
+    let Some(folder) = theme
+        .folders
+        .get(at.min(theme.folders.len().saturating_sub(1)))
+        .cloned()
+    else {
+        if let Some(url) = theme.previews.first() {
+            let picture = web_picture(url, 320);
+            picture.set_content_fit(gtk::ContentFit::Contain);
+            picture.add_css_class("store-screenshot");
+            detail.hero.append(&picture);
+        }
+        return;
+    };
+    let icons = icon_theme(&folder);
+    while let Some(child) = detail.tile.first_child() {
+        detail.tile.remove(&child);
+    }
+    if let Some(image) = themed(&icons, SAMPLE_ICONS[0], 72) {
+        detail.tile.remove_css_class("store-tile");
+        detail.tile.append(&image);
+    }
+    detail.hero.append(&section("你的 Dock", ""));
+    let stage = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(22)
+        .css_classes(["card"])
+        .build();
+    let dock = gtk::Box::builder()
+        .spacing(10)
+        .halign(gtk::Align::Center)
+        .margin_top(28)
+        .css_classes(["store-dock"])
+        .build();
+    stage.append(&dock);
+    let folders = gtk::Box::builder()
+        .spacing(28)
+        .halign(gtk::Align::Center)
+        .margin_bottom(22)
+        .build();
+    for (label, name) in FOLDERS {
+        let figure = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        if let Some(image) = themed(&icons, &[name, "folder"], 44) {
+            figure.append(&image);
+        }
+        figure.append(
+            &gtk::Label::builder()
+                .label(label)
+                .css_classes(["caption"])
+                .build(),
+        );
+        folders.append(&figure);
+    }
+    stage.append(&folders);
+    detail.hero.append(&stage);
+    background(pling::dock, move |apps: Vec<String>| {
+        for app in apps {
+            let info = gio::DesktopAppInfo::new(&format!("{app}.desktop"))
+                .or_else(|| gio::DesktopAppInfo::new(&app));
+            let names: Vec<String> = info
+                .and_then(|info| info.icon())
+                .and_then(|icon| icon.downcast::<gio::ThemedIcon>().ok())
+                .map(|icon| icon.names().iter().map(ToString::to_string).collect())
+                .unwrap_or_default();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            if let Some(image) = themed(&icons, &names, 44) {
+                dock.append(&image);
+            }
+        }
+    });
 }
 
 /// Says a change failed, with a way to try it again.
@@ -1793,7 +1809,7 @@ fn apply_theme(store: &Rc<Store>, detail: &Rc<ThemeDetail>, folder: String) {
             detail,
             move |result: Result<(), String>| {
                 match result {
-                    Ok(()) => *detail.using.borrow_mut() = folder.clone(),
+                    Ok(()) => *detail.using.borrow_mut() = folder,
                     Err(err) => say_failed(
                         &store,
                         &err,
@@ -1929,7 +1945,7 @@ fn search_page(store: &Rc<Store>, query: &str) -> adw::NavigationPage {
                             format!("{} · {}", app.summary, app.developer)
                         }
                     },
-                    chips,
+                    |app| Some(chips(app)),
                 ));
             }
         ),
@@ -2374,9 +2390,9 @@ fn update_plan(found: &Updates) -> sources::Plan {
         let mut command: Vec<String> = sources::APT_GET
             .iter()
             .chain(&["install", "--only-upgrade"])
-            .map(|word| word.to_string())
+            .map(ToString::to_string)
             .collect();
-        command.extend(apt.iter().map(|name| name.to_string()));
+        command.extend(apt.iter().map(ToString::to_string));
         plan.admin.push(command);
     }
     if found.admin.iter().any(|(_, from, _)| from == "Flathub") {
@@ -2602,11 +2618,11 @@ fn remove_launcher(store: &Rc<Store>, desktop_id: String) {
                 Some((app, offer)) => {
                     let (page, detail) = detail_view(&store, app);
                     store.nav.push(&page);
-                    confirm_remove(&store, &detail, offer);
+                    confirm_remove(&store, &detail, &offer);
                 }
                 None => {
                     let name = gio::DesktopAppInfo::new(&desktop_id)
-                        .map_or(desktop_id.clone(), |info| info.display_name().to_string());
+                        .map_or_else(|| desktop_id.clone(), |info| info.display_name().to_string());
                     let title = format!("無法移除 {name}");
                     alert::notice(&store.window, &title, Some("找不到安裝它的套件"));
                 }
@@ -2620,7 +2636,7 @@ fn cli_facts(app: &App) -> Option<gtk::Widget> {
         .offers
         .iter()
         .find(|o| o.kind == Some(Kind::Brew))
-        .or(app.offers.first());
+        .or_else(|| app.offers.first());
     let mut facts: Vec<(&str, String)> = Vec::new();
     if let Some(offer) = offer.filter(|o| o.kind == Some(Kind::Brew)) {
         facts.push((
@@ -2711,9 +2727,31 @@ fn render(store: &Rc<Store>, detail: &Rc<Detail>) {
     let installed = app.installed().cloned();
     let busy = *detail.busy.borrow();
 
+    render_actions(store, detail, &app, picked, installed.as_ref(), busy);
+
+    // What an installed command-line program is run as.
+    if app.cli {
+        if let Some(installed) = installed.clone().filter(|_| !busy) {
+            show_command(detail, installed);
+        }
+    }
+
+    render_sources(store, detail, &app, picked, installed.as_ref(), busy);
+}
+
+/// The header's buttons: the work going on, the way to remove what is installed, or the
+/// place to install from with the button that does.
+fn render_actions(
+    store: &Rc<Store>,
+    detail: &Rc<Detail>,
+    app: &App,
+    picked: usize,
+    installed: Option<&Offer>,
+    busy: bool,
+) {
     if busy {
         detail.actions.append(&working(detail.watch.borrow().clone()));
-    } else if let Some(installed) = &installed {
+    } else if let Some(installed) = installed {
         detail.actions.append(
             &gtk::Label::builder()
                 .label(format!("來自 {}", installed.origin))
@@ -2727,11 +2765,11 @@ fn render(store: &Rc<Store>, detail: &Rc<Detail>) {
             store,
             #[weak]
             detail,
-            move |_| confirm_remove(&store, &detail, offer.clone())
+            move |_| confirm_remove(&store, &detail, &offer)
         ));
         detail.actions.append(&remove);
         if !app.cli {
-            if let Some(info) = removal::launcher(&app, installed) {
+            if let Some(info) = removal::launcher(app, installed) {
                 detail.actions.append(&open_button(info));
             }
         }
@@ -2770,44 +2808,51 @@ fn render(store: &Rc<Store>, detail: &Rc<Detail>) {
         ));
         detail.actions.append(&install);
     }
+}
 
-    // What an installed command-line program is run as.
-    if app.cli {
-        if let Some(installed) = installed.clone().filter(|_| !busy) {
-            let holder = detail.command.clone();
-            background(
-                move || sources::commands(&installed),
-                move |commands: Vec<String>| {
-                    if commands.is_empty() {
-                        return;
-                    }
-                    let line = gtk::Box::builder().spacing(12).css_classes(["card"]).build();
-                    let text = gtk::Label::builder()
-                        .label(format!("$ {}", commands.join("  ")))
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .selectable(true)
-                        .margin_start(16)
-                        .margin_top(14)
-                        .margin_bottom(14)
-                        .css_classes(["store-command"])
-                        .build();
-                    line.append(&text);
-                    let copy = gtk::Button::builder()
-                        .label("拷貝")
-                        .valign(gtk::Align::Center)
-                        .margin_end(8)
-                        .build();
-                    let first = commands[0].clone();
-                    copy.connect_clicked(move |button| button.clipboard().set_text(&first));
-                    line.append(&copy);
-                    holder.append(&line);
-                },
-            );
-        }
-    }
+/// The command an installed command-line program is run as, with a button to copy it.
+fn show_command(detail: &Rc<Detail>, installed: Offer) {
+    let holder = detail.command.clone();
+    background(
+        move || sources::commands(&installed),
+        move |commands: Vec<String>| {
+            if commands.is_empty() {
+                return;
+            }
+            let line = gtk::Box::builder().spacing(12).css_classes(["card"]).build();
+            let text = gtk::Label::builder()
+                .label(format!("$ {}", commands.join("  ")))
+                .xalign(0.0)
+                .hexpand(true)
+                .selectable(true)
+                .margin_start(16)
+                .margin_top(14)
+                .margin_bottom(14)
+                .css_classes(["store-command"])
+                .build();
+            line.append(&text);
+            let copy = gtk::Button::builder()
+                .label("拷貝")
+                .valign(gtk::Align::Center)
+                .margin_end(8)
+                .build();
+            let first = commands[0].clone();
+            copy.connect_clicked(move |button| button.clipboard().set_text(&first));
+            line.append(&copy);
+            holder.append(&line);
+        },
+    );
+}
 
-    // The source table: one row each place, its facts in columns.
+/// The source table: one row each place, its facts in columns.
+fn render_sources(
+    store: &Rc<Store>,
+    detail: &Rc<Detail>,
+    app: &App,
+    picked: usize,
+    installed: Option<&Offer>,
+    busy: bool,
+) {
     detail
         .table
         .append(&section("來源", &format!("{} 個", app.offers.len())));
@@ -2856,61 +2901,14 @@ fn render(store: &Rc<Store>, detail: &Rc<Detail>) {
         .child(&header)
         .build();
     list.append(&head_row);
-    let unique = |value: &str, field: fn(&Offer) -> String| {
-        app.offers.iter().filter(|o| field(o) == value).count() == 1
-    };
     for (at, offer) in app.offers.iter().enumerate() {
-        let line = gtk::Box::builder()
-            .spacing(12)
-            .margin_start(14)
-            .margin_end(14)
-            .build();
-        let place = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        place.append(
-            &gtk::Label::builder()
-                .label(&offer.origin)
-                .css_classes(["heading"])
-                .build(),
-        );
-        place.append(
-            &gtk::Label::builder()
-                .label(&offer.via)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["caption", "dim-label"])
-                .build(),
-        );
-        groups[0].add_widget(&place);
-        place.set_size_request(150, -1);
-        line.append(&place);
-        let version = offer.installed.clone().unwrap_or_else(|| offer.version.clone());
-        let values: [(String, fn(&Offer) -> String); 4] = [
-            (or_dash(&version), |o| {
-                o.installed.clone().unwrap_or_else(|| o.version.clone())
-            }),
-            (or_dash(&offer.size), |o| o.size.clone()),
-            (offer.updates().to_string(), |o| o.updates().to_string()),
-            (offer.sandbox().to_string(), |o| o.sandbox().to_string()),
-        ];
-        for (column, (value, field)) in values.into_iter().enumerate() {
-            let label = cell(&value, column + 1, !unique(&value, field) || value == "—");
-            if column < 2 {
-                label.add_css_class("numeric");
-            }
-            line.append(&label);
-        }
-        let publisher = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        publisher.append(&cell(&or_dash(&offer.publisher), 5, offer.publisher.is_empty()));
-        if offer.verified {
-            publisher.append(&gtk::Image::from_icon_name("object-select-symbolic"));
-        }
-        publisher.set_hexpand(true);
-        line.append(&publisher);
+        let line = source_line(app, offer, &groups, &cell);
         line.append(&row_end(
             store,
             detail,
             offer,
             at,
-            installed.as_ref(),
+            installed,
             busy && at == picked,
         ));
         let row = gtk::ListBoxRow::builder()
@@ -2938,6 +2936,65 @@ fn render(store: &Rc<Store>, detail: &Rc<Detail>) {
         }
     ));
     detail.table.append(&list);
+}
+
+/// A row of the source table up to its button: the place, its facts, and its publisher,
+/// the facts dimmed where every place has the same.
+fn source_line(
+    app: &App,
+    offer: &Offer,
+    groups: &[gtk::SizeGroup],
+    cell: &impl Fn(&str, usize, bool) -> gtk::Label,
+) -> gtk::Box {
+    let unique = |value: &str, field: fn(&Offer) -> String| {
+        app.offers.iter().filter(|o| field(o) == value).count() == 1
+    };
+    let line = gtk::Box::builder()
+        .spacing(12)
+        .margin_start(14)
+        .margin_end(14)
+        .build();
+    let place = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    place.append(
+        &gtk::Label::builder()
+            .label(&offer.origin)
+            .css_classes(["heading"])
+            .build(),
+    );
+    place.append(
+        &gtk::Label::builder()
+            .label(&offer.via)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
+    groups[0].add_widget(&place);
+    place.set_size_request(150, -1);
+    line.append(&place);
+    let version = offer.installed.clone().unwrap_or_else(|| offer.version.clone());
+    let values: [(String, fn(&Offer) -> String); 4] = [
+        (or_dash(&version), |o| {
+            o.installed.clone().unwrap_or_else(|| o.version.clone())
+        }),
+        (or_dash(&offer.size), |o| o.size.clone()),
+        (offer.updates().to_string(), |o| o.updates().to_string()),
+        (offer.sandbox().to_string(), |o| o.sandbox().to_string()),
+    ];
+    for (column, (value, field)) in values.into_iter().enumerate() {
+        let label = cell(&value, column + 1, !unique(&value, field) || value == "—");
+        if column < 2 {
+            label.add_css_class("numeric");
+        }
+        line.append(&label);
+    }
+    let publisher = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    publisher.append(&cell(&or_dash(&offer.publisher), 5, offer.publisher.is_empty()));
+    if offer.verified {
+        publisher.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+    }
+    publisher.set_hexpand(true);
+    line.append(&publisher);
+    line
 }
 
 fn open_button(info: gio::AppInfo) -> gtk::Button {
@@ -3015,7 +3072,7 @@ fn chooser(labels: &[String], at: usize, pick: impl Fn(usize) + 'static) -> gtk:
     let group = gio::SimpleActionGroup::new();
     let action = gio::SimpleAction::new("pick", Some(glib::VariantTy::INT32));
     action.connect_activate(move |_, at| {
-        if let Some(at) = at.and_then(|v| v.get::<i32>()) {
+        if let Some(at) = at.and_then(glib::Variant::get::<i32>) {
             pick(at as usize);
         }
     });
@@ -3148,13 +3205,13 @@ fn confirm_switch(store: &Rc<Store>, detail: &Rc<Detail>, to: Offer, from: Offer
     dialog.present(Some(&store.window));
 }
 
-fn confirm_remove(store: &Rc<Store>, detail: &Rc<Detail>, offer: Offer) {
+fn confirm_remove(store: &Rc<Store>, detail: &Rc<Detail>, offer: &Offer) {
     let app = detail.app.borrow().clone();
     let (id, name) = (offer.id.clone(), app.name.clone());
     removal::confirm(
         &store.window,
         &app,
-        &offer,
+        offer,
         glib::clone!(
             #[weak]
             store,
@@ -3194,7 +3251,7 @@ fn install(store: &Rc<Store>, detail: &Rc<Detail>, offer: Offer, replacing: Opti
         plan.after.extend(remove.user);
     }
     let browser = browsers::is_browser(&offer).then(|| offer.clone());
-    let (id, origin, old_id) = (offer.id.clone(), offer.origin.clone(), replacing.map(|o| o.id));
+    let (id, origin, old_id) = (offer.id.clone(), offer.origin, replacing.map(|o| o.id));
     change(
         store,
         detail,
@@ -3443,14 +3500,14 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
 fn deb_launcher(entries: &[PathBuf]) -> Option<gio::AppInfo> {
     entries
         .iter()
-        .find_map(|path| gio::DesktopAppInfo::from_filename(path).filter(|info| info.should_show()))
-        .map(|info| info.upcast())
+        .find_map(|path| gio::DesktopAppInfo::from_filename(path).filter(AppInfoExt::should_show))
+        .map(Cast::upcast)
 }
 
 fn themed_icon_name(info: &gio::AppInfo) -> String {
     info.icon()
         .and_then(|icon| icon.downcast::<gio::ThemedIcon>().ok())
-        .and_then(|icon| icon.names().first().map(|name| name.to_string()))
+        .and_then(|icon| icon.names().first().map(ToString::to_string))
         .unwrap_or_default()
 }
 

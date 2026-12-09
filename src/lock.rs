@@ -458,7 +458,7 @@ impl SessionLockHandler for Nekoland {
         // Sleep waits for the lock to be on the displays too, or they would wake showing the
         // windows until they are next drawn.
         if self.sleep_asked.take().is_some_and(|at| at.elapsed() < SLEEP_LOCK_WAIT) {
-            self.unshown_locked = Some(self.space.outputs().map(|output| output.name()).collect());
+            self.unshown_locked = Some(self.space.outputs().map(smithay::output::Output::name).collect());
             let inserted = self.loop_handle.insert_source(Timer::from_duration(LOCKED_FRAME_WAIT), |_, _, data| {
                 data.suspend_once_locked();
                 TimeoutAction::Drop

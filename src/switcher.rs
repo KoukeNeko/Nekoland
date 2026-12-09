@@ -9,7 +9,7 @@ use smithay::{
     backend::renderer::element::Id,
     desktop::Window,
     input::keyboard::Keysym,
-    utils::{IsAlive, Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle},
 };
 
 use crate::{
@@ -102,7 +102,7 @@ impl Nekoland {
     fn switcher_entries(&mut self) -> Vec<Entry> {
         let stacked = self.space.elements().rev().filter(|window| is_managed(window)).cloned();
         let minimized = self.minimized.iter().map(|(window, _)| window.clone());
-        let windows: Vec<Window> = stacked.chain(minimized).filter(|window| window.alive()).collect();
+        let windows: Vec<Window> = stacked.chain(minimized).filter(smithay::utils::IsAlive::alive).collect();
         let mut entries: Vec<Entry> = Vec::new();
         for window in windows {
             let app_id = window_names(&window).1;

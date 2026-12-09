@@ -224,7 +224,7 @@ impl Prefs {
                 .string_list("files", "columns")
                 .map(|keys| {
                     keys.iter()
-                        .map(|k| k.to_string())
+                        .map(ToString::to_string)
                         .filter(|k| !k.is_empty())
                         .collect()
                 })
@@ -531,85 +531,109 @@ fn show_item(app: &adw::Application, file: &gio::File) {
 
 /// The menu bar the compositor shows for this program.
 fn menubar() -> gio::Menu {
-    let item = |label: &str, action: &str, accel: Option<&str>| {
-        let item = gio::MenuItem::new(Some(label), Some(action));
-        if let Some(accel) = accel {
-            item.set_attribute_value("accel", Some(&accel.to_variant()));
-        }
-        item
-    };
-    let section = |items: Vec<gio::MenuItem>| {
-        let section = gio::Menu::new();
-        for i in items {
-            section.append_item(&i);
-        }
-        section
-    };
+    let menubar = gio::Menu::new();
+    menubar.append_submenu(Some("檔案"), &file_menu());
+    menubar.append_submenu(Some("編輯"), &edit_menu());
+    menubar.append_submenu(Some("顯示方式"), &view_menu());
+    menubar.append_submenu(Some("前往"), &go_menu());
+    menubar
+}
+
+/// An item of the menu bar, with the shortcut it shows when it has one.
+fn menu_item(label: &str, action: &str, accel: Option<&str>) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(label), Some(action));
+    if let Some(accel) = accel {
+        item.set_attribute_value("accel", Some(&accel.to_variant()));
+    }
+    item
+}
+
+/// A section of the menu bar's items.
+fn menu_section(items: Vec<gio::MenuItem>) -> gio::Menu {
+    let section = gio::Menu::new();
+    for i in items {
+        section.append_item(&i);
+    }
+    section
+}
+
+/// The menu bar's 檔案 menu.
+fn file_menu() -> gio::Menu {
     let file = gio::Menu::new();
     file.append_section(
         None,
-        &section(vec![
-            item("新增視窗", "win.new-window", Some("<Control>n")),
-            item("新增分頁", "win.new-tab", Some("<Control>t")),
-            item("新增檔案夾", "win.new-folder", Some("<Control><Shift>n")),
-            item("新增文字文件", "win.new-text-file", None),
-            item("打開", "win.open", Some("<Alt>Down")),
-            item("關閉分頁", "win.close-tab", Some("<Control>w")),
+        &menu_section(vec![
+            menu_item("新增視窗", "win.new-window", Some("<Control>n")),
+            menu_item("新增分頁", "win.new-tab", Some("<Control>t")),
+            menu_item("新增檔案夾", "win.new-folder", Some("<Control><Shift>n")),
+            menu_item("新增文字文件", "win.new-text-file", None),
+            menu_item("打開", "win.open", Some("<Alt>Down")),
+            menu_item("關閉分頁", "win.close-tab", Some("<Control>w")),
         ]),
     );
     file.append_section(
         None,
-        &section(vec![
-            item("取得資訊", "win.info", Some("<Control>i")),
-            item("重新命名", "win.rename", Some("F2")),
-            item("壓縮", "win.compress", None),
-            item("解壓縮", "win.extract", None),
-            item("製作複本", "win.duplicate", Some("<Control>d")),
-            item("製作連結", "win.link", None),
-            item("快速查看", "win.quick-look", Some("space")),
-            item("加入側欄", "win.bookmark", Some("<Control><Super>t")),
+        &menu_section(vec![
+            menu_item("取得資訊", "win.info", Some("<Control>i")),
+            menu_item("重新命名", "win.rename", Some("F2")),
+            menu_item("壓縮", "win.compress", None),
+            menu_item("解壓縮", "win.extract", None),
+            menu_item("製作複本", "win.duplicate", Some("<Control>d")),
+            menu_item("製作連結", "win.link", None),
+            menu_item("快速查看", "win.quick-look", Some("space")),
+            menu_item("加入側欄", "win.bookmark", Some("<Control><Super>t")),
         ]),
     );
     file.append_section(
         None,
-        &section(vec![
-            item("丟到垃圾桶", "win.trash", Some("Delete")),
-            item("立即刪除⋯", "win.delete-now", Some("<Shift>Delete")),
-            item("清空垃圾桶", "win.empty-trash", None),
+        &menu_section(vec![
+            menu_item("丟到垃圾桶", "win.trash", Some("Delete")),
+            menu_item("立即刪除⋯", "win.delete-now", Some("<Shift>Delete")),
+            menu_item("清空垃圾桶", "win.empty-trash", None),
         ]),
     );
+    file
+}
+
+/// The menu bar's 編輯 menu.
+fn edit_menu() -> gio::Menu {
     let edit = gio::Menu::new();
     edit.append_section(
         None,
-        &section(vec![
-            item("還原", "win.undo", Some("<Control>z")),
-            item("重做", "win.redo", Some("<Control><Shift>z")),
+        &menu_section(vec![
+            menu_item("還原", "win.undo", Some("<Control>z")),
+            menu_item("重做", "win.redo", Some("<Control><Shift>z")),
         ]),
     );
     edit.append_section(
         None,
-        &section(vec![
-            item("剪下", "win.cut", Some("<Control>x")),
-            item("拷貝", "win.copy", Some("<Control>c")),
-            item("貼上", "win.paste", Some("<Control>v")),
-            item("複製路徑", "win.copy-path", Some("<Control><Shift>c")),
+        &menu_section(vec![
+            menu_item("剪下", "win.cut", Some("<Control>x")),
+            menu_item("拷貝", "win.copy", Some("<Control>c")),
+            menu_item("貼上", "win.paste", Some("<Control>v")),
+            menu_item("複製路徑", "win.copy-path", Some("<Control><Shift>c")),
         ]),
     );
     edit.append_section(
         None,
-        &section(vec![
-            item("全選", "win.select-all", Some("<Control>a")),
-            item("反向選取", "win.invert-selection", Some("<Control><Shift>i")),
+        &menu_section(vec![
+            menu_item("全選", "win.select-all", Some("<Control>a")),
+            menu_item("反向選取", "win.invert-selection", Some("<Control><Shift>i")),
         ]),
     );
+    edit
+}
+
+/// The menu bar's 顯示方式 menu.
+fn view_menu() -> gio::Menu {
     let view = gio::Menu::new();
     view.append_section(
         None,
-        &section(vec![
-            item("圖示", "win.view::icons", Some("<Control>1")),
-            item("列表", "win.view::list", Some("<Control>2")),
-            item("欄位", "win.view::columns", Some("<Control>3")),
-            item("圖庫", "win.view::gallery", Some("<Control>4")),
+        &menu_section(vec![
+            menu_item("圖示", "win.view::icons", Some("<Control>1")),
+            menu_item("列表", "win.view::list", Some("<Control>2")),
+            menu_item("欄位", "win.view::columns", Some("<Control>3")),
+            menu_item("圖庫", "win.view::gallery", Some("<Control>4")),
         ]),
     );
     let sorting = gio::Menu::new();
@@ -619,50 +643,50 @@ fn menubar() -> gio::Menu {
     view.append_section(None, &sorting);
     view.append_section(
         None,
-        &section(vec![
-            item("顯示側欄", "win.sidebar", None),
-            item("顯示預覽", "win.preview", None),
-            item("顯示隱藏檔案", "win.hidden", Some("<Control>h")),
-            item("顯示核取方塊", "win.checks", None),
+        &menu_section(vec![
+            menu_item("顯示側欄", "win.sidebar", None),
+            menu_item("顯示預覽", "win.preview", None),
+            menu_item("顯示隱藏檔案", "win.hidden", Some("<Control>h")),
+            menu_item("顯示核取方塊", "win.checks", None),
         ]),
     );
-    view.append_section(None, &section(vec![item("重新整理", "win.reload", Some("F5"))]));
+    view.append_section(None, &menu_section(vec![menu_item("重新整理", "win.reload", Some("F5"))]));
+    view
+}
+
+/// The menu bar's 前往 menu.
+fn go_menu() -> gio::Menu {
     let go = gio::Menu::new();
     go.append_section(
         None,
-        &section(vec![
-            item("上一頁", "win.back", Some("<Alt>Left")),
-            item("下一頁", "win.forward", Some("<Alt>Right")),
-            item("上層檔案夾", "win.up", Some("<Alt>Up")),
+        &menu_section(vec![
+            menu_item("上一頁", "win.back", Some("<Alt>Left")),
+            menu_item("下一頁", "win.forward", Some("<Alt>Right")),
+            menu_item("上層檔案夾", "win.up", Some("<Alt>Up")),
         ]),
     );
     go.append_section(
         None,
-        &section(vec![
-            item("最近使用", "win.go::recent", None),
-            item(&glib::user_name().to_string_lossy(), "win.go::home", None),
-            item("桌面", "win.go::desktop", None),
-            item("文件", "win.go::documents", None),
-            item("下載", "win.go::downloads", None),
-            item("垃圾桶", "win.go::trash", None),
-            item("網路", "win.go::network", None),
+        &menu_section(vec![
+            menu_item("最近使用", "win.go::recent", None),
+            menu_item(&glib::user_name().to_string_lossy(), "win.go::home", None),
+            menu_item("桌面", "win.go::desktop", None),
+            menu_item("文件", "win.go::documents", None),
+            menu_item("下載", "win.go::downloads", None),
+            menu_item("垃圾桶", "win.go::trash", None),
+            menu_item("網路", "win.go::network", None),
         ]),
     );
     go.append_section(
         None,
-        &section(vec![
-            item("前往檔案夾⋯", "win.goto", Some("<Control>l")),
-            item("連接伺服器⋯", "win.connect-server", Some("<Control>k")),
-            item("新增伺服器⋯", "win.add-server", None),
-            item("從 SSH 設定匯入", "win.import-ssh", None),
+        &menu_section(vec![
+            menu_item("前往檔案夾⋯", "win.goto", Some("<Control>l")),
+            menu_item("連接伺服器⋯", "win.connect-server", Some("<Control>k")),
+            menu_item("新增伺服器⋯", "win.add-server", None),
+            menu_item("從 SSH 設定匯入", "win.import-ssh", None),
         ]),
     );
-    let menubar = gio::Menu::new();
-    menubar.append_submenu(Some("檔案"), &file);
-    menubar.append_submenu(Some("編輯"), &edit);
-    menubar.append_submenu(Some("顯示方式"), &view);
-    menubar.append_submenu(Some("前往"), &go);
-    menubar
+    go
 }
 
 thread_local! {
@@ -695,6 +719,182 @@ pub struct Window {
     typed: RefCell<(String, Option<Instant>)>,
 }
 
+/// How a folder is seen, in View::ALL's order, the chosen one solid: libadwaita's toggle group.
+// shortcut: made from its name, as settings' segmented is, since the crate stops at
+// libadwaita 1.5 and the group came with 1.7; its own type once the crate is moved up.
+fn view_toggles() -> gtk::Widget {
+    use std::fmt::Write as _;
+    let toggles = [
+        ("view-grid-symbolic", "圖示"),
+        ("view-list-symbolic", "列表"),
+        ("view-dual-symbolic", "欄位"),
+        ("view-paged-symbolic", "圖庫"),
+    ]
+    .iter()
+    .fold(String::new(), |mut toggles, (icon, tip)| {
+        let _ = write!(
+            toggles,
+            "<child><object class=\"AdwToggle\"><property name=\"icon-name\">{icon}</property>\
+             <property name=\"tooltip\">{tip}</property></object></child>"
+        );
+        toggles
+    });
+    let views: gtk::Widget = gtk::Builder::from_string(&format!(
+        "<interface><object class=\"AdwToggleGroup\" id=\"group\">{toggles}</object></interface>"
+    ))
+    .object("group")
+    .expect("the toggle group just described");
+    views.set_valign(gtk::Align::Center);
+    views
+}
+
+/// The toolbar's button for tags; its menu is given once the window is there for it to act on.
+fn tag_menu_button() -> gtk::MenuButton {
+    let tag_icon = gtk::Image::from_gicon(&gio::ThemedIcon::from_names(&[
+        "tag-symbolic",
+        "xsi-tag-symbolic",
+    ]));
+    gtk::MenuButton::builder()
+        .child(&tag_icon)
+        .tooltip_text("標籤")
+        .has_frame(false)
+        .build()
+}
+
+/// The toolbar's 更多 button: new items, how they are arranged and shown, and where to go.
+fn more_button() -> gtk::MenuButton {
+    let more_menu = gio::Menu::new();
+    let first = gio::Menu::new();
+    first.append(Some("新增檔案夾"), Some("win.new-folder"));
+    first.append(Some("新增文字文件"), Some("win.new-text-file"));
+    first.append(Some("新增分頁"), Some("win.new-tab"));
+    more_menu.append_section(None, &first);
+    let arranging = gio::Menu::new();
+    arranging.append_submenu(Some("排序方式"), &ops::sort_menu());
+    arranging.append_submenu(Some("分組方式"), &ops::group_menu());
+    more_menu.append_section(None, &arranging);
+    let showing = gio::Menu::new();
+    showing.append(Some("顯示預覽"), Some("win.preview"));
+    showing.append(Some("顯示隱藏檔案"), Some("win.hidden"));
+    showing.append(Some("顯示核取方塊"), Some("win.checks"));
+    more_menu.append_section(None, &showing);
+    let going = gio::Menu::new();
+    going.append(Some("連接伺服器⋯"), Some("win.connect-server"));
+    going.append(Some("打開終端機"), Some("win.terminal"));
+    more_menu.append_section(None, &going);
+    gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("更多")
+        .menu_model(&more_menu)
+        .has_frame(false)
+        .build()
+}
+
+/// The window around the toolbar, the tabs and the sidebar's place: the window, its split and the sidebar's view.
+fn window_frame(
+    app: &adw::Application,
+    header: &adw::HeaderBar,
+    tab_bar: &adw::TabBar,
+    tabs: &adw::TabView,
+    show_sidebar: &gtk::ToggleButton,
+    sidebar_shown: bool,
+) -> (adw::ApplicationWindow, adw::OverlaySplitView, adw::ToolbarView) {
+    let content = adw::ToolbarView::builder()
+        .top_bar_style(adw::ToolbarStyle::RaisedBorder)
+        .css_classes(["nf-content"])
+        .build();
+    content.add_top_bar(header);
+    content.add_top_bar(tab_bar);
+    content.set_content(Some(tabs));
+    let sidebar_view = adw::ToolbarView::new();
+    // The app's name over the sidebar, as Settings has its own.
+    sidebar_view.add_top_bar(
+        &adw::HeaderBar::builder()
+            .title_widget(&adw::WindowTitle::new("檔案", ""))
+            .build(),
+    );
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar_view)
+        .content(&content)
+        .show_sidebar(sidebar_shown)
+        .build();
+    split::sidebar(&split, "files");
+    show_sidebar
+        .bind_property("active", &split, "show-sidebar")
+        .bidirectional()
+        .build();
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&split));
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("檔案")
+        .default_width(1200)
+        .default_height(740)
+        .width_request(360)
+        .height_request(294)
+        .content(&toasts)
+        .build();
+    (window, split, sidebar_view)
+}
+
+/// The narrower the window, the less its toolbar shows and the sooner the sidebar folds away.
+fn add_breakpoints(
+    window: &adw::ApplicationWindow,
+    split: &adw::OverlaySplitView,
+    preview: &gtk::ToggleButton,
+    search: &gtk::SearchEntry,
+    views: &gtk::Widget,
+    tag_menu: &gtk::MenuButton,
+) {
+    // Two thirds of a small display: the sidebar stays, and the bar was a button longer
+    // than what is left, the window's buttons cut off. The preview's goes, which the menu
+    // bar's 顯示方式 has as well.
+    let snug = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        880.0,
+        adw::LengthUnit::Sp,
+    ));
+    snug.add_setter(preview, "visible", Some(&false.to_value()));
+    window.add_breakpoint(snug);
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        800.0,
+        adw::LengthUnit::Sp,
+    ));
+    narrow.add_setter(split, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(narrow);
+    // Half of a small display, 640 wide: the bar asked for 689 and the window's buttons
+    // were cut off. The preview's button and the tags', which a file's menu has as well,
+    // go, and the search asks for little, so the folder's name is not squeezed either.
+    let half = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        700.0,
+        adw::LengthUnit::Sp,
+    ));
+    half.add_setter(split, "collapsed", Some(&true.to_value()));
+    for hidden in [preview.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref()] {
+        half.add_setter(hidden, "visible", Some(&false.to_value()));
+    }
+    half.add_setter(search, "max-width-chars", Some(&6.to_value()));
+    window.add_breakpoint(half);
+    // A third of a small display: the bar keeps the way around and the search, and what
+    // the menu bar's 顯示方式 has as well goes. Of the breakpoints that hold, the last
+    // added is the one applied, so this one collapses the sidebar too.
+    let slim = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        600.0,
+        adw::LengthUnit::Sp,
+    ));
+    slim.add_setter(split, "collapsed", Some(&true.to_value()));
+    for hidden in [views.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref(), preview.upcast_ref()] {
+        slim.add_setter(hidden, "visible", Some(&false.to_value()));
+    }
+    // The bar gives the search field the width it asks for before the window's buttons
+    // theirs, so here it asks for little.
+    slim.add_setter(search, "max-width-chars", Some(&6.to_value()));
+    window.add_breakpoint(slim);
+}
+
 impl Window {
     pub fn open(app: &adw::Application, at: Where) -> Rc<Window> {
         let prefs = Prefs::load();
@@ -724,63 +924,9 @@ impl Window {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .margin_start(GAP / 2)
             .build();
-        // How it is seen, in View::ALL's order, the chosen one solid: libadwaita's toggle group.
-        // shortcut: made from its name, as settings' segmented is, since the crate stops at
-        // libadwaita 1.5 and the group came with 1.7; its own type once the crate is moved up.
-        let toggles: String = [
-            ("view-grid-symbolic", "圖示"),
-            ("view-list-symbolic", "列表"),
-            ("view-dual-symbolic", "欄位"),
-            ("view-paged-symbolic", "圖庫"),
-        ]
-        .iter()
-        .map(|(icon, tip)| {
-            format!(
-                "<child><object class=\"AdwToggle\"><property name=\"icon-name\">{icon}</property>\
-                 <property name=\"tooltip\">{tip}</property></object></child>"
-            )
-        })
-        .collect();
-        let views: gtk::Widget = gtk::Builder::from_string(&format!(
-            "<interface><object class=\"AdwToggleGroup\" id=\"group\">{toggles}</object></interface>"
-        ))
-        .object("group")
-        .expect("the toggle group just described");
-        views.set_valign(gtk::Align::Center);
-        let tag_icon = gtk::Image::from_gicon(&gio::ThemedIcon::from_names(&[
-            "tag-symbolic",
-            "xsi-tag-symbolic",
-        ]));
-        let tag_menu = gtk::MenuButton::builder()
-            .child(&tag_icon)
-            .tooltip_text("標籤")
-            .has_frame(false)
-            .build();
-        let more_menu = gio::Menu::new();
-        let first = gio::Menu::new();
-        first.append(Some("新增檔案夾"), Some("win.new-folder"));
-        first.append(Some("新增文字文件"), Some("win.new-text-file"));
-        first.append(Some("新增分頁"), Some("win.new-tab"));
-        more_menu.append_section(None, &first);
-        let arranging = gio::Menu::new();
-        arranging.append_submenu(Some("排序方式"), &ops::sort_menu());
-        arranging.append_submenu(Some("分組方式"), &ops::group_menu());
-        more_menu.append_section(None, &arranging);
-        let showing = gio::Menu::new();
-        showing.append(Some("顯示預覽"), Some("win.preview"));
-        showing.append(Some("顯示隱藏檔案"), Some("win.hidden"));
-        showing.append(Some("顯示核取方塊"), Some("win.checks"));
-        more_menu.append_section(None, &showing);
-        let going = gio::Menu::new();
-        going.append(Some("連接伺服器⋯"), Some("win.connect-server"));
-        going.append(Some("打開終端機"), Some("win.terminal"));
-        more_menu.append_section(None, &going);
-        let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .tooltip_text("更多")
-            .menu_model(&more_menu)
-            .has_frame(false)
-            .build();
+        let views = view_toggles();
+        let tag_menu = tag_menu_button();
+        let more = more_button();
         let preview = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
             .tooltip_text("顯示預覽")
@@ -814,88 +960,8 @@ impl Window {
         header.pack_end(&views);
         header.pack_end(&empty_trash);
 
-        let content = adw::ToolbarView::builder()
-            .top_bar_style(adw::ToolbarStyle::RaisedBorder)
-            .css_classes(["nf-content"])
-            .build();
-        content.add_top_bar(&header);
-        content.add_top_bar(&tab_bar);
-        content.set_content(Some(&tabs));
-        let sidebar_view = adw::ToolbarView::new();
-        // The app's name over the sidebar, as Settings has its own.
-        sidebar_view.add_top_bar(
-            &adw::HeaderBar::builder()
-                .title_widget(&adw::WindowTitle::new("檔案", ""))
-                .build(),
-        );
-        let split = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_view)
-            .content(&content)
-            .show_sidebar(prefs.sidebar)
-            .build();
-        split::sidebar(&split, "files");
-        show_sidebar
-            .bind_property("active", &split, "show-sidebar")
-            .bidirectional()
-            .build();
-        let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&split));
-        let window = adw::ApplicationWindow::builder()
-            .application(app)
-            .title("檔案")
-            .default_width(1200)
-            .default_height(740)
-            .width_request(360)
-            .height_request(294)
-            .content(&toasts)
-            .build();
-        // Two thirds of a small display: the sidebar stays, and the bar was a button longer
-        // than what is left, the window's buttons cut off. The preview's goes, which the menu
-        // bar's 顯示方式 has as well.
-        let snug = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            880.0,
-            adw::LengthUnit::Sp,
-        ));
-        snug.add_setter(&preview, "visible", Some(&false.to_value()));
-        window.add_breakpoint(snug);
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            800.0,
-            adw::LengthUnit::Sp,
-        ));
-        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-        window.add_breakpoint(narrow);
-        // Half of a small display, 640 wide: the bar asked for 689 and the window's buttons
-        // were cut off. The preview's button and the tags', which a file's menu has as well,
-        // go, and the search asks for little, so the folder's name is not squeezed either.
-        let half = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            700.0,
-            adw::LengthUnit::Sp,
-        ));
-        half.add_setter(&split, "collapsed", Some(&true.to_value()));
-        for hidden in [preview.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref()] {
-            half.add_setter(hidden, "visible", Some(&false.to_value()));
-        }
-        half.add_setter(&search, "max-width-chars", Some(&6.to_value()));
-        window.add_breakpoint(half);
-        // A third of a small display: the bar keeps the way around and the search, and what
-        // the menu bar's 顯示方式 has as well goes. Of the breakpoints that hold, the last
-        // added is the one applied, so this one collapses the sidebar too.
-        let slim = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            600.0,
-            adw::LengthUnit::Sp,
-        ));
-        slim.add_setter(&split, "collapsed", Some(&true.to_value()));
-        for hidden in [views.upcast_ref::<gtk::Widget>(), tag_menu.upcast_ref(), preview.upcast_ref()] {
-            slim.add_setter(hidden, "visible", Some(&false.to_value()));
-        }
-        // The bar gives the search field the width it asks for before the window's buttons
-        // theirs, so here it asks for little.
-        slim.add_setter(&search, "max-width-chars", Some(&6.to_value()));
-        window.add_breakpoint(slim);
+        let (window, split, sidebar_view) = window_frame(app, &header, &tab_bar, &tabs, &show_sidebar, prefs.sidebar);
+        add_breakpoints(&window, &split, &preview, &search, &views, &tag_menu);
 
         let win = Rc::new(Window {
             window,
@@ -915,29 +981,34 @@ impl Window {
             syncing: Cell::new(false),
             typed: RefCell::new((String::new(), None)),
         });
-        let sidebar = sidebar::Sidebar::new(&win);
+        win.start(at, &sidebar_view, &tag_menu);
+        win
+    }
+
+    /// Fills the sidebar, gives the tags their menu, wires the window up and shows it with a tab of `at`.
+    fn start(self: &Rc<Self>, at: Where, sidebar_view: &adw::ToolbarView, tag_menu: &gtk::MenuButton) {
+        let sidebar = sidebar::Sidebar::new(self);
         sidebar_view.set_content(Some(&sidebar.root));
-        win.sidebar.replace(Some(sidebar));
-        tag_menu.set_popover(Some(&ops::tag_popover(&Rc::downgrade(&win))));
-        win.add_actions();
-        win.connect();
-        win.drag_title();
-        win.new_tab(at);
-        WINDOWS.with_borrow_mut(|all| all.push(win.clone()));
-        let closing = Rc::downgrade(&win);
-        win.window.connect_close_request(move |_| {
+        self.sidebar.replace(Some(sidebar));
+        tag_menu.set_popover(Some(&ops::tag_popover(&Rc::downgrade(self))));
+        self.add_actions();
+        self.connect();
+        self.drag_title();
+        self.new_tab(at);
+        WINDOWS.with_borrow_mut(|all| all.push(self.clone()));
+        let closing = Rc::downgrade(self);
+        self.window.connect_close_request(move |_| {
             if let Some(win) = closing.upgrade() {
                 WINDOWS.with_borrow_mut(|all| all.retain(|w| !Rc::ptr_eq(w, &win)));
                 win.panes.borrow_mut().clear();
             }
             glib::Propagation::Proceed
         });
-        win.window.present();
-        focus::let_fields_go(&win.window);
-        if let Some(pane) = win.pane() {
+        self.window.present();
+        focus::let_fields_go(&self.window);
+        if let Some(pane) = self.pane() {
             pane.focus_content();
         }
-        win
     }
 
     /// The folder shown is dragged by its name in the toolbar, as by the Finder's title, into
@@ -1113,6 +1184,18 @@ impl Window {
         if typing {
             return false;
         }
+        self.browsing_key(key, modifiers)
+    }
+
+    /// The keys that act on the files and the window, while nothing is being typed.
+    fn browsing_key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+        let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+        let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
+        let activate = |name: &str, target: Option<glib::Variant>| {
+            gio::prelude::ActionGroupExt::activate_action(&self.window, name, target.as_ref());
+            true
+        };
         let view = |name: &str| activate("view", Some(name.to_variant()));
         match key {
             gdk::Key::space => activate("quick-look", None),
@@ -1263,9 +1346,9 @@ impl Window {
         }
         self.empty_trash.set_visible(pane.here().is_trash());
         self.syncing.set(false);
-        self.set_state("view", pane.view().name().to_variant());
-        self.set_state("preview", self.prefs.borrow().preview.to_variant());
-        self.set_state("hidden", self.prefs.borrow().hidden.to_variant());
+        self.set_state("view", &pane.view().name().to_variant());
+        self.set_state("preview", &self.prefs.borrow().preview.to_variant());
+        self.set_state("hidden", &self.prefs.borrow().hidden.to_variant());
         let sorted_by = pane
             .column_view
             .sorter()
@@ -1278,7 +1361,7 @@ impl Window {
                     .map(|(key, _)| *key)
             });
         if let Some(key) = sorted_by {
-            self.set_state("sort", key.to_variant());
+            self.set_state("sort", &key.to_variant());
         }
         self.update_actions(&pane);
     }
@@ -1290,7 +1373,7 @@ impl Window {
         let chosen = pane.selected();
         for (index, (tag, _)) in tags::TAGS.iter().enumerate() {
             let all = !chosen.is_empty() && chosen.iter().all(|i| tags::of(i).iter().any(|t| t == tag));
-            self.set_state(&format!("tag-{index}"), all.to_variant());
+            self.set_state(&format!("tag-{index}"), &all.to_variant());
         }
         if let Some(look) = self.quick_look.borrow().as_ref() {
             look.follow(&chosen);
@@ -1372,31 +1455,43 @@ impl Window {
         }
     }
 
-    fn set_state(&self, name: &str, state: glib::Variant) {
+    fn set_state(&self, name: &str, state: &glib::Variant) {
         if let Some(action) = self
             .window
             .lookup_action(name)
             .and_downcast::<gio::SimpleAction>()
         {
-            if action.state().as_ref() != Some(&state) {
-                action.set_state(&state);
+            if action.state().as_ref() != Some(state) {
+                action.set_state(state);
             }
         }
     }
 
     fn add_actions(self: &Rc<Self>) {
-        let simple = |name: &str, run: Box<dyn Fn(&Rc<Window>, &Rc<Pane>)>| {
-            let action = gio::SimpleAction::new(name, None);
-            let weak = Rc::downgrade(self);
-            action.connect_activate(move |_, _| {
-                if let Some(win) = weak.upgrade() {
-                    if let Some(pane) = win.pane() {
-                        run(&win, &pane);
-                    }
+        self.add_file_actions();
+        self.add_place_actions();
+        self.add_named_actions();
+        self.add_state_actions();
+        self.add_column_and_tag_actions();
+    }
+
+    /// An action of the window that runs `run` with it and the tab in front.
+    fn add_simple(self: &Rc<Self>, name: &str, run: Box<dyn Fn(&Rc<Window>, &Rc<Pane>)>) {
+        let action = gio::SimpleAction::new(name, None);
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |_, _| {
+            if let Some(win) = weak.upgrade() {
+                if let Some(pane) = win.pane() {
+                    run(&win, &pane);
                 }
-            });
-            self.window.add_action(&action);
-        };
+            }
+        });
+        self.window.add_action(&action);
+    }
+
+    /// The actions on what is chosen: opening it, naming, compressing, copying and linking it.
+    fn add_file_actions(self: &Rc<Self>) {
+        let simple = |name: &str, run: Box<dyn Fn(&Rc<Window>, &Rc<Pane>)>| self.add_simple(name, run);
         simple(
             "new-window",
             Box::new(|win, pane| {
@@ -1479,6 +1574,11 @@ impl Window {
             "link",
             Box::new(|win, pane| ops::make_links(win, &pane.selected_files())),
         );
+    }
+
+    /// The trash, servers, the clipboard, going about, and what else the menus do.
+    fn add_place_actions(self: &Rc<Self>) {
+        let simple = |name: &str, run: Box<dyn Fn(&Rc<Window>, &Rc<Pane>)>| self.add_simple(name, run);
         simple("quick-look", Box::new(|win, _| win.quick_look()));
         simple(
             "all-tags",
@@ -1512,7 +1612,7 @@ impl Window {
             "paste",
             Box::new(|win, pane| {
                 if let Some(folder) = pane.here().folder() {
-                    ops::paste(win, folder);
+                    ops::paste(win, &folder);
                 }
             }),
         );
@@ -1568,10 +1668,13 @@ impl Window {
                 }
             }),
         );
+    }
 
+    /// The actions given a name: a program to open with, an item of Windows' menu, a place to go.
+    fn add_named_actions(self: &Rc<Self>) {
         let open_with = gio::SimpleAction::new("open-with", Some(glib::VariantTy::STRING));
         open_with.connect_activate(on!(self, |w, _a, value| {
-            if let (Some(id), Some(pane)) = (value.and_then(|v| v.get::<String>()), w.pane()) {
+            if let (Some(id), Some(pane)) = (value.and_then(glib::Variant::get::<String>), w.pane()) {
                 ops::open_with(&w, &id, &pane.selected_files());
             }
         }));
@@ -1579,7 +1682,7 @@ impl Window {
         let windows_menu = gio::SimpleAction::new("windows-menu", Some(glib::VariantTy::STRING));
         windows_menu.connect_activate(on!(self, |w, _a, value| {
             let chosen = w.pane().map(|pane| pane.selected_files()).unwrap_or_default();
-            if let (Some(item), [file]) = (value.and_then(|v| v.get::<String>()), chosen.as_slice()) {
+            if let (Some(item), [file]) = (value.and_then(glib::Variant::get::<String>), chosen.as_slice()) {
                 if let Some(path) = file.path() {
                     ops::windows_item(&w, &item, &path);
                 }
@@ -1588,7 +1691,7 @@ impl Window {
         self.window.add_action(&windows_menu);
         let go = gio::SimpleAction::new("go", Some(glib::VariantTy::STRING));
         go.connect_activate(on!(self, |w, _a, value| {
-            let (Some(name), Some(pane)) = (value.and_then(|v| v.get::<String>()), w.pane()) else {
+            let (Some(name), Some(pane)) = (value.and_then(glib::Variant::get::<String>), w.pane()) else {
                 return;
             };
             let special = |dir| glib::user_special_dir(dir).map(gio::File::for_path);
@@ -1607,25 +1710,33 @@ impl Window {
             }
         }));
         self.window.add_action(&go);
+    }
 
+    /// An action with a state, which `run` follows when it changes.
+    fn add_stateful(self: &Rc<Self>, name: &str, state: &glib::Variant, run: Box<dyn Fn(&Rc<Window>, &glib::Variant)>) {
+        let action = gio::SimpleAction::new_stateful(
+            name,
+            Some(state.type_()).filter(|t| *t != glib::VariantTy::BOOLEAN),
+            state,
+        );
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |action, value| {
+            let Some(win) = weak.upgrade() else { return };
+            // A check item toggles; a radio item says what it is.
+            let wanted = match value {
+                Some(value) => value.clone(),
+                None => (!action.state().and_then(|s| s.get::<bool>()).unwrap_or(false)).to_variant(),
+            };
+            action.set_state(&wanted);
+            run(&win, &wanted);
+        });
+        self.window.add_action(&action);
+    }
+
+    /// How the files are seen, sorted, grouped and checked, and what of the window shows, each an action with its state.
+    fn add_state_actions(self: &Rc<Self>) {
         let stateful = |name: &str, state: glib::Variant, run: Box<dyn Fn(&Rc<Window>, &glib::Variant)>| {
-            let action = gio::SimpleAction::new_stateful(
-                name,
-                Some(state.type_()).filter(|t| *t != glib::VariantTy::BOOLEAN),
-                &state,
-            );
-            let weak = Rc::downgrade(self);
-            action.connect_activate(move |action, value| {
-                let Some(win) = weak.upgrade() else { return };
-                // A check item toggles; a radio item says what it is.
-                let wanted = match value {
-                    Some(value) => value.clone(),
-                    None => (!action.state().and_then(|s| s.get::<bool>()).unwrap_or(false)).to_variant(),
-                };
-                action.set_state(&wanted);
-                run(&win, &wanted);
-            });
-            self.window.add_action(&action);
+            self.add_stateful(name, &state, run);
         };
         let prefs = self.prefs.borrow();
         stateful(
@@ -1706,6 +1817,14 @@ impl Window {
                 }
             }),
         );
+    }
+
+    /// An action with its state for each column that can be shown and each tag.
+    fn add_column_and_tag_actions(self: &Rc<Self>) {
+        let stateful = |name: &str, state: glib::Variant, run: Box<dyn Fn(&Rc<Window>, &glib::Variant)>| {
+            self.add_stateful(name, &state, run);
+        };
+        let prefs = self.prefs.borrow();
         for (key, _) in pane::OPTIONAL_COLUMNS {
             stateful(
                 &format!("column-{key}"),

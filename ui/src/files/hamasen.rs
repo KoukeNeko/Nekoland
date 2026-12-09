@@ -267,6 +267,8 @@ pub fn delete(win: &Rc<Window>, server: Server) {
 }
 
 /// Takes the server out of the list, its password out of the keyring and rclone's remote away.
+// The server is taken as `unmount_then` hands it on.
+#[allow(clippy::needless_pass_by_value)]
 fn forget(win: &Rc<Window>, server: Server) {
     let mut records = match hamasen_records() {
         Ok(records) => records,
@@ -286,7 +288,7 @@ fn forget(win: &Rc<Window>, server: Server) {
     if !server.gvfs && !remote.is_empty() {
         glib::spawn_future_local(async move {
             let argv = [rclone().into_os_string(), "config".into(), "delete".into(), remote.into()];
-            let argv: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+            let argv: Vec<&OsStr> = argv.iter().map(std::ffi::OsString::as_os_str).collect();
             if let Err(why) = run(&argv, &[]).await {
                 eprintln!("nekoland-files: rclone keeps its remote: {why}");
             }
@@ -361,17 +363,8 @@ fn entry_row(title: &str, text: &str) -> adw::EntryRow {
     adw::EntryRow::builder().title(title).text(text).build()
 }
 
-/// Sets up a new server, or changes one.
-pub fn edit(win: &Rc<Window>, server: Option<&Server>) {
-    let record = server.map(|s| s.record.clone()).unwrap_or_default();
-    let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-    let port = record.get("port").and_then(Value::as_u64).map(|p| p.to_string()).unwrap_or_default();
-    let labels: Vec<&str> = PROTOCOLS.iter().map(|p| p.label).collect();
-    let scheme = text("scheme");
-    let selected = PROTOCOLS.iter().position(|p| p.scheme == scheme).unwrap_or(0);
-    let [name, host, region, user, path] = ["name", "host", "region", "user", "path"].map(text);
-    let auto_mount = record.get("auto_mount").and_then(Value::as_bool).unwrap_or(false);
-
+/// How to make a Google Drive client ID of one's own, and the way to the console it is made in.
+fn drive_guide() -> gtk::Box {
     let guide = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     guide.append(
         &gtk::Label::builder()
@@ -394,6 +387,21 @@ pub fn edit(win: &Rc<Window>, server: Option<&Server>) {
             .halign(gtk::Align::Start)
             .build(),
     );
+    guide
+}
+
+/// Sets up a new server, or changes one.
+pub fn edit(win: &Rc<Window>, server: Option<&Server>) {
+    let record = server.map(|s| s.record.clone()).unwrap_or_default();
+    let text = |key: &str| record.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    let port = record.get("port").and_then(Value::as_u64).map(|p| p.to_string()).unwrap_or_default();
+    let labels: Vec<&str> = PROTOCOLS.iter().map(|p| p.label).collect();
+    let scheme = text("scheme");
+    let selected = PROTOCOLS.iter().position(|p| p.scheme == scheme).unwrap_or(0);
+    let [name, host, region, user, path] = ["name", "host", "region", "user", "path"].map(text);
+    let auto_mount = record.get("auto_mount").and_then(Value::as_bool).unwrap_or(false);
+
+    let guide = drive_guide();
     let own_client = adw::SwitchRow::builder().title("使用自己的用戶端 ID").build();
     let client_id = entry_row("用戶端 ID", "");
     let client_secret = adw::PasswordEntryRow::builder().title("用戶端密鑰").build();
@@ -633,7 +641,7 @@ impl Form {
     }
 
     fn save_oauth(self: &Rc<Self>, win: &Rc<Window>, p: &'static browse::Protocol) {
-        let name = Some(self.name.text().trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or(p.label.into());
+        let name = Some(self.name.text().trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| p.label.into());
         if self.record.borrow().get("remote").is_some() {
             return self.commit(win, vec![("name", name.into()), ("scheme", p.scheme.into())]);
         }
@@ -649,7 +657,7 @@ impl Form {
                 self.client_secret.text().trim().into(),
             ]);
         }
-        let argv: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+        let argv: Vec<&OsStr> = argv.iter().map(std::ffi::OsString::as_os_str).collect();
         let failed = format!("無法授權 {}", p.label);
         let process = match spawn(&argv, &[]) {
             Ok(process) => process,
@@ -704,7 +712,7 @@ impl Form {
         // 儲存 is only offered once there is an address.
         let Some(address) = self.address() else { return };
         self.keep_password(win, self.password.text().to_string());
-        let name = Some(self.name.text().trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or(address.host.clone());
+        let name = Some(self.name.text().trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| address.host.clone());
         let port: Value = address.port.parse::<u64>().map_or(Value::Null, Value::from);
         self.commit(
             win,

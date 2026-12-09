@@ -109,7 +109,7 @@ impl Win {
         // 一般資訊
         let file = gio::File::for_path(&item.path);
         let info = file.query_info("standard::*,time::modified", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).ok();
-        let kind = info.as_ref().and_then(|info| info.content_type()).map(|content_type| gio::content_type_get_description(&content_type).to_string()).unwrap_or_default();
+        let kind = info.as_ref().and_then(gio::FileInfo::content_type).map(|content_type| gio::content_type_get_description(&content_type).to_string()).unwrap_or_default();
         let mut rows = vec![("名稱".to_owned(), item.name()), ("種類".to_owned(), kind)];
         match (&pdf, self.shown.borrow().as_ref()) {
             (Some(pdf), _) => rows.push(("頁數".to_owned(), pdf.sizes.len().to_string())),
@@ -123,7 +123,7 @@ impl Win {
         }
         if !item.untitled {
             rows.push(("大小".to_owned(), info.as_ref().map(|info| glib::format_size(info.size() as u64).to_string()).unwrap_or_default()));
-            rows.push(("修改日期".to_owned(), date_label(info.as_ref().and_then(|info| info.modification_date_time()))));
+            rows.push(("修改日期".to_owned(), date_label(info.as_ref().and_then(gio::FileInfo::modification_date_time))));
             rows.push(("位置".to_owned(), item.path.parent().map(|dir| dir.display().to_string()).unwrap_or_default()));
         }
         let general = adw::PreferencesPage::new();
@@ -131,43 +131,7 @@ impl Win {
         stack.add_titled_with_icon(&general, Some("general"), "一般資訊", "document-properties-symbolic");
 
         // 更多資訊
-        let more = adw::PreferencesPage::new();
-        let more_rows: Vec<(String, String)> = match &pdf {
-            Some(pdf) => {
-                let document = pdf.document();
-                let text = |value: Option<glib::GString>| value.map(|value| value.to_string()).unwrap_or_default();
-                vec![
-                    ("標題".to_owned(), text(document.title())),
-                    ("作者".to_owned(), text(document.author())),
-                    ("主題".to_owned(), text(document.subject())),
-                    ("製作程式".to_owned(), text(document.creator())),
-                    ("PDF 製作程式".to_owned(), text(document.producer())),
-                    ("版本".to_owned(), text(document.pdf_version_string())),
-                    ("製作日期".to_owned(), date_label(unix_date(document.creation_date()))),
-                    ("修改日期".to_owned(), date_label(unix_date(document.modification_date()))),
-                    ("已加密".to_owned(), if pdf.password.is_some() { "是".to_owned() } else { "否".to_owned() }),
-                    ("快速網頁檢視".to_owned(), if document.is_linearized() { "是".to_owned() } else { "否".to_owned() }),
-                ]
-            }
-            None => exif.rows,
-        };
-        if more_rows.is_empty() {
-            more.add(&adw::PreferencesGroup::builder().title("沒有其他資訊").build());
-        } else {
-            more.add(&group_of(more_rows));
-        }
-        if let Some((latitude, longitude)) = exif.gps {
-            let place = adw::PreferencesGroup::builder().title("位置").build();
-            let row = adw::ActionRow::builder().title(format!("{latitude:.5}, {longitude:.5}")).activatable(true).build();
-            row.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
-            let window = self.window.clone();
-            row.connect_activated(move |_| {
-                let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=15/{latitude}/{longitude}");
-                gtk::UriLauncher::new(&url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
-            });
-            place.add(&row);
-            more.add(&place);
-        }
+        let more = self.more_page(pdf.as_deref(), exif.rows, exif.gps);
         stack.add_titled_with_icon(&more, Some("more"), "更多資訊", "dialog-information-symbolic");
 
         // 關鍵字
@@ -212,34 +176,7 @@ impl Win {
 
         // 註解
         if let Some(pdf) = &pdf {
-            let page = adw::PreferencesPage::new();
-            let document = pdf.document();
-            let mut any = false;
-            for index in 0..pdf.sizes.len() {
-                let Some(on) = document.page(index as i32) else { continue };
-                let found = annots::on_page(&on);
-                if found.is_empty() {
-                    continue;
-                }
-                any = true;
-                let group = adw::PreferencesGroup::builder().title(format!("第 {} 頁", pdfdoc::page_label(&document, index, self.prefs.borrow().logical_numbers))).build();
-                for annotation in found {
-                    let row = adw::ActionRow::builder().title(annotation.kind.label()).subtitle(glib::markup_escape_text(&annotation.contents)).activatable(true).build();
-                    let weak = Rc::downgrade(self);
-                    let top = annotation.place.1;
-                    row.connect_activated(move |_| {
-                        if let Some(win) = weak.upgrade() {
-                            win.go_page(index, Some(top));
-                        }
-                    });
-                    group.add(&row);
-                }
-                page.add(&group);
-            }
-            if !any {
-                page.add(&adw::PreferencesGroup::builder().title("沒有註解").build());
-            }
-            stack.add_titled_with_icon(&page, Some("annotations"), "註解", "chat-message-new-symbolic");
+            stack.add_titled_with_icon(&self.annotations_page(pdf), Some("annotations"), "註解", "chat-message-new-symbolic");
         }
 
         let header = adw::HeaderBar::new();
@@ -249,6 +186,81 @@ impl Win {
         view.set_content(Some(&stack));
         let dialog = adw::Dialog::builder().title("檢閱器").content_width(720).content_height(520).child(&view).build();
         dialog.present(Some(&self.window));
+    }
+
+    /// 更多資訊: a PDF's title, author and the like, or a picture's Exif `exif_rows`, with the place
+    /// it was taken at, from `gps`, to be opened on a map.
+    fn more_page(&self, pdf: Option<&Pdf>, exif_rows: Vec<(String, String)>, gps: Option<(f64, f64)>) -> adw::PreferencesPage {
+        let more = adw::PreferencesPage::new();
+        let more_rows: Vec<(String, String)> = match pdf {
+            Some(pdf) => {
+                let document = pdf.document();
+                let text = |value: Option<glib::GString>| value.map(|value| value.to_string()).unwrap_or_default();
+                vec![
+                    ("標題".to_owned(), text(document.title())),
+                    ("作者".to_owned(), text(document.author())),
+                    ("主題".to_owned(), text(document.subject())),
+                    ("製作程式".to_owned(), text(document.creator())),
+                    ("PDF 製作程式".to_owned(), text(document.producer())),
+                    ("版本".to_owned(), text(document.pdf_version_string())),
+                    ("製作日期".to_owned(), date_label(unix_date(document.creation_date()))),
+                    ("修改日期".to_owned(), date_label(unix_date(document.modification_date()))),
+                    ("已加密".to_owned(), if pdf.password.is_some() { "是".to_owned() } else { "否".to_owned() }),
+                    ("快速網頁檢視".to_owned(), if document.is_linearized() { "是".to_owned() } else { "否".to_owned() }),
+                ]
+            }
+            None => exif_rows,
+        };
+        if more_rows.is_empty() {
+            more.add(&adw::PreferencesGroup::builder().title("沒有其他資訊").build());
+        } else {
+            more.add(&group_of(more_rows));
+        }
+        if let Some((latitude, longitude)) = gps {
+            let place = adw::PreferencesGroup::builder().title("位置").build();
+            let row = adw::ActionRow::builder().title(format!("{latitude:.5}, {longitude:.5}")).activatable(true).build();
+            row.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
+            let window = self.window.clone();
+            row.connect_activated(move |_| {
+                let url = format!("https://www.openstreetmap.org/?mlat={latitude}&mlon={longitude}#map=15/{latitude}/{longitude}");
+                gtk::UriLauncher::new(&url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
+            });
+            place.add(&row);
+            more.add(&place);
+        }
+        more
+    }
+
+    /// 註解: the PDF's annotations, page by page, each going to where it is on its page.
+    fn annotations_page(self: &Rc<Self>, pdf: &Pdf) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::new();
+        let document = pdf.document();
+        let mut any = false;
+        for index in 0..pdf.sizes.len() {
+            let Some(on) = document.page(index as i32) else { continue };
+            let found = annots::on_page(&on);
+            if found.is_empty() {
+                continue;
+            }
+            any = true;
+            let group = adw::PreferencesGroup::builder().title(format!("第 {} 頁", pdfdoc::page_label(&document, index, self.prefs.borrow().logical_numbers))).build();
+            for annotation in found {
+                let row = adw::ActionRow::builder().title(annotation.kind.label()).subtitle(glib::markup_escape_text(&annotation.contents)).activatable(true).build();
+                let weak = Rc::downgrade(self);
+                let top = annotation.place.1;
+                row.connect_activated(move |_| {
+                    if let Some(win) = weak.upgrade() {
+                        win.go_page(index, Some(top));
+                    }
+                });
+                group.add(&row);
+            }
+            page.add(&group);
+        }
+        if !any {
+            page.add(&adw::PreferencesGroup::builder().title("沒有註解").build());
+        }
+        page
     }
 
     /// 關鍵字: a PDF's kept in it, to be saved with it; a picture's written at once.
@@ -281,7 +293,7 @@ impl Win {
                         });
                     }
                     None => {
-                        if let Err(err) = win.keep_version(&item.path) {
+                        if let Err(err) = Win::keep_version(&item.path) {
                             return alert::notice(&win.window, "無法儲存", Some(&err));
                         }
                         let mut command = Command::new("exiftool");
@@ -300,7 +312,7 @@ impl Win {
         };
         let fill: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
         let fill_with: Rc<dyn Fn()> = {
-            let (list, words, write, fill) = (list.clone(), words.clone(), write.clone(), fill.clone());
+            let (list, words, write, fill) = (list, words.clone(), write.clone(), fill.clone());
             Rc::new(move || {
                 list.remove_all();
                 list.set_visible(!words.borrow().is_empty());

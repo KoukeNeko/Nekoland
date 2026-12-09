@@ -502,7 +502,7 @@ impl Prompt {
         let flag = |name: &str| {
             properties
                 .get(name)
-                .and_then(|value| value.get::<bool>())
+                .and_then(glib::Variant::get::<bool>)
                 .unwrap_or(false)
         };
         let copy = Copy::of(
@@ -564,7 +564,7 @@ impl Copy {
     /// The body is Pango markup, with the asker's name in bold.
     fn of(title: &str, message: &str, description: &str, verb: &str, asker: Option<&str>) -> Copy {
         let name = glib::markup_escape_text(&keyring_name(description));
-        let who = asker.map_or("應用程式".to_owned(), |asker| {
+        let who = asker.map_or_else(|| "應用程式".to_owned(), |asker| {
             format!("<b>{}</b> ", glib::markup_escape_text(asker))
         });
         let (heading, body, verb) = match (title, message) {

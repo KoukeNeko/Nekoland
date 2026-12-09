@@ -112,6 +112,8 @@ static INDEXES: Mutex<BTreeMap<PathBuf, Arc<HashMap<String, PathBuf>>>> = Mutex:
 /// Where icons were found, by name and the folder looked in first, until the theme changes:
 /// a theme holds thousands of files, too many to walk for each icon drawn. None while one is
 /// being looked for on its thread, then where it is, if anywhere.
+// The outer None is "still looking" and the inner one "not found", as said above.
+#[allow(clippy::option_option)]
 static FOUND_ICONS: Mutex<BTreeMap<IconName, Option<Option<PathBuf>>>> = Mutex::new(BTreeMap::new());
 
 /// An icon's name, and the folder it is looked for in first.
@@ -445,6 +447,8 @@ thread_local! {
 
 /// Icons decoded on their thread, by file and pixels across: `None` while one is on its
 /// way, then its pixels, if it could be decoded.
+// The outer None is "on its way" and the inner one "could not be decoded", as said above.
+#[allow(clippy::option_option)]
 static DECODED: Mutex<BTreeMap<DecodeKey, Option<Option<Pixels>>>> = Mutex::new(BTreeMap::new());
 
 /// What is pinged to draw the screen again once an icon is decoded.
@@ -645,7 +649,7 @@ pub fn gio_icon_names(icon: gio::Icon) -> Vec<String> {
         return file.file().path().map(|path| path.display().to_string()).into_iter().collect();
     }
     icon.downcast::<gio::ThemedIcon>()
-        .map(|icon| icon.names().iter().map(|name| name.to_string()).collect())
+        .map(|icon| icon.names().iter().map(std::string::ToString::to_string).collect())
         .unwrap_or_default()
 }
 

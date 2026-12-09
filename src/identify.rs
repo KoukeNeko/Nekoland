@@ -29,9 +29,9 @@ impl Nekoland {
     /// Shows every display's number, the main one 1, in the order Settings shows them.
     pub fn identify_displays(&mut self) {
         let outputs: Vec<String> = if self.connected_outputs.is_empty() {
-            self.space.outputs().map(|output| output.name()).collect()
+            self.space.outputs().map(smithay::output::Output::name).collect()
         } else {
-            self.connected_outputs.iter().map(|output| output.name()).collect()
+            self.connected_outputs.iter().map(smithay::output::Output::name).collect()
         };
         let dark = self.menu_bar_dark();
         self.identify.numbers = outputs

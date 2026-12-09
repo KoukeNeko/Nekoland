@@ -1,6 +1,7 @@
 //! The calendars events are sorted into: a name, a colour, and whether what is in them is
 //! shown. The holidays are the last of them and keep to what the holiday list says.
 
+use std::fmt::Write as _;
 use std::{fs, io};
 
 use crate::event::data_dir;
@@ -80,10 +81,10 @@ pub fn load() -> Vec<CalendarInfo> {
 pub fn save(calendars: &[CalendarInfo]) -> io::Result<()> {
     let dir = data_dir().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(&dir)?;
-    let text: String = calendars
-        .iter()
-        .map(|info| format!("{}\t{}\t{}\n", info.name.replace(['\t', '\n'], " "), hex(info.color), u8::from(info.shown)))
-        .collect();
+    let text = calendars.iter().fold(String::new(), |mut text, info| {
+        let _ = writeln!(text, "{}\t{}\t{}", info.name.replace(['\t', '\n'], " "), hex(info.color), u8::from(info.shown));
+        text
+    });
     let path = dir.join(FILE_NAME);
     let partial = path.with_extension("tsv.partial");
     fs::write(&partial, text)?;

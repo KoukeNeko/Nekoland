@@ -221,7 +221,7 @@ impl Source {
 }
 
 fn desktop_entry(id: &str) -> Option<gio::AppInfo> {
-    gio::DesktopAppInfo::new(id).map(|app| app.upcast())
+    gio::DesktopAppInfo::new(id).map(Cast::upcast)
 }
 
 fn has_program(name: &str) -> bool {

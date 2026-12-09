@@ -183,51 +183,17 @@ impl Win {
         };
         let small = imaging::Rgba::from_pixbuf(&preview);
         let settings = Rc::new(Cell::new(imaging::Adjust::default()));
-        let histogram = gtk::DrawingArea::builder().content_height(80).build();
         let counts = Rc::new(RefCell::new(imaging::histogram(&small)));
-        histogram.set_draw_func({
-            let counts = counts.clone();
-            move |_, cr, width, height| {
-                let counts = counts.borrow();
-                let most = counts.iter().flat_map(|channel| channel.iter()).copied().max().unwrap_or(1).max(1) as f64;
-                let (width, height) = (f64::from(width), f64::from(height));
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.08);
-                cr.rectangle(0.0, 0.0, width, height);
-                let _ = cr.fill();
-                for (channel, (red, green, blue)) in counts.iter().zip([(1.0, 0.2, 0.2), (0.2, 0.8, 0.2), (0.2, 0.4, 1.0)]) {
-                    cr.set_source_rgba(red, green, blue, 0.5);
-                    cr.move_to(0.0, height);
-                    for (value, count) in channel.iter().enumerate() {
-                        cr.line_to(value as f64 / 255.0 * width, height - (*count as f64 / most).sqrt() * height);
-                    }
-                    cr.line_to(width, height);
-                    let _ = cr.fill();
-                }
-            }
-        });
+        let histogram = histogram_area(&counts);
         let page = adw::PreferencesPage::new();
         let levels_group = adw::PreferencesGroup::builder().title("色階").build();
         levels_group.add(&histogram);
         let group = adw::PreferencesGroup::new();
-        type Field = fn(&mut imaging::Adjust) -> &mut f64;
-        let sliders: Vec<(&str, f64, f64, f64, Field)> = vec![
-            ("黑點", 0.0, 1.0, 0.0, |a| &mut a.black),
-            ("中間調", 0.0, 1.0, 0.5, |a| &mut a.middle),
-            ("白點", 0.0, 1.0, 1.0, |a| &mut a.white),
-            ("曝光度", -1.0, 1.0, 0.0, |a| &mut a.exposure),
-            ("對比", -1.0, 1.0, 0.0, |a| &mut a.contrast),
-            ("亮部", -1.0, 1.0, 0.0, |a| &mut a.highlights),
-            ("陰影", -1.0, 1.0, 0.0, |a| &mut a.shadows),
-            ("飽和度", -1.0, 1.0, 0.0, |a| &mut a.saturation),
-            ("色溫", -1.0, 1.0, 0.0, |a| &mut a.temperature),
-            ("色調", -1.0, 1.0, 0.0, |a| &mut a.tint),
-            ("復古色調", 0.0, 1.0, 0.0, |a| &mut a.sepia),
-            ("銳利度", -1.0, 1.0, 0.0, |a| &mut a.sharpness),
-        ];
+        let sliders = adjust_sliders();
         let scales: Rc<RefCell<Vec<(gtk::Scale, Field)>>> = Rc::default();
         let busy = Rc::new(Cell::new(false));
         let redraw = {
-            let (weak, settings, busy, counts, histogram) = (Rc::downgrade(self), settings.clone(), busy.clone(), counts.clone(), histogram.clone());
+            let (weak, settings, busy, counts, histogram) = (Rc::downgrade(self), settings.clone(), busy.clone(), counts, histogram);
             Rc::new(move || {
                 let Some(win) = weak.upgrade() else { return };
                 if busy.get() {
@@ -260,8 +226,8 @@ impl Win {
             });
             scales.borrow_mut().push((scale, field));
         }
-        let set_all = {
-            let (scales, busy, redraw, settings) = (scales.clone(), busy.clone(), redraw.clone(), settings.clone());
+        let set_all: Rc<dyn Fn(imaging::Adjust)> = {
+            let (scales, busy, redraw, settings) = (scales.clone(), busy, redraw, settings.clone());
             Rc::new(move |to: imaging::Adjust| {
                 busy.set(true);
                 let mut to_mut = to;
@@ -273,23 +239,7 @@ impl Win {
                 redraw();
             })
         };
-        let auto = gtk::Button::builder().label("自動調整色階").build();
-        auto.connect_clicked({
-            let (set_all, small, settings) = (set_all.clone(), imaging::Rgba::from_pixbuf(&preview), settings.clone());
-            move |_| {
-                let (black, white) = imaging::auto_levels(&small);
-                set_all(imaging::Adjust { black, white, ..settings.get() });
-            }
-        });
-        let reset = gtk::Button::builder().label("全部重置").build();
-        reset.connect_clicked({
-            let set_all = set_all.clone();
-            move |_| set_all(imaging::Adjust::default())
-        });
-        let buttons = gtk::Box::builder().spacing(GAP).halign(gtk::Align::End).margin_top(GAP).build();
-        buttons.append(&auto);
-        buttons.append(&reset);
-        group.add(&buttons);
+        group.add(&adjust_buttons(&set_all, &preview, &settings));
         page.add(&levels_group);
         page.add(&group);
         let view = adw::ToolbarView::new();
@@ -317,16 +267,6 @@ impl Win {
         let Some(item) = self.item() else { return };
         let (width, height) = (f64::from(pixbuf.width()), f64::from(pixbuf.height()));
         let dpi = item.dpi.get().unwrap_or(72.0);
-        const FITS: [(&str, Option<(f64, f64)>); 8] = [
-            ("自訂", None),
-            ("320 × 240", Some((320.0, 240.0))),
-            ("640 × 480", Some((640.0, 480.0))),
-            ("800 × 600", Some((800.0, 600.0))),
-            ("1024 × 768", Some((1024.0, 768.0))),
-            ("1280 × 1024", Some((1280.0, 1024.0))),
-            ("1920 × 1080", Some((1920.0, 1080.0))),
-            ("3840 × 2160", Some((3840.0, 2160.0))),
-        ];
         let fit = adw::ComboRow::builder().title("符合於").model(&gtk::StringList::new(&FITS.map(|(name, _)| name))).build();
         let spin = |value: f64| gtk::SpinButton::builder().adjustment(&gtk::Adjustment::new(value, 0.01, 100000.0, 1.0, 10.0, 0.0)).digits(2).valign(gtk::Align::Center).build();
         let (across, down) = (spin(width), spin(height));
@@ -354,7 +294,7 @@ impl Win {
         };
         let show = {
             let (across, down, pixels, settling, unit_of, resolution, result, resample) =
-                (across.clone(), down.clone(), pixels.clone(), settling.clone(), unit_of.clone(), resolution.clone(), result.clone(), resample.clone());
+                (across.clone(), down.clone(), pixels.clone(), settling.clone(), unit_of.clone(), resolution.clone(), result, resample.clone());
             Rc::new(move || {
                 settling.set(true);
                 let (w, h) = pixels.get();
@@ -376,18 +316,7 @@ impl Win {
                 }
                 let original = if is_width { width } else { height };
                 let value = imaging::to_pixels(this.value(), unit_of(), resolution.value(), original);
-                let (mut w, mut h) = pixels.get();
-                if is_width {
-                    w = value;
-                    if keep.is_active() {
-                        h = value / width * height;
-                    }
-                } else {
-                    h = value;
-                    if keep.is_active() {
-                        w = value / height * width;
-                    }
-                }
+                let (w, h) = typed_size(pixels.get(), value, is_width, keep.is_active(), (width, height));
                 pixels.set((w.max(1.0), h.max(1.0)));
                 fit.set_selected(0);
                 show();
@@ -397,28 +326,23 @@ impl Win {
             let show = show.clone();
             move |_| show()
         });
-        resolution.connect_value_changed({
+        // Not resampled, the pixels stay and the printed size follows the resolution.
+        let follow = {
             let (show, resample, pixels) = (show.clone(), resample.clone(), pixels.clone());
-            move |resolution| {
-                // Not resampled, the pixels stay and the printed size follows the resolution.
-                if !resample.is_active() {
-                    pixels.set((width, height));
-                }
-                let _ = resolution;
-                show();
-            }
-        });
-        resample.connect_active_notify({
-            let (show, pixels) = (show.clone(), pixels.clone());
-            move |resample| {
+            Rc::new(move || {
                 if !resample.is_active() {
                     pixels.set((width, height));
                 }
                 show();
-            }
+            })
+        };
+        resolution.connect_value_changed({
+            let follow = follow.clone();
+            move |_| follow()
         });
+        resample.connect_active_notify(move |_| follow());
         fit.connect_selected_notify({
-            let (pixels, show) = (pixels.clone(), show.clone());
+            let (pixels, show) = (pixels.clone(), show);
             move |fit| {
                 if let Some((w, h)) = FITS[fit.selected() as usize].1 {
                     let scale = (w / width).min(h / height);
@@ -435,32 +359,36 @@ impl Win {
         alert.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         alert.choose(&self.window, gio::Cancellable::NONE, move |response| {
-            let Some(win) = weak.upgrade().filter(|_| response == "do") else { return };
-            let (w, h) = pixels.get();
-            let dpi = resolution.value();
-            let resampling = resample.is_active();
-            for index in win.chosen_items() {
-                if let Some(item) = win.items.borrow().get(index) {
-                    item.dpi.set(Some(dpi));
-                }
+            if let Some(win) = weak.upgrade().filter(|_| response == "do") {
+                win.apply_resize(pixels.get(), resolution.value(), resample.is_active(), (width, height));
             }
-            if !resampling {
-                if let Some(item) = win.item() {
-                    // Only the resolution it is saved with changes.
-                    let before = item.edited.borrow().clone();
-                    let now = before.clone().or_else(|| win.shown.borrow().clone());
-                    item.undo.borrow_mut().push(before);
-                    *item.edited.borrow_mut() = now;
-                    win.update_title(&item);
-                    win.update_actions();
-                }
-                return;
+        });
+    }
+
+    /// Gives what is chosen the size `(w, h)`, in pixels, of the picture shown of `width` by
+    /// `height`, and the resolution `dpi`; not `resampling`, only the resolution changes.
+    fn apply_resize(self: &Rc<Self>, (w, h): (f64, f64), dpi: f64, resampling: bool, (width, height): (f64, f64)) {
+        for index in self.chosen_items() {
+            if let Some(item) = self.items.borrow().get(index) {
+                item.dpi.set(Some(dpi));
             }
-            let (scale_x, scale_y) = (w / width, h / height);
-            for_each_picture(&win, |pixbuf| {
-                let (pw, ph) = ((f64::from(pixbuf.width()) * scale_x).round() as i32, (f64::from(pixbuf.height()) * scale_y).round() as i32);
-                pixbuf.scale_simple(pw.max(1), ph.max(1), gtk::gdk_pixbuf::InterpType::Hyper)
-            });
+        }
+        if !resampling {
+            if let Some(item) = self.item() {
+                // Only the resolution it is saved with changes.
+                let before = item.edited.borrow().clone();
+                let now = before.clone().or_else(|| self.shown.borrow().clone());
+                item.undo.borrow_mut().push(before);
+                *item.edited.borrow_mut() = now;
+                self.update_title(&item);
+                self.update_actions();
+            }
+            return;
+        }
+        let (scale_x, scale_y) = (w / width, h / height);
+        for_each_picture(self, |pixbuf| {
+            let (pw, ph) = ((f64::from(pixbuf.width()) * scale_x).round() as i32, (f64::from(pixbuf.height()) * scale_y).round() as i32);
+            pixbuf.scale_simple(pw.max(1), ph.max(1), gtk::gdk_pixbuf::InterpType::Hyper)
         });
     }
 
@@ -514,7 +442,7 @@ impl Win {
         let weak = Rc::downgrade(self);
         alert::prompt(&self.window, "影像描述", &now, -1, "儲存", move |text| {
             let Some(win) = weak.upgrade() else { return };
-            if let Err(err) = win.keep_version(&item.path) {
+            if let Err(err) = Win::keep_version(&item.path) {
                 return alert::notice(&win.window, "無法儲存", Some(&err));
             }
             let written = Command::new("exiftool")
@@ -548,7 +476,7 @@ impl Win {
         if let Err(err) = self.flush_pdf() {
             return alert::notice(&self.window, "無法儲存", Some(&err));
         }
-        if let Err(err) = self.keep_version(&item.path) {
+        if let Err(err) = Win::keep_version(&item.path) {
             return alert::notice(&self.window, "無法儲存", Some(&err));
         }
         let path = item.path.clone();
@@ -634,7 +562,7 @@ impl Win {
             if let Err(err) = self.flush_pdf() {
                 return alert::notice(&self.window, "無法儲存", Some(&err));
             }
-            if let Err(err) = self.keep_version(&path) {
+            if let Err(err) = Win::keep_version(&path) {
                 return alert::notice(&self.window, "無法儲存", Some(&err));
             }
             let simple: Vec<(PathBuf, u32)> = plan.into_iter().map(|(file, _, page)| (file, page)).collect();
@@ -790,4 +718,103 @@ fn walk_profiles(dir: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+/// The setting a slider of 調整顏色 moves.
+type Field = fn(&mut imaging::Adjust) -> &mut f64;
+
+/// 調整顏色's sliders: each one's name, its range and where it starts, and the setting it
+/// moves; the first three are 色階's.
+fn adjust_sliders() -> Vec<(&'static str, f64, f64, f64, Field)> {
+    vec![
+        ("黑點", 0.0, 1.0, 0.0, |a| &mut a.black),
+        ("中間調", 0.0, 1.0, 0.5, |a| &mut a.middle),
+        ("白點", 0.0, 1.0, 1.0, |a| &mut a.white),
+        ("曝光度", -1.0, 1.0, 0.0, |a| &mut a.exposure),
+        ("對比", -1.0, 1.0, 0.0, |a| &mut a.contrast),
+        ("亮部", -1.0, 1.0, 0.0, |a| &mut a.highlights),
+        ("陰影", -1.0, 1.0, 0.0, |a| &mut a.shadows),
+        ("飽和度", -1.0, 1.0, 0.0, |a| &mut a.saturation),
+        ("色溫", -1.0, 1.0, 0.0, |a| &mut a.temperature),
+        ("色調", -1.0, 1.0, 0.0, |a| &mut a.tint),
+        ("復古色調", 0.0, 1.0, 0.0, |a| &mut a.sepia),
+        ("銳利度", -1.0, 1.0, 0.0, |a| &mut a.sharpness),
+    ]
+}
+
+/// The histogram of 色階, drawn from `counts`, a channel's values over one another.
+fn histogram_area(counts: &Rc<RefCell<[[u32; 256]; 3]>>) -> gtk::DrawingArea {
+    let histogram = gtk::DrawingArea::builder().content_height(80).build();
+    histogram.set_draw_func({
+        let counts = counts.clone();
+        move |_, cr, width, height| {
+            let counts = counts.borrow();
+            let most = counts.iter().flat_map(|channel| channel.iter()).copied().max().unwrap_or(1).max(1) as f64;
+            let (width, height) = (f64::from(width), f64::from(height));
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.08);
+            cr.rectangle(0.0, 0.0, width, height);
+            let _ = cr.fill();
+            for (channel, (red, green, blue)) in counts.iter().zip([(1.0, 0.2, 0.2), (0.2, 0.8, 0.2), (0.2, 0.4, 1.0)]) {
+                cr.set_source_rgba(red, green, blue, 0.5);
+                cr.move_to(0.0, height);
+                for (value, count) in channel.iter().enumerate() {
+                    cr.line_to(value as f64 / 255.0 * width, height - (*count as f64 / most).sqrt() * height);
+                }
+                cr.line_to(width, height);
+                let _ = cr.fill();
+            }
+        }
+    });
+    histogram
+}
+
+/// 自動調整色階, which sets the levels from `preview`, and 全部重置, both setting every slider
+/// with `set_all`.
+fn adjust_buttons(set_all: &Rc<dyn Fn(imaging::Adjust)>, preview: &Pixbuf, settings: &Rc<Cell<imaging::Adjust>>) -> gtk::Box {
+    let auto = gtk::Button::builder().label("自動調整色階").build();
+    auto.connect_clicked({
+        let (set_all, small, settings) = (set_all.clone(), imaging::Rgba::from_pixbuf(preview), settings.clone());
+        move |_| {
+            let (black, white) = imaging::auto_levels(&small);
+            set_all(imaging::Adjust { black, white, ..settings.get() });
+        }
+    });
+    let reset = gtk::Button::builder().label("全部重置").build();
+    reset.connect_clicked({
+        let set_all = set_all.clone();
+        move |_| set_all(imaging::Adjust::default())
+    });
+    let buttons = gtk::Box::builder().spacing(GAP).halign(gtk::Align::End).margin_top(GAP).build();
+    buttons.append(&auto);
+    buttons.append(&reset);
+    buttons
+}
+
+/// 調整大小's 符合於: the sizes a picture can be fitted into, its proportions kept.
+const FITS: [(&str, Option<(f64, f64)>); 8] = [
+    ("自訂", None),
+    ("320 × 240", Some((320.0, 240.0))),
+    ("640 × 480", Some((640.0, 480.0))),
+    ("800 × 600", Some((800.0, 600.0))),
+    ("1024 × 768", Some((1024.0, 768.0))),
+    ("1280 × 1024", Some((1280.0, 1024.0))),
+    ("1920 × 1080", Some((1920.0, 1080.0))),
+    ("3840 × 2160", Some((3840.0, 2160.0))),
+];
+
+/// The size in pixels once `value` is typed for the width, or else the height, of `pixels`;
+/// with `keep`, the other follows it in the proportions of the picture, `width` by `height`.
+fn typed_size((mut w, mut h): (f64, f64), value: f64, is_width: bool, keep: bool, (width, height): (f64, f64)) -> (f64, f64) {
+    if is_width {
+        w = value;
+        if keep {
+            h = value / width * height;
+        }
+    } else {
+        h = value;
+        if keep {
+            w = value / height * width;
+        }
+    }
+    (w, h)
 }

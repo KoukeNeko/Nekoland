@@ -17,7 +17,7 @@ impl Win {
 
     pub fn set_sidebar(self: &Rc<Self>, mode: Sidebar) {
         let leaving_sheet = self.sidebar_mode.replace(mode) == Sidebar::ContactSheet;
-        self.set_action_state("sidebar", mode.key().to_variant());
+        self.set_action_state("sidebar", &mode.key().to_variant());
         match mode {
             Sidebar::Hidden => self.split.set_show_sidebar(false),
             Sidebar::ContactSheet => {
@@ -247,7 +247,7 @@ impl Win {
             self.pdf_column.append(&line);
         }
         pdf.undrawn.borrow_mut().clear();
-        pdf.pages.iter().for_each(|page| page.queue_draw());
+        pdf.pages.iter().for_each(WidgetExt::queue_draw);
     }
 
     pub fn set_layout(self: &Rc<Self>, layout: Layout) {
@@ -289,7 +289,7 @@ impl Win {
         self.list_page(&pdf, index);
         if let Some(row) = self.item_of_page(&pdf, index).and_then(|row| self.list.row_at_index(row as i32)) {
             // The row is scrolled to once the list is laid out.
-            let row = row.clone();
+            let row = row;
             glib::idle_add_local_once(move || {
                 row.grab_focus();
             });
@@ -395,7 +395,7 @@ impl Win {
                 self.go_page(next as usize, None);
                 if dy < 0.0 {
                     // Back a page, its foot is shown.
-                    let adjustment = adjustment.clone();
+                    let adjustment = adjustment;
                     glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper()));
                 }
             }
@@ -527,41 +527,16 @@ impl Win {
         let at = Rc::new(Cell::new(self.current.get()));
         let density = f64::from(self.window.scale_factor());
         let show = {
-            let (weak, picture, at) = (Rc::downgrade(self), picture.clone(), at.clone());
+            let (weak, picture, at) = (Rc::downgrade(self), picture, at.clone());
             move || {
-                let Some(win) = weak.upgrade() else { return };
-                let Some(item) = win.items.borrow().get(at.get()).cloned() else { return };
-                let texture = match item.page {
-                    Some(page) => {
-                        let document = win.pdf.borrow().as_ref().filter(|pdf| pdf.path == item.path).map(|pdf| pdf.document());
-                        let document = document.or_else(|| open_pdf(&item.path, win.passwords.borrow().get(&item.path).map(String::as_str)).ok());
-                        document.and_then(|document| document.page(page as i32 - 1)).and_then(|page| {
-                            let (width, height) = page.size();
-                            let screen = picture.height().max(720) as f64 * density;
-                            page_texture(&page, screen / height.max(width * 9.0 / 16.0))
-                        })
-                    }
-                    None => match item.edited.borrow().clone() {
-                        Some(pixbuf) => Some(gdk::Texture::for_pixbuf(&pixbuf)),
-                        None => {
-                            let (picture, at, index, path) = (picture.clone(), at.clone(), at.get(), item.path.clone());
-                            glib::spawn_future_local(async move {
-                                let loaded = read_off_thread(move || load_picture(&path)).await;
-                                // The slideshow has gone on to another picture meanwhile.
-                                if at.get() == index {
-                                    picture.set_paintable(loaded.ok().map(|pixbuf| gdk::Texture::for_pixbuf(&pixbuf)).as_ref());
-                                }
-                            });
-                            return;
-                        }
-                    },
-                };
-                picture.set_paintable(texture.as_ref());
+                if let Some(win) = weak.upgrade() {
+                    win.show_slide(&picture, &at, density);
+                }
             }
         };
         let show = Rc::new(show);
-        let step = {
-            let (weak, at, show) = (Rc::downgrade(self), at.clone(), show.clone());
+        let step: Rc<dyn Fn(i64)> = {
+            let (weak, at, show) = (Rc::downgrade(self), at, show.clone());
             Rc::new(move |by: i64| {
                 let Some(win) = weak.upgrade() else { return };
                 let count = win.items.borrow().len() as i64;
@@ -572,21 +547,9 @@ impl Win {
         let toggle_play = {
             let (weak, step, play) = (Rc::downgrade(self), step.clone(), play.clone());
             Rc::new(move || {
-                let Some(win) = weak.upgrade() else { return };
-                if let Some(timer) = win.playing.borrow_mut().take() {
-                    timer.remove();
-                    play.set_icon_name("media-playback-start-symbolic");
-                    play.set_tooltip_text(Some("播放"));
-                    return;
+                if let Some(win) = weak.upgrade() {
+                    win.toggle_slideshow_play(&step, &play);
                 }
-                let step = step.clone();
-                let timer = glib::timeout_add_seconds_local(4, move || {
-                    step(1);
-                    glib::ControlFlow::Continue
-                });
-                *win.playing.borrow_mut() = Some(timer);
-                play.set_icon_name("media-playback-pause-symbolic");
-                play.set_tooltip_text(Some("暫停"));
             })
         };
         previous.connect_clicked({
@@ -611,7 +574,7 @@ impl Win {
         });
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed({
-            let (weak, step, toggle_play) = (Rc::downgrade(self), step.clone(), toggle_play.clone());
+            let (weak, step, toggle_play) = (Rc::downgrade(self), step, toggle_play);
             move |_, key, _, _| {
                 let Some(win) = weak.upgrade() else { return glib::Propagation::Proceed };
                 match key {
@@ -625,21 +588,7 @@ impl Win {
             }
         });
         window.add_controller(keys);
-        // The controls show while the pointer moves, and go after it stops.
-        let motion = gtk::EventControllerMotion::new();
-        let hide: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
-        motion.connect_motion(move |_, _, _| {
-            revealer.set_reveal_child(true);
-            if let Some(timer) = hide.borrow_mut().take() {
-                timer.remove();
-            }
-            let (revealer, hide_again) = (revealer.clone(), hide.clone());
-            *hide.borrow_mut() = Some(glib::timeout_add_seconds_local_once(2, move || {
-                revealer.set_reveal_child(false);
-                hide_again.borrow_mut().take();
-            }));
-        });
-        overlay.add_controller(motion);
+        overlay.add_controller(shown_while_moving(revealer));
         window.connect_close_request({
             let weak = Rc::downgrade(self);
             move |_| {
@@ -667,8 +616,59 @@ impl Win {
         }
     }
 
+    /// The slideshow going on by itself every four seconds with `step`, or stopped when it is,
+    /// as `play` then shows.
+    fn toggle_slideshow_play(&self, step: &Rc<dyn Fn(i64)>, play: &gtk::Button) {
+        if let Some(timer) = self.playing.borrow_mut().take() {
+            timer.remove();
+            play.set_icon_name("media-playback-start-symbolic");
+            play.set_tooltip_text(Some("播放"));
+            return;
+        }
+        let step = step.clone();
+        let timer = glib::timeout_add_seconds_local(4, move || {
+            step(1);
+            glib::ControlFlow::Continue
+        });
+        *self.playing.borrow_mut() = Some(timer);
+        play.set_icon_name("media-playback-pause-symbolic");
+        play.set_tooltip_text(Some("暫停"));
+    }
+
+    /// Shows the slideshow's item `at` in `picture`: a page drawn for a screen of `density`, or
+    /// a picture as it is edited, else as it is read off the main thread.
+    fn show_slide(&self, picture: &gtk::Picture, at: &Rc<Cell<usize>>, density: f64) {
+        let Some(item) = self.items.borrow().get(at.get()).cloned() else { return };
+        let texture = match item.page {
+            Some(page) => {
+                let document = self.pdf.borrow().as_ref().filter(|pdf| pdf.path == item.path).map(|pdf| pdf.document());
+                let document = document.or_else(|| open_pdf(&item.path, self.passwords.borrow().get(&item.path).map(String::as_str)).ok());
+                document.and_then(|document| document.page(page as i32 - 1)).and_then(|page| {
+                    let (width, height) = page.size();
+                    let screen = picture.height().max(720) as f64 * density;
+                    page_texture(&page, screen / height.max(width * 9.0 / 16.0))
+                })
+            }
+            None => match item.edited.borrow().clone() {
+                Some(pixbuf) => Some(gdk::Texture::for_pixbuf(&pixbuf)),
+                None => {
+                    let (picture, at, index, path) = (picture.clone(), at.clone(), at.get(), item.path.clone());
+                    glib::spawn_future_local(async move {
+                        let loaded = read_off_thread(move || load_picture(&path)).await;
+                        // The slideshow has gone on to another picture meanwhile.
+                        if at.get() == index {
+                            picture.set_paintable(loaded.ok().map(|pixbuf| gdk::Texture::for_pixbuf(&pixbuf)).as_ref());
+                        }
+                    });
+                    return;
+                }
+            },
+        };
+        picture.set_paintable(texture.as_ref());
+    }
+
     /// The sidebar's rows are dragged to put a PDF's pages in another order.
-    pub fn drag_rows(self: &Rc<Self>, row: &gtk::ListBoxRow) {
+    pub fn drag_rows(row: &gtk::ListBoxRow) {
         let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
         source.connect_prepare({
             let row = row.downgrade();
@@ -729,7 +729,7 @@ impl Win {
             move |_, value, _, y| {
                 let (Some(win), Ok(text)) = (weak.upgrade(), value.get::<String>()) else { return false };
                 let Some(from) = text.strip_prefix("pv-row:").and_then(|index| index.parse::<usize>().ok()) else { return false };
-                let to = win.list.row_at_y(y as i32).map_or(win.items.borrow().len().saturating_sub(1), |row| row.index() as usize);
+                let to = win.list.row_at_y(y as i32).map_or_else(|| win.items.borrow().len().saturating_sub(1), |row| row.index() as usize);
                 win.move_page_to(from, to);
                 true
             }
@@ -741,7 +741,7 @@ impl Win {
             let weak = weak.clone();
             move |_, value, _, y| {
                 let (Some(win), Ok(files)) = (weak.upgrade(), value.get::<gdk::FileList>()) else { return false };
-                let paths: Vec<PathBuf> = files.files().iter().filter_map(|file| file.path()).collect();
+                let paths: Vec<PathBuf> = files.files().iter().filter_map(gio::prelude::FileExt::path).collect();
                 let at = win.list.row_at_y(y as i32).map(|row| row.index() as usize);
                 match at {
                     Some(at) if win.items.borrow().get(at).is_some_and(|item| item.is_page() && is_pdf(&item.path)) => win.insert_files(paths, at),
@@ -767,4 +767,22 @@ impl Win {
         }
         self.list.add_controller(focus);
     }
+}
+
+/// What shows `revealer`'s controls while the pointer moves, and hides them after it stops.
+fn shown_while_moving(revealer: gtk::Revealer) -> gtk::EventControllerMotion {
+    let motion = gtk::EventControllerMotion::new();
+    let hide: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    motion.connect_motion(move |_, _, _| {
+        revealer.set_reveal_child(true);
+        if let Some(timer) = hide.borrow_mut().take() {
+            timer.remove();
+        }
+        let (revealer, hide_again) = (revealer.clone(), hide.clone());
+        *hide.borrow_mut() = Some(glib::timeout_add_seconds_local_once(2, move || {
+            revealer.set_reveal_child(false);
+            hide_again.borrow_mut().take();
+        }));
+    });
+    motion
 }

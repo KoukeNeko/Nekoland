@@ -195,17 +195,16 @@ fn choice(labels: &[&str], on: usize) -> (gtk::Box, Vec<gtk::ToggleButton>) {
     (row, buttons)
 }
 
-/// Asks what to print, then prints it.
-pub fn show(window: &gtk::Window, source: Source) {
-    let source = Rc::new(source);
+/// The sheet the page shown is on, as it will be printed.
+fn sheet_preview(
+    source: &Rc<Source>,
+    setup: &Rc<RefCell<gtk::PageSetup>>,
+    shown: &Rc<Cell<usize>>,
+    fit: &Rc<Cell<bool>>,
+    rotate: &Rc<Cell<bool>>,
+    per_sheet: &Rc<Cell<usize>>,
+) -> gtk::DrawingArea {
     let count = source.count;
-    let setup = Rc::new(RefCell::new(gtk::PageSetup::new()));
-    let shown = Rc::new(Cell::new(source.current.min(count.saturating_sub(1))));
-    let fit = Rc::new(Cell::new(true));
-    let rotate = Rc::new(Cell::new(true));
-    let per_sheet = Rc::new(Cell::new(1_usize));
-
-    // The sheet the page shown is on, as it will be printed.
     let preview = gtk::DrawingArea::builder().hexpand(true).vexpand(true).content_width(240).content_height(320).build();
     preview.set_draw_func({
         let (source, setup, shown, fit, rotate, per_sheet) = (source.clone(), setup.clone(), shown.clone(), fit.clone(), rotate.clone(), per_sheet.clone());
@@ -232,6 +231,12 @@ pub fn show(window: &gtk::Window, source: Source) {
             place_sheet(cr, printable, 1.0, &pages, per_sheet, fit.get(), rotate.get());
         }
     });
+    preview
+}
+
+/// The dialog's side: `preview`, the buttons that go from sheet to sheet, and the paper's name,
+/// with what shows the sheet `shown` and its number.
+fn side_panel(preview: &gtk::DrawingArea, shown: &Rc<Cell<usize>>, count: usize) -> (gtk::Box, gtk::Label, Rc<dyn Fn()>) {
     let previous = gtk::Button::builder().icon_name("go-previous-symbolic").css_classes(["flat"]).build();
     let next = gtk::Button::builder().icon_name("go-next-symbolic").css_classes(["flat"]).build();
     let number = gtk::Label::builder().css_classes(["numeric"]).width_chars(7).build();
@@ -240,7 +245,7 @@ pub fn show(window: &gtk::Window, source: Source) {
     pager.append(&previous);
     pager.append(&number);
     pager.append(&next);
-    let turn = Rc::new(glib::clone!(
+    let turn: Rc<dyn Fn()> = Rc::new(glib::clone!(
         #[weak]
         preview,
         #[weak]
@@ -268,12 +273,14 @@ pub fn show(window: &gtk::Window, source: Source) {
         });
     }
     let side = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(GAP).margin_bottom(EDGE).width_request(280).css_classes(["view"]).build();
-    side.append(&preview);
+    side.append(preview);
     side.append(&pager);
     side.append(&paper);
+    (side, paper, turn)
+}
 
-    // The printers.
-    let printers = printers();
+/// 印表機: a row for each of `printers`, with the mark that shows on the one chosen.
+fn printer_group(printers: &[PrinterInfo]) -> (adw::PreferencesGroup, gtk::ListBox, Vec<gtk::Image>) {
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["boxed-list"]).build();
     let marks: Vec<gtk::Image> = printers
         .iter()
@@ -288,8 +295,11 @@ pub fn show(window: &gtk::Window, source: Source) {
         .collect();
     let printers_group = adw::PreferencesGroup::builder().title("印表機").build();
     printers_group.add(&list);
+    (printers_group, list, marks)
+}
 
-    // The range.
+/// 範圍: all the pages, the one shown or those typed, with the row they are typed in.
+fn range_group() -> (adw::PreferencesGroup, Vec<gtk::ToggleButton>, adw::EntryRow) {
     let (range_row, range_buttons) = choice(&["全部", "目前頁面", "頁面"], 0);
     let range_item = adw::PreferencesRow::builder().activatable(false).child(&range_row).build();
     range_row.set_margin_top(GAP);
@@ -300,8 +310,11 @@ pub fn show(window: &gtk::Window, source: Source) {
     let range_group = adw::PreferencesGroup::builder().title("範圍").build();
     range_group.add(&range_item);
     range_group.add(&pages_row);
+    (range_group, range_buttons, pages_row)
+}
 
-    // The copies.
+/// 份數: how many copies, whether collated and whether in reverse order.
+fn copies_group() -> (adw::PreferencesGroup, adw::SpinRow, adw::SwitchRow, adw::SwitchRow) {
     let copies_row = adw::SpinRow::builder().title("份數").adjustment(&gtk::Adjustment::new(1.0, 1.0, 999.0, 1.0, 10.0, 0.0)).build();
     let collate_row = adw::SwitchRow::builder().title("逐份列印").active(true).build();
     let reverse_row = adw::SwitchRow::builder().title("反向順序").build();
@@ -309,8 +322,19 @@ pub fn show(window: &gtk::Window, source: Source) {
     copies_group.add(&copies_row);
     copies_group.add(&collate_row);
     copies_group.add(&reverse_row);
+    (copies_group, copies_row, collate_row, reverse_row)
+}
 
-    // How the page sits on the sheet.
+/// 版面: how the page sits on the sheet, kept in `fit`, `rotate`, `per_sheet` and `setup`, with
+/// `update` run on each change; the row that chooses the pages a sheet takes is handed back too.
+fn layout_group(
+    window: &gtk::Window,
+    setup: &Rc<RefCell<gtk::PageSetup>>,
+    fit: &Rc<Cell<bool>>,
+    rotate: &Rc<Cell<bool>>,
+    per_sheet: Rc<Cell<usize>>,
+    update: &Rc<dyn Fn()>,
+) -> (adw::PreferencesGroup, adw::ComboRow) {
     let (size_buttons_row, size_buttons) = choice(&["縮放至符合", "實際大小"], 0);
     let size_row = adw::ActionRow::builder().title("大小").build();
     size_row.add_suffix(&size_buttons_row);
@@ -323,82 +347,6 @@ pub fn show(window: &gtk::Window, source: Source) {
     layout_group.add(&rotate_row);
     layout_group.add(&per_sheet_row);
     layout_group.add(&setup_row);
-
-    let settings_page = adw::PreferencesPage::new();
-    for group in [&printers_group, &range_group, &copies_group, &layout_group] {
-        settings_page.add(group);
-    }
-
-    // The header: cancel, what is printed, and print.
-    let cancel = gtk::Button::builder().label("取消").build();
-    let print = gtk::Button::builder().label("列印").css_classes(["suggested-action"]).build();
-    let header = adw::HeaderBar::builder().show_start_title_buttons(false).show_end_title_buttons(false).title_widget(&adw::WindowTitle::new("列印", &source.name)).build();
-    header.pack_start(&cancel);
-    header.pack_end(&print);
-    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    body.append(&side);
-    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    settings_page.set_hexpand(true);
-    body.append(&settings_page);
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&header);
-    view.set_content(Some(&body));
-    let dialog = adw::Dialog::builder().title("列印").content_width(800).content_height(600).child(&view).default_widget(&print).focus_widget(&print).build();
-
-    let range = {
-        let buttons = range_buttons.clone();
-        move || [Range::All, Range::Current, Range::Pages][buttons.iter().position(|button| button.is_active()).unwrap_or(0)]
-    };
-    // The pages chosen, none while what is typed does not name them.
-    let chosen_pages = {
-        let (range, pages_row, source) = (range.clone(), pages_row.clone(), source.clone());
-        move || match range() {
-            Range::All => Some((0..count).collect::<Vec<_>>()),
-            Range::Current => Some(vec![source.current]),
-            Range::Pages => parse_pages(&pages_row.text(), count),
-        }
-    };
-    let to_file: Vec<bool> = printers.iter().map(|printer| printer.to_file).collect();
-    let selected = {
-        let list = list.clone();
-        move || list.selected_row().map(|row| row.index() as usize)
-    };
-    // What the choices so far decide: what shows, what can be asked and whether to print.
-    let update = Rc::new({
-        let (print, pages_row, copies_group, paper, preview) = (print.clone(), pages_row.clone(), copies_group.clone(), paper.clone(), preview.clone());
-        let (setup, chosen_pages, range, selected, to_file) = (setup.clone(), chosen_pages.clone(), range.clone(), selected.clone(), to_file.clone());
-        move || {
-            let pages = chosen_pages();
-            pages_row.set_visible(range() == Range::Pages);
-            if pages.is_some() {
-                pages_row.remove_css_class("error");
-            } else {
-                pages_row.add_css_class("error");
-            }
-            let printer = selected();
-            for (index, mark) in marks.iter().enumerate() {
-                mark.set_visible(Some(index) == printer);
-            }
-            copies_group.set_sensitive(printer.is_some_and(|index| !to_file[index]));
-            print.set_sensitive(pages.is_some() && printer.is_some());
-            paper.set_text(&describe(&setup.borrow()));
-            preview.queue_draw();
-        }
-    });
-    list.connect_row_selected({
-        let update = update.clone();
-        move |_, _| update()
-    });
-    for button in &range_buttons {
-        button.connect_toggled({
-            let update = update.clone();
-            move |_| update()
-        });
-    }
-    pages_row.connect_changed({
-        let update = update.clone();
-        move |_| update()
-    });
     size_buttons[0].connect_toggled({
         let (fit, update) = (fit.clone(), update.clone());
         move |button| {
@@ -407,7 +355,7 @@ pub fn show(window: &gtk::Window, source: Source) {
         }
     });
     per_sheet_row.connect_selected_notify({
-        let (per_sheet, update) = (per_sheet.clone(), update.clone());
+        let (per_sheet, update) = (per_sheet, update.clone());
         move |row| {
             per_sheet.set(PER_SHEET[row.selected() as usize] as usize);
             update();
@@ -439,6 +387,114 @@ pub fn show(window: &gtk::Window, source: Source) {
             chooser.present();
         }
     });
+    (layout_group, per_sheet_row)
+}
+
+/// The dialog itself: `side` beside `settings_page`, under a header of `cancel`, what is
+/// printed, and `print`.
+fn print_dialog(name: &str, side: &gtk::Box, settings_page: &adw::PreferencesPage, cancel: &gtk::Button, print: &gtk::Button) -> adw::Dialog {
+    let header = adw::HeaderBar::builder().show_start_title_buttons(false).show_end_title_buttons(false).title_widget(&adw::WindowTitle::new("列印", name)).build();
+    header.pack_start(cancel);
+    header.pack_end(print);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.append(side);
+    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    settings_page.set_hexpand(true);
+    body.append(settings_page);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&body));
+    adw::Dialog::builder().title("列印").content_width(800).content_height(600).child(&view).default_widget(print).focus_widget(print).build()
+}
+
+/// Runs `update` whenever the printer, the range or the pages typed change.
+fn connect_update(update: &Rc<dyn Fn()>, list: &gtk::ListBox, range_buttons: &[gtk::ToggleButton], pages_row: &adw::EntryRow) {
+    list.connect_row_selected({
+        let update = update.clone();
+        move |_, _| update()
+    });
+    for button in range_buttons {
+        button.connect_toggled({
+            let update = update.clone();
+            move |_| update()
+        });
+    }
+    pages_row.connect_changed({
+        let update = update.clone();
+        move |_| update()
+    });
+}
+
+/// Asks what to print, then prints it.
+pub fn show(window: &gtk::Window, source: Source) {
+    let source = Rc::new(source);
+    let count = source.count;
+    let setup = Rc::new(RefCell::new(gtk::PageSetup::new()));
+    let shown = Rc::new(Cell::new(source.current.min(count.saturating_sub(1))));
+    let fit = Rc::new(Cell::new(true));
+    let rotate = Rc::new(Cell::new(true));
+    let per_sheet = Rc::new(Cell::new(1_usize));
+
+    let preview = sheet_preview(&source, &setup, &shown, &fit, &rotate, &per_sheet);
+    let (side, paper, turn) = side_panel(&preview, &shown, count);
+    let printers = printers();
+    let (printers_group, list, marks) = printer_group(&printers);
+    let (range_group, range_buttons, pages_row) = range_group();
+    let (copies_group, copies_row, collate_row, reverse_row) = copies_group();
+
+    // The header's buttons: cancel and print.
+    let cancel = gtk::Button::builder().label("取消").build();
+    let print = gtk::Button::builder().label("列印").css_classes(["suggested-action"]).build();
+
+    let range = {
+        let buttons = range_buttons.clone();
+        move || [Range::All, Range::Current, Range::Pages][buttons.iter().position(gtk::prelude::ToggleButtonExt::is_active).unwrap_or(0)]
+    };
+    // The pages chosen, none while what is typed does not name them.
+    let chosen_pages = {
+        let (range, pages_row, source) = (range.clone(), pages_row.clone(), source.clone());
+        move || match range() {
+            Range::All => Some((0..count).collect::<Vec<_>>()),
+            Range::Current => Some(vec![source.current]),
+            Range::Pages => parse_pages(&pages_row.text(), count),
+        }
+    };
+    let to_file: Vec<bool> = printers.iter().map(|printer| printer.to_file).collect();
+    let selected = {
+        let list = list.clone();
+        move || list.selected_row().map(|row| row.index() as usize)
+    };
+    // What the choices so far decide: what shows, what can be asked and whether to print.
+    let update: Rc<dyn Fn()> = Rc::new({
+        let (print, pages_row, copies_group, paper, preview) = (print.clone(), pages_row.clone(), copies_group.clone(), paper, preview);
+        let (setup, chosen_pages, range, selected, to_file) = (setup.clone(), chosen_pages.clone(), range, selected, to_file);
+        move || {
+            let pages = chosen_pages();
+            pages_row.set_visible(range() == Range::Pages);
+            if pages.is_some() {
+                pages_row.remove_css_class("error");
+            } else {
+                pages_row.add_css_class("error");
+            }
+            let printer = selected();
+            for (index, mark) in marks.iter().enumerate() {
+                mark.set_visible(Some(index) == printer);
+            }
+            copies_group.set_sensitive(printer.is_some_and(|index| !to_file[index]));
+            print.set_sensitive(pages.is_some() && printer.is_some());
+            paper.set_text(&describe(&setup.borrow()));
+            preview.queue_draw();
+        }
+    });
+    connect_update(&update, &list, &range_buttons, &pages_row);
+    let (layout_group, per_sheet_row) = layout_group(window, &setup, &fit, &rotate, per_sheet, &update);
+
+    let settings_page = adw::PreferencesPage::new();
+    for group in [&printers_group, &range_group, &copies_group, &layout_group] {
+        settings_page.add(group);
+    }
+    let dialog = print_dialog(&source.name, &side, &settings_page, &cancel, &print);
+
     cancel.connect_clicked({
         let dialog = dialog.clone();
         move |_| {
@@ -446,8 +502,8 @@ pub fn show(window: &gtk::Window, source: Source) {
         }
     });
     print.connect_clicked({
-        let (dialog, window, source, setup) = (dialog.clone(), window.clone(), source.clone(), setup.clone());
-        let (fit, rotate, collate_row, reverse_row, copies_row, list, per_sheet_row) = (fit.clone(), rotate.clone(), collate_row.clone(), reverse_row.clone(), copies_row.clone(), list.clone(), per_sheet_row.clone());
+        let (dialog, window, source, setup) = (dialog.clone(), window.clone(), source, setup);
+        let (fit, rotate, collate_row, reverse_row, copies_row, list, per_sheet_row) = (fit, rotate, collate_row, reverse_row, copies_row, list.clone(), per_sheet_row);
         move |_| {
             let (Some(mut pages), Some(index)) = (chosen_pages(), list.selected_row().map(|row| row.index() as usize)) else { return };
             if reverse_row.is_active() {
@@ -487,11 +543,11 @@ fn start(window: &gtk::Window, source: Rc<Source>, job: Job) {
     let parent = window.clone();
     dialog.save(Some(window), gio::Cancellable::NONE, move |chosen| {
         let Some(path) = chosen.ok().and_then(|file| file.path()) else { return };
-        run(&parent, source, job, Some(path));
+        run(&parent, source, job, Some(&path));
     });
 }
 
-fn run(window: &gtk::Window, source: Rc<Source>, job: Job, file: Option<PathBuf>) {
+fn run(window: &gtk::Window, source: Rc<Source>, job: Job, file: Option<&Path>) {
     let operation = gtk::PrintOperation::new();
     operation.set_job_name(&source.name);
     operation.set_default_page_setup(Some(&job.setup));

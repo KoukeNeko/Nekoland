@@ -58,7 +58,7 @@ fn blur_from(rects: &[(RectangleKind, Rectangle<i32, Logical>)]) -> Option<Blur>
         .filter(|(kind, _)| matches!(kind, RectangleKind::Add))
         .map(|(_, rect)| *rect)
         .collect();
-    let area = added.iter().copied().reduce(|a, b| a.merge(b))?;
+    let area = added.iter().copied().reduce(smithay::utils::Rectangle::merge)?;
     // The corners' rows are above and below the body, the tallest rectangle.
     let body = added.iter().max_by_key(|rect| rect.size.h)?;
     (!area.is_empty()).then_some(Blur {

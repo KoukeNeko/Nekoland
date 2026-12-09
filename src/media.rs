@@ -740,137 +740,7 @@ impl NowPlaying {
     /// What the tile shows now, its line moving on as the song does.
     pub fn face(&mut self, now: Instant, animations: bool, dt: f64) -> Option<Face> {
         let player = self.player.clone()?;
-        let position = self.position(now).unwrap_or(0.0);
-        let following = self.lyrics().and_then(|lyrics| {
-            let at = lyrics.lyric_time(position)?;
-            let rows = lyrics.rows();
-            let index = lyrics::row_at(&rows, at);
-            let shown = index.map(|index| {
-                let row = &rows[index];
-                // Timed by word, as the card lights them, only where the lyrics are as they were
-                // timed.
-                let words = (lyrics.mode() == Mode::Synced)
-                    .then(|| lyrics.candidate().synced[row.line?].words.clone())
-                    .flatten();
-                (index, row.clone(), lyrics.text(row).map(String::from), at, words)
-            });
-            Some(shown)
-        });
-        let by = |a: &str, b: &str| match (a.is_empty(), b.is_empty()) {
-            (false, false) => format!("{a} · {b}"),
-            (false, true) => a.to_string(),
-            _ => b.to_string(),
-        };
-        let (upper, row, id, lower, over, lit) = match following {
-            Some(shown) => {
-                let upper = by(&player.title, &player.artist);
-                match shown {
-                    // A line timed by word is shown whole, lit as it is sung, and followed along
-                    // where it is too long for the Dock.
-                    Some((index, _, Some(line), at, Some(words))) => {
-                        let size = self.whole_of(&line);
-                        let sung = words.iter().take_while(|(time, _)| *time <= at).count();
-                        let into = match (sung.checked_sub(1).and_then(|i| words.get(i)), words.get(sung)) {
-                            (Some((from, _)), Some((to, _))) => {
-                                ((at - from) / (to - from).max(0.01)).clamp(0.0, 1.0)
-                            }
-                            (Some(_), None) => 1.0,
-                            _ => 0.0,
-                        };
-                        (
-                            upper,
-                            Some(index),
-                            format!("{index}"),
-                            (line, size, None),
-                            // It is followed, not slid, so the swap has nothing to slide.
-                            0.0,
-                            Some((sung as u16, (into * 4.0).round() as u8)),
-                        )
-                    }
-                    Some((index, row, Some(line), at, None)) => {
-                        let pieces = self.pieces_of(&line);
-                        // Each piece of a long line for its share of the line's time.
-                        let span = (row.end - row.start).clamp(0.1, 8.0);
-                        let total: usize = pieces.iter().map(|(piece, ..)| piece.chars().count()).sum();
-                        let mut piece = 0;
-                        let mut through = pieces[0].0.chars().count();
-                        while piece + 1 < pieces.len()
-                            && (at - row.start) / span > through as f64 / total as f64
-                        {
-                            piece += 1;
-                            through += pieces[piece].0.chars().count();
-                        }
-                        let (text, size, over) = pieces[piece].clone();
-                        (
-                            upper,
-                            Some(index),
-                            format!("{index}:{piece}"),
-                            (text, size, None),
-                            over,
-                            None,
-                        )
-                    }
-                    Some((index, row, None, at, _)) => {
-                        let lit = (((at - row.start) / (row.end - row.start)) * 3.0)
-                            .floor()
-                            .clamp(0.0, 3.0) as u8;
-                        (
-                            upper,
-                            Some(index),
-                            format!("{index}"),
-                            (String::new(), LINE_FONT, Some(lit)),
-                            0.0,
-                            None,
-                        )
-                    }
-                    None => (
-                        upper,
-                        None,
-                        "title".into(),
-                        (player.title.clone(), LINE_FONT, None),
-                        0.0,
-                        None,
-                    ),
-                }
-            }
-            None => (
-                by(&player.artist, &player.album),
-                None,
-                "title".into(),
-                (player.title.clone(), LINE_FONT, None),
-                0.0,
-                None,
-            ),
-        };
-        match &mut self.swap {
-            Some(swap) if swap.id == id => swap.shown = lower.clone(),
-            swap => {
-                let fresh = self
-                    .arrived
-                    .is_some_and(|(at, _)| now.duration_since(at).as_secs_f64() < 0.5);
-                let old = swap
-                    .take()
-                    .filter(|_| animations && !fresh)
-                    .map(|swap| swap.shown);
-                // Back to an earlier line, as after seeking back, it comes down from above.
-                let way = match (row, self.last_row) {
-                    (Some(row), Some(last)) if row < last => -1.0,
-                    _ => 1.0,
-                };
-                *swap = Some(Swap {
-                    id,
-                    shown: lower,
-                    old,
-                    since: now,
-                    way,
-                    fresh,
-                    over,
-                });
-            }
-        }
-        if row.is_some() {
-            self.last_row = row;
-        }
+        let (upper, lit) = self.follow_song(&player, now, animations);
         let swap = self.swap.as_mut()?;
         let t = now.duration_since(swap.since).as_secs_f64();
         if t > 1.0 {
@@ -894,41 +764,14 @@ impl NowPlaying {
         };
         let out = t / LINE_OUT;
         let (old_y, old_alpha) = (-rise * ease_in(out), (1.0 - out).clamp(0.0, 1.0));
-        let cover_to = if player.playing { 1.0 } else { PAUSED_COVER };
-        let (rate, ratio) = spring(260.0, 24.0);
-        crate::motion::swing(
-            &mut self.cover_scale.0,
-            &mut self.cover_scale.1,
-            cover_to,
-            rate,
-            ratio,
-            dt,
-        );
-        if !animations || (self.cover_scale.0 - cover_to).abs() < 0.001 && self.cover_scale.1.abs() < 0.01 {
-            self.cover_scale = (cover_to, 0.0);
-        }
+        self.swing_cover(player.playing, animations, dt);
         let quarter = |size: f64| (size * 4.0).round() as u16;
         let pressed = self.press.map(|(part, _)| part);
         let read = self
             .cover
             .as_ref()
             .is_some_and(|(path, read)| Some(path) == player.art.as_ref() && read.is_some());
-        // A new song's cover comes in from the way it was gone to, growing from 0.82.
-        let arrival = match self.arrived {
-            Some((at, way)) if animations && now.duration_since(at).as_secs_f64() < 1.2 => {
-                let t = now.duration_since(at).as_secs_f64();
-                let p = spring_at(t, spring(260.0, 24.0));
-                (
-                    (way * 12.0 * (1.0 - p) * 4.0).round() as i16,
-                    ((0.35 + 0.65 * t / 0.18).min(1.0) * 100.0).round() as u8,
-                    ((0.82 + 0.18 * p) * 1000.0).round() as u16,
-                )
-            }
-            _ => {
-                self.arrived = None;
-                (0, 100, 1000)
-            }
-        };
+        let arrival = self.arrival(now, animations);
         let swap = self.swap.as_ref()?;
         // Held at its start, then slid once to its end at 45 points a second, where it stays.
         let slide = (animations && swap.over > 0.0).then(|| {
@@ -971,6 +814,184 @@ impl NowPlaying {
             },
             pressed,
         })
+    }
+
+    /// The cover grown or shrunk a step, `dt` seconds on, toward its size for playing or
+    /// paused.
+    fn swing_cover(&mut self, playing: bool, animations: bool, dt: f64) {
+        let cover_to = if playing { 1.0 } else { PAUSED_COVER };
+        let (rate, ratio) = spring(260.0, 24.0);
+        crate::motion::swing(
+            &mut self.cover_scale.0,
+            &mut self.cover_scale.1,
+            cover_to,
+            rate,
+            ratio,
+            dt,
+        );
+        if !animations || (self.cover_scale.0 - cover_to).abs() < 0.001 && self.cover_scale.1.abs() < 0.01 {
+            self.cover_scale = (cover_to, 0.0);
+        }
+    }
+
+    /// Where a new song's cover is as it comes in: its offset in quarter points, its opacity
+    /// in hundredths and its scale in thousandths.
+    fn arrival(&mut self, now: Instant, animations: bool) -> (i16, u8, u16) {
+        // A new song's cover comes in from the way it was gone to, growing from 0.82.
+        match self.arrived {
+            Some((at, way)) if animations && now.duration_since(at).as_secs_f64() < 1.2 => {
+                let t = now.duration_since(at).as_secs_f64();
+                let p = spring_at(t, spring(260.0, 24.0));
+                (
+                    (way * 12.0 * (1.0 - p) * 4.0).round() as i16,
+                    ((0.35 + 0.65 * t / 0.18).min(1.0) * 100.0).round() as u8,
+                    ((0.82 + 0.18 * p) * 1000.0).round() as u16,
+                )
+            }
+            _ => {
+                self.arrived = None;
+                (0, 100, 1000)
+            }
+        }
+    }
+
+    /// Moves the tile's line on to where the song is, swapping it in when it changed. Returns
+    /// the upper line, and how much of a line timed by word is lit.
+    fn follow_song(
+        &mut self,
+        player: &Player,
+        now: Instant,
+        animations: bool,
+    ) -> (String, Option<(u16, u8)>) {
+        let position = self.position(now).unwrap_or(0.0);
+        let following = self.lyrics().and_then(|lyrics| {
+            let at = lyrics.lyric_time(position)?;
+            let rows = lyrics.rows();
+            let index = lyrics::row_at(&rows, at);
+            let shown = index.map(|index| {
+                let row = &rows[index];
+                // Timed by word, as the card lights them, only where the lyrics are as they were
+                // timed.
+                let words = (lyrics.mode() == Mode::Synced)
+                    .then(|| lyrics.candidate().synced[row.line?].words.clone())
+                    .flatten();
+                (index, row.clone(), lyrics.text(row).map(String::from), at, words)
+            });
+            Some(shown)
+        });
+        let by = |a: &str, b: &str| match (a.is_empty(), b.is_empty()) {
+            (false, false) => format!("{a} · {b}"),
+            (false, true) => a.to_string(),
+            _ => b.to_string(),
+        };
+        let (upper, row, id, lower, over, lit) = match following {
+            Some(shown) => {
+                let upper = by(&player.title, &player.artist);
+                match shown {
+                    // A line timed by word is shown whole, lit as it is sung, and followed along
+                    // where it is too long for the Dock.
+                    Some((index, _, Some(line), at, Some(words))) => {
+                        let size = self.whole_of(&line);
+                        let (sung, into) = words_sung(&words, at);
+                        (
+                            upper,
+                            Some(index),
+                            format!("{index}"),
+                            (line, size, None),
+                            // It is followed, not slid, so the swap has nothing to slide.
+                            0.0,
+                            Some((sung as u16, (into * 4.0).round() as u8)),
+                        )
+                    }
+                    Some((index, row, Some(line), at, None)) => {
+                        let pieces = self.pieces_of(&line);
+                        let piece = piece_at(&pieces, row.end - row.start, at - row.start);
+                        let (text, size, over) = pieces[piece].clone();
+                        (
+                            upper,
+                            Some(index),
+                            format!("{index}:{piece}"),
+                            (text, size, None),
+                            over,
+                            None,
+                        )
+                    }
+                    Some((index, row, None, at, _)) => {
+                        let lit = (((at - row.start) / (row.end - row.start)) * 3.0)
+                            .floor()
+                            .clamp(0.0, 3.0) as u8;
+                        (
+                            upper,
+                            Some(index),
+                            format!("{index}"),
+                            (String::new(), LINE_FONT, Some(lit)),
+                            0.0,
+                            None,
+                        )
+                    }
+                    None => (
+                        upper,
+                        None,
+                        "title".into(),
+                        (player.title.clone(), LINE_FONT, None),
+                        0.0,
+                        None,
+                    ),
+                }
+            }
+            None => (
+                by(&player.artist, &player.album),
+                None,
+                "title".into(),
+                (player.title.clone(), LINE_FONT, None),
+                0.0,
+                None,
+            ),
+        };
+        self.swap_to(id, lower, row, over, now, animations);
+        (upper, lit)
+    }
+
+    /// Shows the line named `id`, at `row` of the lyrics, swapping it in for the one shown
+    /// when it is another.
+    fn swap_to(
+        &mut self,
+        id: String,
+        lower: (String, f64, Option<u8>),
+        row: Option<usize>,
+        over: f64,
+        now: Instant,
+        animations: bool,
+    ) {
+        match &mut self.swap {
+            Some(swap) if swap.id == id => swap.shown = lower,
+            swap => {
+                let fresh = self
+                    .arrived
+                    .is_some_and(|(at, _)| now.duration_since(at).as_secs_f64() < 0.5);
+                let old = swap
+                    .take()
+                    .filter(|_| animations && !fresh)
+                    .map(|swap| swap.shown);
+                // Back to an earlier line, as after seeking back, it comes down from above.
+                let way = match (row, self.last_row) {
+                    (Some(row), Some(last)) if row < last => -1.0,
+                    _ => 1.0,
+                };
+                *swap = Some(Swap {
+                    id,
+                    shown: lower,
+                    old,
+                    since: now,
+                    way,
+                    fresh,
+                    over,
+                });
+            }
+        }
+        if row.is_some() {
+            self.last_row = row;
+        }
     }
 
     /// The size a line is set in to be whole in the Dock, no smaller than the least.
@@ -1036,6 +1057,32 @@ impl NowPlaying {
         self.pieces = Some((line.to_string(), pieces.clone()));
         pieces
     }
+}
+
+/// How many of a line's `words` have been sung at `at`, and how far into the next one it is,
+/// from 0 to 1.
+fn words_sung(words: &[(f64, String)], at: f64) -> (usize, f64) {
+    let sung = words.iter().take_while(|(time, _)| *time <= at).count();
+    let into = match (sung.checked_sub(1).and_then(|i| words.get(i)), words.get(sung)) {
+        (Some((from, _)), Some((to, _))) => ((at - from) / (to - from).max(0.01)).clamp(0.0, 1.0),
+        (Some(_), None) => 1.0,
+        _ => 0.0,
+    };
+    (sung, into)
+}
+
+/// Which of a long line's `pieces` shows `into` seconds into the line, which lasts `span`
+/// seconds: each piece for its share of the line's time.
+fn piece_at(pieces: &[(String, f64, f64)], span: f64, into: f64) -> usize {
+    let span = span.clamp(0.1, 8.0);
+    let total: usize = pieces.iter().map(|(piece, ..)| piece.chars().count()).sum();
+    let mut piece = 0;
+    let mut through = pieces[0].0.chars().count();
+    while piece + 1 < pieces.len() && into / span > through as f64 / total as f64 {
+        piece += 1;
+        through += pieces[piece].0.chars().count();
+    }
+    piece
 }
 
 /// `line` broken after punctuation and at spaces into pieces, neighbours joined while they
@@ -1147,9 +1194,97 @@ pub fn draw_tile(
     let ink_3 = crate::menubar::colors(dark).ink_3;
     let middle = y + art / 2.0;
 
-    // The cover, smaller while paused or pressed.
     let pressed = |part| if tile.pressed == Some(part) { PRESSED } else { 1.0 };
-    let scale = f64::from(tile.cover.0) / 1000.0 * f64::from(tile.arrival.2) / 1000.0 * pressed(Part::Cover);
+    draw_tile_cover(cr, (x, y, art), tile, cover, (ink, ink_3), pressed(Part::Cover));
+
+    if tile.side {
+        return;
+    }
+
+    // Two lines: what plays, and the line sung now coming up from under it.
+    let left = x + TEXT_X * unit;
+    let room = TEXT_WIDTH * unit;
+    cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
+    show_cut(
+        cr,
+        &tile.upper,
+        &face(pango::Weight::Normal, 11.0 * unit),
+        left,
+        middle - 17.0 * unit,
+        room,
+    );
+    let row = (middle - 3.0 * unit, LINE_RISE * unit);
+    let _ = cr.save();
+    cr.rectangle(left - 2.0, row.0, room + 4.0, row.1);
+    cr.clip();
+    cr.push_group();
+    if let Some(old) = &tile.old {
+        draw_tile_line(cr, (left, room, unit, ink), row, old, (tile.moving.2, tile.moving.3), None, None);
+    }
+    draw_tile_line(
+        cr,
+        (left, room, unit, ink),
+        row,
+        &tile.lower,
+        (tile.moving.0, tile.moving.1),
+        tile.slide,
+        tile.lit,
+    );
+    // Lines moving in or out fade at the row's edges rather than being cut there.
+    if let Ok(lines) = cr.pop_group() {
+        let edge = 4.0 * unit / row.1;
+        let fade = cairo::LinearGradient::new(0.0, row.0, 0.0, row.0 + row.1);
+        fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = cr.set_source(&lines);
+        let _ = cr.mask(&fade);
+    }
+    let _ = cr.restore();
+
+    // The buttons, the one to play or pause on a faint round ground.
+    for (part, at, width) in BUTTONS {
+        let center = x + (at + width / 2.0) * unit;
+        let scale = pressed(part);
+        let (name, icon) = match part {
+            Part::Previous => ("media-skip-backward-symbolic", 17.0),
+            Part::Next => ("media-skip-forward-symbolic", 17.0),
+            _ if tile.playing => ("media-playback-pause-symbolic", 18.0),
+            _ => ("media-playback-start-symbolic", 18.0),
+        };
+        let _ = cr.save();
+        cr.translate(center, middle);
+        cr.scale(scale, scale);
+        if part == Part::PlayPause {
+            cr.set_source_rgba(ink.0, ink.1, ink.2, 0.08);
+            cr.arc(0.0, 0.0, 16.0 * unit, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+        let pixels = (icon * unit).round() as i32;
+        if let Some(icon) = text::named_icon(name, "", pixels, ink) {
+            let half = f64::from(pixels) / 2.0;
+            let _ = cr.set_source_surface(&icon, -half, -half);
+            let _ = cr.paint();
+        }
+        let _ = cr.restore();
+    }
+}
+
+/// Draws the tile's cover, `pressed` the scale pressing gives it, with the bars that show a
+/// song playing in its corner.
+fn draw_tile_cover(
+    cr: &Context,
+    (x, y, art): (f64, f64, f64),
+    tile: &Face,
+    cover: Option<&ImageSurface>,
+    (ink, ink_3): (Rgb, Rgb),
+    pressed: f64,
+) {
+    let unit = art / 40.0;
+    let middle = y + art / 2.0;
+    // The cover, smaller while paused or pressed.
+    let scale = f64::from(tile.cover.0) / 1000.0 * f64::from(tile.arrival.2) / 1000.0 * pressed;
     let size = art * scale;
     let shift = f64::from(tile.arrival.0) / 4.0 * unit;
     let solid = f64::from(tile.arrival.1) / 100.0;
@@ -1199,164 +1334,107 @@ pub fn draw_tile(
             let _ = cr.fill();
         }
     }
+}
 
-    if tile.side {
-        return;
-    }
-
-    // Two lines: what plays, and the line sung now coming up from under it.
-    let left = x + TEXT_X * unit;
-    let room = TEXT_WIDTH * unit;
-    cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
-    show_cut(
-        cr,
-        &tile.upper,
-        &face(pango::Weight::Normal, 11.0 * unit),
-        left,
-        middle - 17.0 * unit,
-        room,
-    );
-    let row = (middle - 3.0 * unit, LINE_RISE * unit);
-    let _ = cr.save();
-    cr.rectangle(left - 2.0, row.0, room + 4.0, row.1);
-    cr.clip();
-    cr.push_group();
-    let shown = |(line, size, dots): &(String, u16, Option<u8>),
-                 dy: i16,
-                 alpha: u8,
-                 slide: Option<(u16, bool, bool)>,
-                 lit: Option<(u16, u8)>| {
-        let alpha = f64::from(alpha) / 100.0;
-        let top = row.0 + f64::from(dy) / 4.0 * unit;
-        if let Some(lit) = dots {
-            for dot in 0..3u8 {
-                let on = if dot < *lit { 1.0 } else { 0.35 };
-                cr.set_source_rgba(ink.0, ink.1, ink.2, alpha * on);
-                cr.arc(
-                    left + (4.0 + f64::from(dot) * 11.0) * unit,
-                    top + row.1 / 2.0,
-                    2.5 * unit,
-                    0.0,
-                    std::f64::consts::TAU,
-                );
-                let _ = cr.fill();
-            }
-            return;
-        }
-        cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
-        let font = face(pango::Weight::Semibold, f64::from(*size) / 4.0 * unit);
-        let layout = layout_line(cr, line, &font);
-        let height = f64::from(layout.pixel_size().1);
-        if let Some((sung, into)) = lit {
-            // Lit as far as it is sung, and followed along if it is too wide for its room.
-            let scale = f64::from(pango::SCALE);
-            let said = layout.text();
-            let byte = |chars: usize| said.char_indices().nth(chars).map_or(said.len(), |(i, _)| i) as i32;
-            let x_at = |chars: usize| f64::from(layout.index_to_pos(byte(chars)).x()) / scale;
-            let sung = usize::from(sung);
-            let edge = if sung == 0 {
-                0.0
-            } else {
-                let (from, to) = (x_at(sung - 1), x_at(sung));
-                from + (to - from) * f64::from(into) / 4.0
-            };
-            let over = (f64::from(layout.pixel_size().0) - room).max(0.0);
-            let off = if over > 0.0 {
-                (edge - room * 0.65).clamp(0.0, over)
-            } else {
-                0.0
-            };
-            let y = top + (row.1 - height) / 2.0;
-            cr.push_group();
-            cr.set_source_rgba(ink.0, ink.1, ink.2, alpha * 0.5);
-            cr.move_to(left - off, y);
-            pangocairo::functions::show_layout(cr, &layout);
-            cr.push_group();
-            cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
-            cr.move_to(left - off, y);
-            pangocairo::functions::show_layout(cr, &layout);
-            if let Ok(bright) = cr.pop_group() {
-                let soft = 5.0 * unit;
-                let reach =
-                    cairo::LinearGradient::new(left - off + edge - soft, 0.0, left - off + edge + soft, 0.0);
-                reach.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0);
-                reach.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-                let _ = cr.set_source(&bright);
-                let _ = cr.mask(&reach);
-            }
-            if let Ok(both) = cr.pop_group() {
-                let fade = cairo::LinearGradient::new(left, 0.0, left + room, 0.0);
-                let edge = 24.0 * unit / room;
-                fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, if off > 0.5 { 0.0 } else { 1.0 });
-                fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
-                fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
-                fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, if off < over - 0.5 { 0.0 } else { 1.0 });
-                let _ = cr.set_source(&both);
-                let _ = cr.mask(&fade);
-            }
-            return;
-        }
-        let Some((off, left_fade, right_fade)) = slide else {
-            show_cut(cr, line, &font, left, top + (row.1 - height) / 2.0, room);
-            return;
-        };
-        // Slid along whole, fading where more of it is out of sight.
-        cr.push_group();
-        cr.move_to(left - f64::from(off) / 4.0 * unit, top + (row.1 - height) / 2.0);
-        pangocairo::functions::show_layout(cr, &layout);
-        if let Ok(text) = cr.pop_group() {
-            let edge = 24.0 * unit / room;
-            let fade = cairo::LinearGradient::new(left, 0.0, left + room, 0.0);
-            fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, if left_fade { 0.0 } else { 1.0 });
-            fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
-            fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
-            fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, if right_fade { 0.0 } else { 1.0 });
-            let _ = cr.set_source(&text);
-            let _ = cr.mask(&fade);
-        }
-    };
-    if let Some(old) = &tile.old {
-        shown(old, tile.moving.2, tile.moving.3, None, None);
-    }
-    shown(&tile.lower, tile.moving.0, tile.moving.1, tile.slide, tile.lit);
-    // Lines moving in or out fade at the row's edges rather than being cut there.
-    if let Ok(lines) = cr.pop_group() {
-        let edge = 4.0 * unit / row.1;
-        let fade = cairo::LinearGradient::new(0.0, row.0, 0.0, row.0 + row.1);
-        fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-        fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
-        fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
-        fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-        let _ = cr.set_source(&lines);
-        let _ = cr.mask(&fade);
-    }
-    let _ = cr.restore();
-
-    // The buttons, the one to play or pause on a faint round ground.
-    for (part, at, width) in BUTTONS {
-        let center = x + (at + width / 2.0) * unit;
-        let scale = pressed(part);
-        let (name, icon) = match part {
-            Part::Previous => ("media-skip-backward-symbolic", 17.0),
-            Part::Next => ("media-skip-forward-symbolic", 17.0),
-            _ if tile.playing => ("media-playback-pause-symbolic", 18.0),
-            _ => ("media-playback-start-symbolic", 18.0),
-        };
-        let _ = cr.save();
-        cr.translate(center, middle);
-        cr.scale(scale, scale);
-        if part == Part::PlayPause {
-            cr.set_source_rgba(ink.0, ink.1, ink.2, 0.08);
-            cr.arc(0.0, 0.0, 16.0 * unit, 0.0, std::f64::consts::TAU);
+/// Draws one of the tile's lines in `row`, the top and height of the lines' room, moved
+/// down by `dy` quarter points at `alpha` hundredths: the dots between lines, a line lit as
+/// it is sung, or one slid along or cut where it is too long.
+fn draw_tile_line(
+    cr: &Context,
+    (left, room, unit, ink): (f64, f64, f64, Rgb),
+    row: (f64, f64),
+    (line, size, dots): &(String, u16, Option<u8>),
+    (dy, alpha): (i16, u8),
+    slide: Option<(u16, bool, bool)>,
+    lit: Option<(u16, u8)>,
+) {
+    let alpha = f64::from(alpha) / 100.0;
+    let top = row.0 + f64::from(dy) / 4.0 * unit;
+    if let Some(lit) = dots {
+        for dot in 0..3u8 {
+            let on = if dot < *lit { 1.0 } else { 0.35 };
+            cr.set_source_rgba(ink.0, ink.1, ink.2, alpha * on);
+            cr.arc(
+                left + (4.0 + f64::from(dot) * 11.0) * unit,
+                top + row.1 / 2.0,
+                2.5 * unit,
+                0.0,
+                std::f64::consts::TAU,
+            );
             let _ = cr.fill();
         }
-        let pixels = (icon * unit).round() as i32;
-        if let Some(icon) = text::named_icon(name, "", pixels, ink) {
-            let half = f64::from(pixels) / 2.0;
-            let _ = cr.set_source_surface(&icon, -half, -half);
-            let _ = cr.paint();
+        return;
+    }
+    cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
+    let font = face(pango::Weight::Semibold, f64::from(*size) / 4.0 * unit);
+    let layout = layout_line(cr, line, &font);
+    let height = f64::from(layout.pixel_size().1);
+    if let Some((sung, into)) = lit {
+        // Lit as far as it is sung, and followed along if it is too wide for its room.
+        let scale = f64::from(pango::SCALE);
+        let said = layout.text();
+        let byte = |chars: usize| said.char_indices().nth(chars).map_or(said.len(), |(i, _)| i) as i32;
+        let x_at = |chars: usize| f64::from(layout.index_to_pos(byte(chars)).x()) / scale;
+        let sung = usize::from(sung);
+        let edge = if sung == 0 {
+            0.0
+        } else {
+            let (from, to) = (x_at(sung - 1), x_at(sung));
+            from + (to - from) * f64::from(into) / 4.0
+        };
+        let over = (f64::from(layout.pixel_size().0) - room).max(0.0);
+        let off = if over > 0.0 {
+            (edge - room * 0.65).clamp(0.0, over)
+        } else {
+            0.0
+        };
+        let y = top + (row.1 - height) / 2.0;
+        cr.push_group();
+        cr.set_source_rgba(ink.0, ink.1, ink.2, alpha * 0.5);
+        cr.move_to(left - off, y);
+        pangocairo::functions::show_layout(cr, &layout);
+        cr.push_group();
+        cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
+        cr.move_to(left - off, y);
+        pangocairo::functions::show_layout(cr, &layout);
+        if let Ok(bright) = cr.pop_group() {
+            let soft = 5.0 * unit;
+            let reach =
+                cairo::LinearGradient::new(left - off + edge - soft, 0.0, left - off + edge + soft, 0.0);
+            reach.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 1.0);
+            reach.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+            let _ = cr.set_source(&bright);
+            let _ = cr.mask(&reach);
         }
-        let _ = cr.restore();
+        if let Ok(both) = cr.pop_group() {
+            let fade = cairo::LinearGradient::new(left, 0.0, left + room, 0.0);
+            let edge = 24.0 * unit / room;
+            fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, if off > 0.5 { 0.0 } else { 1.0 });
+            fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
+            fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
+            fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, if off < over - 0.5 { 0.0 } else { 1.0 });
+            let _ = cr.set_source(&both);
+            let _ = cr.mask(&fade);
+        }
+        return;
+    }
+    let Some((off, left_fade, right_fade)) = slide else {
+        show_cut(cr, line, &font, left, top + (row.1 - height) / 2.0, room);
+        return;
+    };
+    // Slid along whole, fading where more of it is out of sight.
+    cr.push_group();
+    cr.move_to(left - f64::from(off) / 4.0 * unit, top + (row.1 - height) / 2.0);
+    pangocairo::functions::show_layout(cr, &layout);
+    if let Ok(text) = cr.pop_group() {
+        let edge = 24.0 * unit / room;
+        let fade = cairo::LinearGradient::new(left, 0.0, left + room, 0.0);
+        fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, if left_fade { 0.0 } else { 1.0 });
+        fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, if right_fade { 0.0 } else { 1.0 });
+        let _ = cr.set_source(&text);
+        let _ = cr.mask(&fade);
     }
 }
 
@@ -1486,49 +1564,7 @@ pub fn menu(lyrics: &Lyrics, player: &Player) -> (Option<String>, Vec<Entry>) {
         action,
         apart,
     };
-    // Each source's takes together, in the order the sources are in, its best first: as long
-    // as the recording, timed by word where it can be, and nearest in length.
-    let mut shown: Vec<usize> = (0..lyrics.found.len()).collect();
-    let source_at = |index: usize| {
-        let source = &lyrics.found[index].source;
-        lyrics.found.iter().position(|c| &c.source == source)
-    };
-    shown.sort_by_key(|&index| {
-        let c = &lyrics.found[index];
-        (
-            source_at(index),
-            !c.matches(lyrics.length),
-            c.synced.is_empty(),
-            !c.has_words(),
-            ((c.duration - lyrics.length).abs() * 10.0) as i64,
-        )
-    });
-    let mut entries: Vec<Entry> = shown
-        .into_iter()
-        .map(|index| (index, &lyrics.found[index]))
-        .map(|(index, candidate)| {
-            let off = candidate.duration - lyrics.length;
-            let fit = if candidate.matches(lyrics.length) {
-                "相符".to_string()
-            } else {
-                format!("差 {}", clock(off.abs()))
-            };
-            let text = if candidate.synced.is_empty() {
-                " · 純文字"
-            } else {
-                ""
-            };
-            let words = if candidate.has_words() { " · 逐字" } else { "" };
-            entry(
-                format!("{} · {}{words}{text}", version(candidate), candidate.source),
-                format!("{} · {fit}", clock(candidate.duration)),
-                index == lyrics.chosen && !lyrics.plain && mode != Mode::Aligned,
-                true,
-                MenuAction::Choose(index),
-                false,
-            )
-        })
-        .collect();
+    let mut entries = version_entries(lyrics, mode);
     entries.push(entry(
         "純文字".into(),
         String::new(),
@@ -1576,6 +1612,53 @@ pub fn menu(lyrics: &Lyrics, player: &Player) -> (Option<String>, Vec<Entry>) {
         ));
     }
     (why, entries)
+}
+
+/// The menu's entry for each version of the lyrics found, the one shown checked.
+fn version_entries(lyrics: &Lyrics, mode: Mode) -> Vec<Entry> {
+    // Each source's takes together, in the order the sources are in, its best first: as long
+    // as the recording, timed by word where it can be, and nearest in length.
+    let mut shown: Vec<usize> = (0..lyrics.found.len()).collect();
+    let source_at = |index: usize| {
+        let source = &lyrics.found[index].source;
+        lyrics.found.iter().position(|c| &c.source == source)
+    };
+    shown.sort_by_key(|&index| {
+        let c = &lyrics.found[index];
+        (
+            source_at(index),
+            !c.matches(lyrics.length),
+            c.synced.is_empty(),
+            !c.has_words(),
+            ((c.duration - lyrics.length).abs() * 10.0) as i64,
+        )
+    });
+    shown
+        .into_iter()
+        .map(|index| (index, &lyrics.found[index]))
+        .map(|(index, candidate)| {
+            let off = candidate.duration - lyrics.length;
+            let fit = if candidate.matches(lyrics.length) {
+                "相符".to_string()
+            } else {
+                format!("差 {}", clock(off.abs()))
+            };
+            let text = if candidate.synced.is_empty() {
+                " · 純文字"
+            } else {
+                ""
+            };
+            let words = if candidate.has_words() { " · 逐字" } else { "" };
+            Entry {
+                label: format!("{} · {}{words}{text}", version(candidate), candidate.source),
+                detail: format!("{} · {fit}", clock(candidate.duration)),
+                checked: index == lyrics.chosen && !lyrics.plain && mode != Mode::Aligned,
+                enabled: true,
+                action: MenuAction::Choose(index),
+                apart: false,
+            }
+        })
+        .collect()
 }
 
 /// The most versions of the lyrics the menu shows at once; there are scrolled to.
@@ -1818,7 +1901,7 @@ impl Card {
         let position = self
             .scrub
             .and_then(|scrub| Some(scrub * player.length?))
-            .or(playing.position(now))
+            .or_else(|| playing.position(now))
             .unwrap_or(0.0);
         let cover = playing.cover(64 * text::picture_scale()).cloned();
         let cover_id = cover.as_ref().and_then(|_| player.art.clone());
@@ -1879,8 +1962,12 @@ struct Job {
     menu: Option<usize>,
     events: Vec<Event>,
     /// Some when the cover is another, with None for no cover.
+    // Whether it changed, and what to: told apart from what is left as it was.
+    #[allow(clippy::option_option)]
     cover: Option<Option<CoverData>>,
     /// Some when the lyrics are others, with None for none.
+    // Whether they changed, and what to: told apart from what is left as it was.
+    #[allow(clippy::option_option)]
     lyrics: Option<Option<LyricsData>>,
 }
 
@@ -2085,7 +2172,7 @@ impl Painter {
         // They are lent to the drawing, which also changes the rest of what is kept.
         let lyrics = self.lyrics.take();
         let cover = self.cover.take();
-        let output = self.draw(&job, lyrics.as_ref().map(LyricsData::view), cover.as_ref());
+        let output = self.draw(&job, lyrics.as_ref().map(LyricsData::view).as_ref(), cover.as_ref());
         self.lyrics = lyrics;
         self.cover = cover;
         output
@@ -2094,16 +2181,16 @@ impl Painter {
     fn draw(
         &mut self,
         job: &Job,
-        lyrics: Option<Lyrics<'_>>,
+        lyrics: Option<&Lyrics<'_>>,
         cover: Option<&(ImageSurface, [Rgb; 3])>,
     ) -> Output {
-        let (now, dt, dark, animations) = (job.now, job.dt, job.dark, job.animations);
-        let (player, position, jumps) = (&job.player, job.position, job.jumps);
+        let (now, dark, animations) = (job.now, job.dark, job.animations);
+        let player = &job.player;
         let waits = text::icon_waits();
         let Ok(surface) = text::canvas(CARD_WIDTH, job.height) else {
             return self.output(None);
         };
-        let mode = lyrics.as_ref().map(Lyrics::mode);
+        let mode = lyrics.map(Lyrics::mode);
         let places = places(mode);
         let width = f64::from(CARD_WIDTH);
         let room = width - 2.0 * PAD;
@@ -2124,45 +2211,9 @@ impl Painter {
         // The cover's colours on the glass, two of them drifting about inside the card.
         let colors = cover.as_ref().map(|(_, colors)| *colors);
         let drift = now.duration_since(self.opened).as_secs_f64() / 11.0 * std::f64::consts::TAU;
-        if let Some([base, one, two]) = colors {
+        if let Some(colors) = colors {
             key.push((drift * DRIFT_STEPS) as i64);
-            let strength = if dark { 0.6 } else { 0.3 };
-            cr.set_source_rgba(base.0, base.1, base.2, strength);
-            let _ = cr.paint();
-            // Soft as they are, the two glows are drawn small and scaled up: over the whole
-            // card they cost most of what drawing it did.
-            let height = places.height;
-            let small = (
-                (width / GLOW_SHRINK).ceil() as i32,
-                (height / GLOW_SHRINK).ceil() as i32,
-            );
-            if let Ok(glow) = cairo::ImageSurface::create(cairo::Format::ARgb32, small.0, small.1) {
-                if let Ok(small_cr) = Context::new(&glow) {
-                    small_cr.scale(1.0 / GLOW_SHRINK, 1.0 / GLOW_SHRINK);
-                    for (color, phase) in [(one, 0.0), (two, 2.1)] {
-                        let x = width * (0.5 + 0.28 * (drift + phase).sin());
-                        let y = height * (0.45 + 0.3 * (drift * 0.8 + phase).cos());
-                        let blob = cairo::RadialGradient::new(x, y, 0.0, x, y, width * 1.1);
-                        blob.add_color_stop_rgba(0.0, color.0, color.1, color.2, strength);
-                        blob.add_color_stop_rgba(1.0, color.0, color.1, color.2, 0.0);
-                        let _ = small_cr.set_source(&blob);
-                        let _ = small_cr.paint();
-                    }
-                }
-                let _ = cr.save();
-                cr.scale(GLOW_SHRINK, GLOW_SHRINK);
-                let _ = cr.set_source_surface(&glow, 0.0, 0.0);
-                cr.source().set_filter(cairo::Filter::Bilinear);
-                let _ = cr.paint();
-                let _ = cr.restore();
-            }
-            let veil = if dark {
-                (0.0, 0.0, 0.0, 0.25)
-            } else {
-                (1.0, 1.0, 1.0, 0.35)
-            };
-            cr.set_source_rgba(veil.0, veil.1, veil.2, veil.3);
-            let _ = cr.paint();
+            draw_glows(&cr, colors, (width, places.height), dark, drift);
         }
         // What it shows comes in after the card, a part at a time.
         let entered = now.duration_since(self.opened).as_secs_f64();
@@ -2190,458 +2241,342 @@ impl Painter {
 
         // What plays, and whether it is a live take.
         begin(0.0);
-        if let Some((surface, _)) = &cover {
-            let _ = cr.save();
-            let scale = if player.playing { 1.0 } else { 0.8 };
-            let size = HEADER * scale;
-            let at = PAD + (HEADER - size) / 2.0;
-            text::rounded_rectangle(&cr, at, at, size, size, 8.0 * scale);
-            cr.clip();
-            let (w, h) = text::points(surface);
-            cr.translate(at, at);
-            cr.scale(size / w, size / h);
-            let _ = cr.set_source_surface(surface, 0.0, 0.0);
-            let _ = cr.paint();
-            let _ = cr.restore();
-        }
-        let left = PAD + HEADER + 12.0;
-        let live = match &lyrics {
-            Some(lyrics) => lyrics.kind(player),
-            None => (lyrics::says_live(&player.title) || lyrics::says_live(&player.album))
-                .then_some((Kind::Live, "曲目名稱")),
-        };
-        let is_live = matches!(live, Some((Kind::Live, _)));
-        let tag = if is_live { 42.0 } else { 0.0 };
-        cr.set_source_rgb(ink.0, ink.1, ink.2);
-        let title_width = show_cut(
-            &cr,
-            &player.title,
-            &face(pango::Weight::Semibold, 15.0),
-            left,
-            PAD + 4.0,
-            width - left - PAD - tag,
-        );
-        if is_live {
-            let x = left + title_width + 8.0;
-            cr.set_source_rgba(ink.0, ink.1, ink.2, 0.7);
-            cr.set_line_width(1.0);
-            text::rounded_rectangle(&cr, x + 0.5, PAD + 6.5, 34.0, 16.0, f64::from(crate::radius::INNER));
-            let _ = cr.stroke();
-            show_cut(
-                &cr,
-                "LIVE",
-                &face(pango::Weight::Bold, 10.0),
-                x + 6.0,
-                PAD + 7.5,
-                30.0,
-            );
-        }
-        cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
-        let by = [player.artist.as_str(), player.album.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        show_cut(
-            &cr,
-            &by,
-            &face(pango::Weight::Normal, 12.0),
-            left,
-            PAD + 26.0,
-            width - left - PAD,
-        );
-
+        draw_header(&cr, player, lyrics, cover, (ink, ink_3), width);
         end(0.0);
         begin(1.0);
-        if let (Some(lyrics), Some(top)) = (&lyrics, places.lyrics) {
-            let mode = lyrics.mode();
-            let rows = lyrics.rows();
-            let (font, color) = match mode {
-                Mode::Synced | Mode::Aligned => (face(pango::Weight::Bold, 26.0), ink),
-                Mode::Unaligned | Mode::Plain => {
-                    (face(pango::Weight::Medium, 22.0), crate::dock::ink_2(dark))
-                }
-            };
-            // Each row's top and height, kept for the song and how it is shown.
-            let measured = format!("{}\n{:?}\n{}", self.song, mode, lyrics.chosen);
-            if self.metrics.as_ref().map(|(was, ..)| was) != Some(&measured) {
-                let mut tops = Vec::with_capacity(rows.len());
-                let mut heights = Vec::with_capacity(rows.len());
-                self.layouts.clear();
-                let mut y = 0.0;
-                for row in &rows {
-                    let height = match lyrics.text(row) {
-                        Some(line) => {
-                            let layout = layout_line(&cr, line, &font);
-                            layout.set_width((room * f64::from(pango::SCALE)) as i32);
-                            layout.set_wrap(pango::WrapMode::WordChar);
-                            let height = f64::from(layout.pixel_size().1);
-                            self.layouts.push(Some(layout));
-                            height
-                        }
-                        None => {
-                            self.layouts.push(None);
-                            26.0
-                        }
-                    };
-                    tops.push(y);
-                    heights.push(height);
-                    y += height + LINE_GAP;
-                }
-                self.metrics = Some((measured, tops, heights));
-                self.emphasis = vec![0.26; rows.len()];
-                self.scroll = f64::NAN;
-            }
-            let (_, tops, heights) = self.metrics.clone().unwrap_or_default();
-            let at = lyrics.lyric_time(position);
-            let active = at.and_then(|at| lyrics::row_at(&rows, at));
-            self.active = match mode {
-                Mode::Synced | Mode::Aligned => active,
-                Mode::Unaligned => rows.iter().rposition(|row| row.start <= lyrics.guess(position)),
-                Mode::Plain => None,
-            };
-            let focus = job.focus.filter(|&focus| focus < rows.len());
-            key.push(focus.map_or(-1, |focus| focus as i64));
-            let goal = match (mode, active) {
-                (Mode::Synced | Mode::Aligned, _) => {
-                    tops.get(active.unwrap_or(0)).copied().unwrap_or(0.0) - LYRICS_HEIGHT * HELD_AT
-                }
-                (Mode::Unaligned, _) => {
-                    let guess = lyrics.guess(position);
-                    let row = rows.iter().rposition(|row| row.start <= guess).unwrap_or(0);
-                    tops.get(row).copied().unwrap_or(0.0) - LYRICS_HEIGHT * UNALIGNED_AT
-                }
-                (Mode::Plain, _) => -LINE_GAP,
-            };
-            let last = tops.last().copied().unwrap_or(0.0);
-            let goal = goal.clamp(-LYRICS_HEIGHT * HELD_AT, last.max(0.0));
-            // Unaligned lyrics stay where they are, and are scrolled to the guess only when
-            // the card opens and playback jumps.
-            let still = matches!(mode, Mode::Unaligned | Mode::Plain);
-            if self.scroll.is_nan() || !animations {
-                self.scroll = goal;
-                self.speed = 0.0;
-                self.jumps = jumps;
-            } else if !still || self.jumps != jumps {
-                if still && self.jumps != jumps {
-                    self.free = 0.0;
-                }
-                let (rate, ratio) = spring(170.0, 26.0);
-                crate::motion::swing(&mut self.scroll, &mut self.speed, goal, rate, ratio, dt);
-                if (self.scroll - goal).abs() < 0.3 && self.speed.abs() < 1.0 {
-                    self.scroll = goal;
-                    self.speed = 0.0;
-                    self.jumps = jumps;
-                }
-            }
-            self.trail.push_back((now, self.scroll));
-            while self.trail.len() > 2
-                && now.duration_since(self.trail[1].0).as_secs_f64() > LAG * LAG_LINES as f64 + 0.05
-            {
-                self.trail.pop_front();
-            }
-            // Turned by the wheel, the lyrics go back to the line sung a little later.
-            let free = self.free_at.is_some_and(|at| now.duration_since(at) < FREE_FOR);
-            if !free && !still && self.free != 0.0 {
-                self.scroll += self.free;
-                self.free = 0.0;
-            }
-            let free_shown = self.free != 0.0;
-            key.extend([
-                (self.scroll * 2.0) as i64,
-                (self.free * 2.0) as i64,
-                job.aligning as i64,
-            ]);
-
-            let at_lag = |lag: f64| -> f64 {
-                let when = now - Duration::from_secs_f64(lag);
-                match self.trail.iter().position(|(t, _)| *t >= when) {
-                    Some(0) | None => self.trail.front().map_or(self.scroll, |(_, s)| *s),
-                    Some(i) => {
-                        let ((t0, s0), (t1, s1)) = (self.trail[i - 1], self.trail[i]);
-                        let span = t1.duration_since(t0).as_secs_f64().max(1e-6);
-                        s0 + (s1 - s0) * (when.duration_since(t0).as_secs_f64() / span).clamp(0.0, 1.0)
-                    }
-                }
-            };
-            let follows = !still && self.speed.abs() > 1.0;
-            let ahead = self.speed > 0.0;
-            let _ = cr.save();
-            cr.rectangle(0.0, top, width, LYRICS_HEIGHT);
-            cr.clip();
-            cr.push_group();
-            let dt_emphasis = 1.0 - (-dt / 0.12).exp();
-            for (index, row) in rows.iter().enumerate() {
-                let distance = active.map_or(index + 1, |active| index.abs_diff(active));
-                let lagging = match active {
-                    Some(active) if follows && ahead && index > active => (index - active).min(LAG_LINES),
-                    Some(active) if follows && !ahead && index < active => (active - index).min(LAG_LINES),
-                    _ => 0,
-                };
-                let scroll = if lagging > 0 {
-                    at_lag(LAG * lagging as f64)
-                } else {
-                    self.scroll
-                } + self.free;
-                let y = top + tops[index] - scroll;
-                let goal = match mode {
-                    Mode::Unaligned | Mode::Plain => 1.0,
-                    _ if Some(index) == active => {
-                        if player.playing {
-                            1.0
-                        } else {
-                            0.8
-                        }
-                    }
-                    _ if free_shown => 0.55,
-                    _ if at.is_some_and(|at| {
-                        Some(index) == active.map(|a| a + 1).or(Some(0)) && row.start - at < HANDOFF
-                    }) =>
-                    {
-                        0.7
-                    }
-                    _ if distance == 1 => 0.48,
-                    _ => 0.26,
-                };
-                let emphasis = self.emphasis.get_mut(index).map_or(goal, |e| {
-                    *e += (goal - *e) * if animations { dt_emphasis } else { 1.0 };
-                    *e
-                });
-                if y + heights[index] < top - 40.0 || y > top + LYRICS_HEIGHT + 40.0 {
-                    continue;
-                }
-                key.push((emphasis * 100.0) as i64);
-                let scale = if matches!(mode, Mode::Synced | Mode::Aligned) {
-                    0.93 + 0.07 * ((emphasis - 0.26) / (0.48 - 0.26)).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                if focus == Some(index) {
-                    cr.set_source_rgb(ink.0, ink.1, ink.2);
-                    cr.set_line_width(2.0);
-                    text::rounded_rectangle(&cr, PAD - 8.0, y - 5.0, room + 16.0, heights[index] + 10.0, f64::from(crate::radius::INNER));
-                    let _ = cr.stroke();
-                }
-                let _ = cr.save();
-                cr.translate(PAD, y);
-                cr.scale(scale, scale);
-                match lyrics.text(row) {
-                    Some(line) => {
-                        let layout = match self.layouts.get(index).cloned().flatten() {
-                            Some(layout) => {
-                                pangocairo::functions::update_layout(&cr, &layout);
-                                layout
-                            }
-                            None => {
-                                let layout = layout_line(&cr, line, &font);
-                                layout.set_width((room * f64::from(pango::SCALE)) as i32);
-                                layout.set_wrap(pango::WrapMode::WordChar);
-                                layout
-                            }
-                        };
-                        let words = (Some(index) == active && mode == Mode::Synced)
-                            .then(|| lyrics.candidate().synced[row.line?].words.clone())
-                            .flatten();
-                        match (words, at) {
-                            (Some(words), Some(at)) => {
-                                key.push((at * 30.0) as i64);
-                                draw_lit(&cr, &layout, &words, at, color, emphasis);
-                            }
-                            _ => {
-                                // In the dark, lines from the second away are blurred a step
-                                // further each, as far as three: the same line drawn around
-                                // itself, as cairo has no blur. Not while turned by the wheel.
-                                let steps = if dark && !still && !free_shown {
-                                    distance.saturating_sub(1).min(3)
-                                } else {
-                                    0
-                                };
-                                let radius = 0.55 * steps as f64;
-                                let around: &[(f64, f64)] = if steps == 0 {
-                                    &[(0.0, 0.0)]
-                                } else {
-                                    &[(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
-                                };
-                                let alpha = emphasis / if steps == 0 { 1.0 } else { 2.2 };
-                                for (dx, dy) in around {
-                                    cr.set_source_rgba(color.0, color.1, color.2, alpha);
-                                    cr.move_to(dx * radius, dy * radius);
-                                    pangocairo::functions::show_layout(&cr, &layout);
-                                }
-                            }
-                        }
-                    }
-                    None => {
-                        // An interlude: three dots lit as it goes, breathing, shrinking away
-                        // at its end for the line after it.
-                        let progress = at.map_or(0.0, |at| {
-                            ((at - row.start) / (row.end - row.start)).clamp(0.0, 1.0)
-                        });
-                        key.push((progress * 60.0) as i64);
-                        let breath = 1.0 + 0.06 * (now.duration_since(self.opened).as_secs_f64() * 2.4).sin();
-                        let shrink = if progress > 0.94 {
-                            1.0 - (progress - 0.94) / 0.06
-                        } else {
-                            1.0
-                        };
-                        for dot in 0..3 {
-                            let lit = (progress * 3.0 - f64::from(dot)).clamp(0.0, 1.0);
-                            cr.set_source_rgba(
-                                color.0,
-                                color.1,
-                                color.2,
-                                (0.3 + 0.7 * lit) * emphasis.max(0.48),
-                            );
-                            cr.arc(
-                                6.0 + f64::from(dot) * 18.0,
-                                13.0,
-                                5.0 * breath * shrink,
-                                0.0,
-                                std::f64::consts::TAU,
-                            );
-                            let _ = cr.fill();
-                        }
-                    }
-                }
-                let _ = cr.restore();
-            }
-            let _ = cr.pop_group_to_source();
-            // The lyrics fade out at the top and the bottom.
-            let fade = cairo::LinearGradient::new(0.0, top, 0.0, top + LYRICS_HEIGHT);
-            let edge = FADE_EDGE / LYRICS_HEIGHT;
-            fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
-            fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
-            fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
-            fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-            let _ = cr.mask(&fade);
-            let _ = cr.restore();
-
-            let small = face(pango::Weight::Normal, 12.0);
-            let button = face(pango::Weight::Semibold, 12.0);
-            if let Some(hint) = places.hint {
-                if mode == Mode::Unaligned || job.aligning {
-                    cr.set_source_rgb(ink.0, ink.1, ink.2);
-                    show_cut(
-                        &cr,
-                        "點正在唱的那句",
-                        &face(pango::Weight::Bold, 13.0),
-                        PAD,
-                        hint + 1.0,
-                        room - 60.0,
-                    );
-                }
-                if job.aligning {
-                    draw_pill(&cr, "取消", &button, width - PAD, hint, ink);
-                }
-            }
-            if let Some(source) = places.source {
-                let state = match mode {
-                    Mode::Synced | Mode::Plain => "",
-                    Mode::Aligned => " · 手動對齊",
-                    Mode::Unaligned => " · 未對齊",
-                };
-                let version = if mode == Mode::Plain {
-                    "純文字"
-                } else {
-                    lyrics.version()
-                };
-                let offset = lyrics.alignment.map_or(0.0, |alignment| alignment.offset);
-                let offset = if mode == Mode::Synced && offset != 0.0 {
-                    format!(" · 偏移 {offset:+.1} 秒")
-                } else {
-                    String::new()
-                };
-                cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
-                let words = if mode != Mode::Plain && lyrics.candidate().has_words() {
-                    " · 逐字"
-                } else {
-                    ""
-                };
-                let shown = format!(
-                    "歌詞來源：{} · {version}{words}{state}{offset}",
-                    lyrics.candidate().source
-                );
-                let used = show_cut(&cr, &shown, &small, PAD, source + 2.0, room - 100.0);
-                // It opens the menu of versions.
-                if let Some(icon) = text::named_icon("pan-down-symbolic", "", 12, ink_3) {
-                    let _ = cr.set_source_surface(&icon, PAD + used + 4.0, source + 4.0);
-                    let _ = cr.paint();
-                }
-                if matches!(mode, Mode::Unaligned | Mode::Aligned) {
-                    let longer = lyrics.length - lyrics.candidate().duration;
-                    let than = if longer >= 0.0 { "長" } else { "短" };
-                    cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
-                    show_cut(
-                        &cr,
-                        &format!("比{}{than} {}", lyrics.version(), clock(longer.abs())),
-                        &small,
-                        PAD,
-                        source + 19.0,
-                        room,
-                    );
-                }
-                if mode == Mode::Aligned && !job.aligning {
-                    draw_pill(&cr, "重新對齊", &button, width - PAD, source, ink);
-                }
-            }
+        if let (Some(lyrics), Some(top)) = (lyrics, places.lyrics) {
+            self.draw_lyrics(&cr, job, lyrics, (top, room, ink), &mut key);
+            draw_lyrics_source(&cr, job, lyrics, places, (width, room), (ink, ink_3));
         }
 
         end(1.0);
         begin(2.0);
-        // How far it has played, which can be pressed or dragged to play from elsewhere.
-        let length = player.length.unwrap_or(0.0);
-        let through = if length > 0.0 {
-            (position / length).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let thick = if job.hover_bar || job.scrub.is_some() {
-            10.0
-        } else {
-            BAR
-        };
-        key.extend([
-            (through * room * 2.0) as i64,
-            thick as i64,
-            (position as i64),
-            job.scrub.is_some() as i64,
-        ]);
-        let bar_y = places.bar + BAR / 2.0 - thick / 2.0;
-        cr.set_source_rgba(ink.0, ink.1, ink.2, 0.16);
-        text::rounded_rectangle(&cr, PAD, bar_y, room, thick, thick / 2.0);
-        let _ = cr.fill();
-        cr.set_source_rgba(ink.0, ink.1, ink.2, 0.85);
-        text::rounded_rectangle(&cr, PAD, bar_y, (room * through).max(thick), thick, thick / 2.0);
-        let _ = cr.fill();
-        if job.hover_bar || job.scrub.is_some() {
-            let radius = if job.scrub.is_some() { 7.5 } else { 6.0 };
-            cr.set_source_rgb(ink.0, ink.1, ink.2);
-            cr.arc(
-                PAD + room * through,
-                places.bar + BAR / 2.0,
-                radius,
-                0.0,
-                std::f64::consts::TAU,
-            );
-            let _ = cr.fill();
-        }
-        let times = face(pango::Weight::Normal, 11.0);
-        cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
-        show_cut(&cr, &clock(position), &times, PAD, places.bar + 12.0, 80.0);
-        let total = layout_line(&cr, &clock(length), &times);
-        cr.move_to(width - PAD - f64::from(total.pixel_size().0), places.bar + 12.0);
-        pangocairo::functions::show_layout(&cr, &total);
-
+        draw_progress(&cr, job, places, (width, room), (ink, ink_3), &mut key);
         end(2.0);
 
-        // The menu of versions, on a solid ground over the lyrics, over where they are from.
+        self.draw_menu(&cr, job, lyrics, (places, room), (ink, ink_3), &mut key);
+        drop(cr);
+        let waited = text::icon_waits() != waits;
+        let mut picture = None;
+        if key != self.drawn {
+            picture = text::picture(surface);
+            // What was drawn while an icon was still being read is drawn again.
+            self.drawn = if waited { Vec::new() } else { key };
+        }
+        self.output(picture)
+    }
+
+    /// Draws the lyrics in their room at `top`, scrolled to the line sung, each line as near
+    /// it as it is; what they show goes into `key`.
+    fn draw_lyrics(
+        &mut self,
+        cr: &Context,
+        job: &Job,
+        lyrics: &Lyrics,
+        (top, room, ink): (f64, f64, Rgb),
+        key: &mut Vec<i64>,
+    ) {
+        let (now, dt, dark, animations) = (job.now, job.dt, job.dark, job.animations);
+        let mode = lyrics.mode();
+        let rows = lyrics.rows();
+        let (font, color) = match mode {
+            Mode::Synced | Mode::Aligned => (face(pango::Weight::Bold, 26.0), ink),
+            Mode::Unaligned | Mode::Plain => {
+                (face(pango::Weight::Medium, 22.0), crate::dock::ink_2(dark))
+            }
+        };
+        self.measure_rows(cr, lyrics, &rows, &font, room);
+        let (_, tops, heights) = self.metrics.clone().unwrap_or_default();
+        let at = lyrics.lyric_time(job.position);
+        let active = at.and_then(|at| lyrics::row_at(&rows, at));
+        self.active = match mode {
+            Mode::Synced | Mode::Aligned => active,
+            Mode::Unaligned => rows.iter().rposition(|row| row.start <= lyrics.guess(job.position)),
+            Mode::Plain => None,
+        };
+        let focus = job.focus.filter(|&focus| focus < rows.len());
+        key.push(focus.map_or(-1, |focus| focus as i64));
+        self.scroll_lyrics(job, lyrics, &rows, &tops, active);
+        let still = matches!(mode, Mode::Unaligned | Mode::Plain);
+        let free_shown = self.free != 0.0;
+        key.extend([
+            (self.scroll * 2.0) as i64,
+            (self.free * 2.0) as i64,
+            job.aligning as i64,
+        ]);
+
+        let _ = cr.save();
+        cr.rectangle(0.0, top, f64::from(CARD_WIDTH), LYRICS_HEIGHT);
+        cr.clip();
+        cr.push_group();
+        let dt_emphasis = 1.0 - (-dt / 0.12).exp();
+        for (index, row) in rows.iter().enumerate() {
+            let distance = active.map_or(index + 1, |active| index.abs_diff(active));
+            let y = top + tops[index] - self.lagged_scroll(now, index, active, still);
+            let shown = (job.player.playing, free_shown);
+            let goal = emphasis_goal(mode, (index, row, distance), (active, at), shown);
+            let emphasis = self.emphasis.get_mut(index).map_or(goal, |e| {
+                *e += (goal - *e) * if animations { dt_emphasis } else { 1.0 };
+                *e
+            });
+            if y + heights[index] < top - 40.0 || y > top + LYRICS_HEIGHT + 40.0 {
+                continue;
+            }
+            key.push((emphasis * 100.0) as i64);
+            let scale = if matches!(mode, Mode::Synced | Mode::Aligned) {
+                0.93 + 0.07 * ((emphasis - 0.26) / (0.48 - 0.26)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if focus == Some(index) {
+                cr.set_source_rgb(ink.0, ink.1, ink.2);
+                cr.set_line_width(2.0);
+                text::rounded_rectangle(cr, PAD - 8.0, y - 5.0, room + 16.0, heights[index] + 10.0, f64::from(crate::radius::INNER));
+                let _ = cr.stroke();
+            }
+            let _ = cr.save();
+            cr.translate(PAD, y);
+            cr.scale(scale, scale);
+            // In the dark, lines from the second away are blurred a step further each, as far
+            // as three. Not while turned by the wheel.
+            let steps = if dark && !still && !free_shown {
+                distance.saturating_sub(1).min(3)
+            } else {
+                0
+            };
+            let breath = 1.0 + 0.06 * (now.duration_since(self.opened).as_secs_f64() * 2.4).sin();
+            let look = (emphasis, steps, breath);
+            self.draw_row(cr, lyrics, (index, row, at, active), (&font, color, room), look, key);
+            let _ = cr.restore();
+        }
+        let _ = cr.pop_group_to_source();
+        // The lyrics fade out at the top and the bottom.
+        let fade = cairo::LinearGradient::new(0.0, top, 0.0, top + LYRICS_HEIGHT);
+        let edge = FADE_EDGE / LYRICS_HEIGHT;
+        fade.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        fade.add_color_stop_rgba(edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0 - edge, 0.0, 0.0, 0.0, 1.0);
+        fade.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = cr.mask(&fade);
+        let _ = cr.restore();
+    }
+
+    /// Lays out each row and measures its top and height, again only when the song or how it
+    /// is shown changed.
+    fn measure_rows(
+        &mut self,
+        cr: &Context,
+        lyrics: &Lyrics,
+        rows: &[Row],
+        font: &pango::FontDescription,
+        room: f64,
+    ) {
+        // Each row's top and height, kept for the song and how it is shown.
+        let measured = format!("{}\n{:?}\n{}", self.song, lyrics.mode(), lyrics.chosen);
+        if self.metrics.as_ref().map(|(was, ..)| was) != Some(&measured) {
+            let mut tops = Vec::with_capacity(rows.len());
+            let mut heights = Vec::with_capacity(rows.len());
+            self.layouts.clear();
+            let mut y = 0.0;
+            for row in rows {
+                let height = match lyrics.text(row) {
+                    Some(line) => {
+                        let layout = layout_line(cr, line, font);
+                        layout.set_width((room * f64::from(pango::SCALE)) as i32);
+                        layout.set_wrap(pango::WrapMode::WordChar);
+                        let height = f64::from(layout.pixel_size().1);
+                        self.layouts.push(Some(layout));
+                        height
+                    }
+                    None => {
+                        self.layouts.push(None);
+                        26.0
+                    }
+                };
+                tops.push(y);
+                heights.push(height);
+                y += height + LINE_GAP;
+            }
+            self.metrics = Some((measured, tops, heights));
+            self.emphasis = vec![0.26; rows.len()];
+            self.scroll = f64::NAN;
+        }
+    }
+
+    /// Moves the lyrics on toward the line sung, or the one guessed, a spring's step at a
+    /// time, and keeps where they were for the rows that follow later.
+    fn scroll_lyrics(
+        &mut self,
+        job: &Job,
+        lyrics: &Lyrics,
+        rows: &[Row],
+        tops: &[f64],
+        active: Option<usize>,
+    ) {
+        let (now, dt, animations) = (job.now, job.dt, job.animations);
+        let (position, jumps) = (job.position, job.jumps);
+        let mode = lyrics.mode();
+        let goal = match (mode, active) {
+            (Mode::Synced | Mode::Aligned, _) => {
+                tops.get(active.unwrap_or(0)).copied().unwrap_or(0.0) - LYRICS_HEIGHT * HELD_AT
+            }
+            (Mode::Unaligned, _) => {
+                let guess = lyrics.guess(position);
+                let row = rows.iter().rposition(|row| row.start <= guess).unwrap_or(0);
+                tops.get(row).copied().unwrap_or(0.0) - LYRICS_HEIGHT * UNALIGNED_AT
+            }
+            (Mode::Plain, _) => -LINE_GAP,
+        };
+        let last = tops.last().copied().unwrap_or(0.0);
+        let goal = goal.clamp(-LYRICS_HEIGHT * HELD_AT, last.max(0.0));
+        // Unaligned lyrics stay where they are, and are scrolled to the guess only when
+        // the card opens and playback jumps.
+        let still = matches!(mode, Mode::Unaligned | Mode::Plain);
+        if self.scroll.is_nan() || !animations {
+            self.scroll = goal;
+            self.speed = 0.0;
+            self.jumps = jumps;
+        } else if !still || self.jumps != jumps {
+            if still && self.jumps != jumps {
+                self.free = 0.0;
+            }
+            let (rate, ratio) = spring(170.0, 26.0);
+            crate::motion::swing(&mut self.scroll, &mut self.speed, goal, rate, ratio, dt);
+            if (self.scroll - goal).abs() < 0.3 && self.speed.abs() < 1.0 {
+                self.scroll = goal;
+                self.speed = 0.0;
+                self.jumps = jumps;
+            }
+        }
+        self.trail.push_back((now, self.scroll));
+        while self.trail.len() > 2
+            && now.duration_since(self.trail[1].0).as_secs_f64() > LAG * LAG_LINES as f64 + 0.05
+        {
+            self.trail.pop_front();
+        }
+        // Turned by the wheel, the lyrics go back to the line sung a little later.
+        let free = self.free_at.is_some_and(|at| now.duration_since(at) < FREE_FOR);
+        if !free && !still && self.free != 0.0 {
+            self.scroll += self.free;
+            self.free = 0.0;
+        }
+    }
+
+    /// How far the row at `index` is scrolled: while the lyrics move on, the rows past the line
+    /// sung, the way they move, follow it a little later each.
+    fn lagged_scroll(&self, now: Instant, index: usize, active: Option<usize>, still: bool) -> f64 {
+        let at_lag = |lag: f64| -> f64 {
+            let when = now - Duration::from_secs_f64(lag);
+            match self.trail.iter().position(|(t, _)| *t >= when) {
+                Some(0) | None => self.trail.front().map_or(self.scroll, |(_, s)| *s),
+                Some(i) => {
+                    let ((t0, s0), (t1, s1)) = (self.trail[i - 1], self.trail[i]);
+                    let span = t1.duration_since(t0).as_secs_f64().max(1e-6);
+                    s0 + (s1 - s0) * (when.duration_since(t0).as_secs_f64() / span).clamp(0.0, 1.0)
+                }
+            }
+        };
+        let follows = !still && self.speed.abs() > 1.0;
+        let ahead = self.speed > 0.0;
+        let lagging = match active {
+            Some(active) if follows && ahead && index > active => (index - active).min(LAG_LINES),
+            Some(active) if follows && !ahead && index < active => (active - index).min(LAG_LINES),
+            _ => 0,
+        };
+        (if lagging > 0 {
+            at_lag(LAG * lagging as f64)
+        } else {
+            self.scroll
+        }) + self.free
+    }
+
+    /// Draws the row at `index` where `cr` is: its line, lit by word where it is sung now or
+    /// spread `steps` around itself, or the dots of an interlude, `breath` big.
+    fn draw_row(
+        &self,
+        cr: &Context,
+        lyrics: &Lyrics,
+        (index, row, at, active): (usize, &Row, Option<f64>, Option<usize>),
+        (font, color, room): (&pango::FontDescription, Rgb, f64),
+        (emphasis, steps, breath): (f64, usize, f64),
+        key: &mut Vec<i64>,
+    ) {
+        match lyrics.text(row) {
+            Some(line) => {
+                let layout = match self.layouts.get(index).cloned().flatten() {
+                    Some(layout) => {
+                        pangocairo::functions::update_layout(cr, &layout);
+                        layout
+                    }
+                    None => {
+                        let layout = layout_line(cr, line, font);
+                        layout.set_width((room * f64::from(pango::SCALE)) as i32);
+                        layout.set_wrap(pango::WrapMode::WordChar);
+                        layout
+                    }
+                };
+                let words = (Some(index) == active && lyrics.mode() == Mode::Synced)
+                    .then(|| lyrics.candidate().synced[row.line?].words.clone())
+                    .flatten();
+                match (words, at) {
+                    (Some(words), Some(at)) => {
+                        key.push((at * 30.0) as i64);
+                        draw_lit(cr, &layout, &words, at, color, emphasis);
+                    }
+                    _ => draw_spread(cr, &layout, color, emphasis, steps),
+                }
+            }
+            None => {
+                // An interlude: three dots lit as it goes, breathing, shrinking away
+                // at its end for the line after it.
+                let progress = at.map_or(0.0, |at| {
+                    ((at - row.start) / (row.end - row.start)).clamp(0.0, 1.0)
+                });
+                key.push((progress * 60.0) as i64);
+                let shrink = if progress > 0.94 {
+                    1.0 - (progress - 0.94) / 0.06
+                } else {
+                    1.0
+                };
+                for dot in 0..3 {
+                    let lit = (progress * 3.0 - f64::from(dot)).clamp(0.0, 1.0);
+                    cr.set_source_rgba(
+                        color.0,
+                        color.1,
+                        color.2,
+                        (0.3 + 0.7 * lit) * emphasis.max(0.48),
+                    );
+                    cr.arc(
+                        6.0 + f64::from(dot) * 18.0,
+                        13.0,
+                        5.0 * breath * shrink,
+                        0.0,
+                        std::f64::consts::TAU,
+                    );
+                    let _ = cr.fill();
+                }
+            }
+        }
+    }
+
+    /// The menu of versions, on a solid ground over the lyrics, over where they are from, and
+    /// where its entries were drawn, for pointing at them.
+    fn draw_menu(
+        &mut self,
+        cr: &Context,
+        job: &Job,
+        lyrics: Option<&Lyrics<'_>>,
+        (places, room): (Places, f64),
+        (ink, ink_3): (Rgb, Rgb),
+        key: &mut Vec<i64>,
+    ) {
         self.menu_drawn = None;
         if job.menu.is_none() {
             self.menu_scroll = 0.0;
             self.menu_was_on = None;
         }
-        if let (Some(focused), Some(lyrics), Some(source)) = (job.menu, &lyrics, places.source) {
-            let (why, entries) = menu(lyrics, player);
+        if let (Some(focused), Some(lyrics), Some(source)) = (job.menu, lyrics, places.source) {
+            let (why, entries) = menu(lyrics, &job.player);
             // The versions are scrolled in a view of a few rows, between the line that says what
             // the recording is and the actions, which stay.
             let versions = entries
@@ -2671,10 +2606,10 @@ impl Painter {
                 + rules * 9.0;
             let (x, w) = (PAD - 6.0, room + 12.0);
             let y = (source - 6.0 - height).max(PAD);
-            let colors = crate::menubar::colors(dark);
+            let colors = crate::menubar::colors(job.dark);
             cr.set_source_rgb(colors.sheet.0, colors.sheet.1, colors.sheet.2);
             // Its rows are set 4 in from its sides.
-            text::rounded_rectangle(&cr, x, y, w, height, f64::from(crate::radius::around(crate::radius::INNER, 4)));
+            text::rounded_rectangle(cr, x, y, w, height, f64::from(crate::radius::around(crate::radius::INNER, 4)));
             let _ = cr.fill_preserve();
             let edge = colors.edge;
             cr.set_source_rgba(edge.0, edge.1, edge.2, edge.3);
@@ -2684,7 +2619,7 @@ impl Painter {
             if let Some(why) = &why {
                 cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
                 show_cut(
-                    &cr,
+                    cr,
                     why,
                     &face(pango::Weight::Normal, 12.0),
                     x + 12.0,
@@ -2693,63 +2628,16 @@ impl Painter {
                 );
                 top += MENU_WHY;
             }
-            let label = face(pango::Weight::Normal, 13.0);
-            let small = face(pango::Weight::Normal, 12.0);
-            let mut placed = Vec::new();
             let view_top = top;
-            let _ = cr.save();
-            cr.rectangle(x, view_top, w, view);
-            cr.clip();
-            for (index, entry) in entries.into_iter().enumerate() {
-                if index == versions {
-                    let _ = cr.restore();
-                    top = view_top + view;
-                }
-                if entry.apart {
-                    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.12);
-                    cr.rectangle(x + 10.0, top + 4.0, w - 20.0, 1.0);
-                    let _ = cr.fill();
-                    top += 9.0;
-                }
-                let row = if index < versions {
-                    view_top + index as f64 * MENU_ROW - self.menu_scroll
-                } else {
-                    top
-                };
-                if index == focused {
-                    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.1);
-                    text::rounded_rectangle(&cr, x + 4.0, row, w - 8.0, MENU_ROW, f64::from(crate::radius::INNER));
-                    let _ = cr.fill();
-                }
-                let alpha = if entry.enabled { 1.0 } else { 0.4 };
-                cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
-                if entry.checked {
-                    show_cut(&cr, "✓", &label, x + 10.0, row + 6.0, 16.0);
-                }
-                show_cut(&cr, &entry.label, &label, x + 30.0, row + 6.0, w - 150.0);
-                if !entry.detail.is_empty() {
-                    let detail = layout_line(&cr, &entry.detail, &small);
-                    cr.set_source_rgba(ink_3.0, ink_3.1, ink_3.2, alpha);
-                    cr.move_to(x + w - 12.0 - f64::from(detail.pixel_size().0), row + 7.0);
-                    pangocairo::functions::show_layout(&cr, &detail);
-                }
-                // A version only part in view cannot be pointed at.
-                let seen = index >= versions || (view_top..view_top + view).contains(&(row + MENU_ROW / 2.0));
-                placed.push((if seen { row } else { f64::NEG_INFINITY }, entry));
-                if index >= versions {
-                    top += MENU_ROW;
-                }
-            }
-            if versions == placed.len() {
-                let _ = cr.restore();
-            }
+            let view_at = (x, w, view_top, view);
+            let placed = self.draw_menu_entries(cr, entries, view_at, versions, focused, (ink, ink_3));
             if most > 0.0 {
                 // A bar for how far the versions are scrolled.
                 let all = versions as f64 * MENU_ROW;
                 let thumb = (view * view / all).max(16.0);
                 let at = view_top + (view - thumb) * self.menu_scroll / most;
                 cr.set_source_rgba(ink.0, ink.1, ink.2, 0.3);
-                text::rounded_rectangle(&cr, x + w - 7.0, at, 3.0, thumb, 1.5);
+                text::rounded_rectangle(cr, x + w - 7.0, at, 3.0, thumb, 1.5);
                 let _ = cr.fill();
             }
             key.extend([
@@ -2760,16 +2648,373 @@ impl Painter {
             ]);
             self.menu_drawn = Some(((x, y, w, height), placed));
         }
-        drop(cr);
-        let waited = text::icon_waits() != waits;
-        let mut picture = None;
-        if key != self.drawn {
-            picture = text::picture(surface);
-            // What was drawn while an icon was still being read is drawn again.
-            self.drawn = if waited { Vec::new() } else { key };
-        }
-        self.output(picture)
     }
+
+    /// Draws the menu's `entries` from `view_top`, the first `versions` of them scrolled in a
+    /// view `view` high, and returns where each was drawn, or minus infinity where it is out
+    /// of sight.
+    fn draw_menu_entries(
+        &self,
+        cr: &Context,
+        entries: Vec<Entry>,
+        (x, w, view_top, view): (f64, f64, f64, f64),
+        versions: usize,
+        focused: usize,
+        (ink, ink_3): (Rgb, Rgb),
+    ) -> Vec<(f64, Entry)> {
+        let label = face(pango::Weight::Normal, 13.0);
+        let small = face(pango::Weight::Normal, 12.0);
+        let mut placed = Vec::new();
+        let mut top = view_top;
+        let _ = cr.save();
+        cr.rectangle(x, view_top, w, view);
+        cr.clip();
+        for (index, entry) in entries.into_iter().enumerate() {
+            if index == versions {
+                let _ = cr.restore();
+                top = view_top + view;
+            }
+            if entry.apart {
+                cr.set_source_rgba(ink.0, ink.1, ink.2, 0.12);
+                cr.rectangle(x + 10.0, top + 4.0, w - 20.0, 1.0);
+                let _ = cr.fill();
+                top += 9.0;
+            }
+            let row = if index < versions {
+                view_top + index as f64 * MENU_ROW - self.menu_scroll
+            } else {
+                top
+            };
+            if index == focused {
+                cr.set_source_rgba(ink.0, ink.1, ink.2, 0.1);
+                text::rounded_rectangle(cr, x + 4.0, row, w - 8.0, MENU_ROW, f64::from(crate::radius::INNER));
+                let _ = cr.fill();
+            }
+            let alpha = if entry.enabled { 1.0 } else { 0.4 };
+            cr.set_source_rgba(ink.0, ink.1, ink.2, alpha);
+            if entry.checked {
+                show_cut(cr, "✓", &label, x + 10.0, row + 6.0, 16.0);
+            }
+            show_cut(cr, &entry.label, &label, x + 30.0, row + 6.0, w - 150.0);
+            if !entry.detail.is_empty() {
+                let detail = layout_line(cr, &entry.detail, &small);
+                cr.set_source_rgba(ink_3.0, ink_3.1, ink_3.2, alpha);
+                cr.move_to(x + w - 12.0 - f64::from(detail.pixel_size().0), row + 7.0);
+                pangocairo::functions::show_layout(cr, &detail);
+            }
+            // A version only part in view cannot be pointed at.
+            let seen = index >= versions || (view_top..view_top + view).contains(&(row + MENU_ROW / 2.0));
+            placed.push((if seen { row } else { f64::NEG_INFINITY }, entry));
+            if index >= versions {
+                top += MENU_ROW;
+            }
+        }
+        if versions == placed.len() {
+            let _ = cr.restore();
+        }
+        placed
+    }
+}
+
+/// The cover's colours on the card's glass: `base` all over it, and two glows of the others
+/// drifting about inside it, `drift` radians on their way round.
+fn draw_glows(
+    cr: &Context,
+    [base, one, two]: [Rgb; 3],
+    (width, height): (f64, f64),
+    dark: bool,
+    drift: f64,
+) {
+    let strength = if dark { 0.6 } else { 0.3 };
+    cr.set_source_rgba(base.0, base.1, base.2, strength);
+    let _ = cr.paint();
+    // Soft as they are, the two glows are drawn small and scaled up: over the whole
+    // card they cost most of what drawing it did.
+    let small = (
+        (width / GLOW_SHRINK).ceil() as i32,
+        (height / GLOW_SHRINK).ceil() as i32,
+    );
+    if let Ok(glow) = cairo::ImageSurface::create(cairo::Format::ARgb32, small.0, small.1) {
+        if let Ok(small_cr) = Context::new(&glow) {
+            small_cr.scale(1.0 / GLOW_SHRINK, 1.0 / GLOW_SHRINK);
+            for (color, phase) in [(one, 0.0), (two, 2.1)] {
+                let x = width * (0.5 + 0.28 * (drift + phase).sin());
+                let y = height * (0.45 + 0.3 * (drift * 0.8 + phase).cos());
+                let blob = cairo::RadialGradient::new(x, y, 0.0, x, y, width * 1.1);
+                blob.add_color_stop_rgba(0.0, color.0, color.1, color.2, strength);
+                blob.add_color_stop_rgba(1.0, color.0, color.1, color.2, 0.0);
+                let _ = small_cr.set_source(&blob);
+                let _ = small_cr.paint();
+            }
+        }
+        let _ = cr.save();
+        cr.scale(GLOW_SHRINK, GLOW_SHRINK);
+        let _ = cr.set_source_surface(&glow, 0.0, 0.0);
+        cr.source().set_filter(cairo::Filter::Bilinear);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    }
+    let veil = if dark {
+        (0.0, 0.0, 0.0, 0.25)
+    } else {
+        (1.0, 1.0, 1.0, 0.35)
+    };
+    cr.set_source_rgba(veil.0, veil.1, veil.2, veil.3);
+    let _ = cr.paint();
+}
+
+/// The card's head: the cover, the title, with a tag when it is a live take, and who it is
+/// by and on what.
+fn draw_header(
+    cr: &Context,
+    player: &Player,
+    lyrics: Option<&Lyrics<'_>>,
+    cover: Option<&(ImageSurface, [Rgb; 3])>,
+    (ink, ink_3): (Rgb, Rgb),
+    width: f64,
+) {
+    if let Some((surface, _)) = cover {
+        let _ = cr.save();
+        let scale = if player.playing { 1.0 } else { 0.8 };
+        let size = HEADER * scale;
+        let at = PAD + (HEADER - size) / 2.0;
+        text::rounded_rectangle(cr, at, at, size, size, 8.0 * scale);
+        cr.clip();
+        let (w, h) = text::points(surface);
+        cr.translate(at, at);
+        cr.scale(size / w, size / h);
+        let _ = cr.set_source_surface(surface, 0.0, 0.0);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    }
+    let left = PAD + HEADER + 12.0;
+    let live = match lyrics {
+        Some(lyrics) => lyrics.kind(player),
+        None => (lyrics::says_live(&player.title) || lyrics::says_live(&player.album))
+            .then_some((Kind::Live, "曲目名稱")),
+    };
+    let is_live = matches!(live, Some((Kind::Live, _)));
+    let tag = if is_live { 42.0 } else { 0.0 };
+    cr.set_source_rgb(ink.0, ink.1, ink.2);
+    let title_width = show_cut(
+        cr,
+        &player.title,
+        &face(pango::Weight::Semibold, 15.0),
+        left,
+        PAD + 4.0,
+        width - left - PAD - tag,
+    );
+    if is_live {
+        let x = left + title_width + 8.0;
+        cr.set_source_rgba(ink.0, ink.1, ink.2, 0.7);
+        cr.set_line_width(1.0);
+        text::rounded_rectangle(cr, x + 0.5, PAD + 6.5, 34.0, 16.0, f64::from(crate::radius::INNER));
+        let _ = cr.stroke();
+        show_cut(
+            cr,
+            "LIVE",
+            &face(pango::Weight::Bold, 10.0),
+            x + 6.0,
+            PAD + 7.5,
+            30.0,
+        );
+    }
+    cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
+    let by = [player.artist.as_str(), player.album.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    show_cut(
+        cr,
+        &by,
+        &face(pango::Weight::Normal, 12.0),
+        left,
+        PAD + 26.0,
+        width - left - PAD,
+    );
+}
+
+/// How much a lyric row stands out, as the line sung, the next about to be, one near them,
+/// or the rest.
+fn emphasis_goal(
+    mode: Mode,
+    (index, row, distance): (usize, &Row, usize),
+    (active, at): (Option<usize>, Option<f64>),
+    (playing, free_shown): (bool, bool),
+) -> f64 {
+    match mode {
+        Mode::Unaligned | Mode::Plain => 1.0,
+        _ if Some(index) == active => {
+            if playing {
+                1.0
+            } else {
+                0.8
+            }
+        }
+        _ if free_shown => 0.55,
+        _ if at.is_some_and(|at| {
+            Some(index) == active.map(|a| a + 1).or(Some(0)) && row.start - at < HANDOFF
+        }) =>
+        {
+            0.7
+        }
+        _ if distance == 1 => 0.48,
+        _ => 0.26,
+    }
+}
+
+/// Draws `layout` at `emphasis`, and for a blur spread `steps` around itself, as far as three:
+/// the same line drawn around itself, as cairo has no blur.
+fn draw_spread(cr: &Context, layout: &pango::Layout, color: Rgb, emphasis: f64, steps: usize) {
+    let radius = 0.55 * steps as f64;
+    let around: &[(f64, f64)] = if steps == 0 {
+        &[(0.0, 0.0)]
+    } else {
+        &[(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+    };
+    let alpha = emphasis / if steps == 0 { 1.0 } else { 2.2 };
+    for (dx, dy) in around {
+        cr.set_source_rgba(color.0, color.1, color.2, alpha);
+        cr.move_to(dx * radius, dy * radius);
+        pangocairo::functions::show_layout(cr, layout);
+    }
+}
+
+/// Under the lyrics: the hint to tap the line sung while aligning, with the button that
+/// cancels it, and where the lyrics are from, which opens the menu of versions.
+fn draw_lyrics_source(
+    cr: &Context,
+    job: &Job,
+    lyrics: &Lyrics,
+    places: Places,
+    (width, room): (f64, f64),
+    (ink, ink_3): (Rgb, Rgb),
+) {
+    let mode = lyrics.mode();
+    let small = face(pango::Weight::Normal, 12.0);
+    let button = face(pango::Weight::Semibold, 12.0);
+    if let Some(hint) = places.hint {
+        if mode == Mode::Unaligned || job.aligning {
+            cr.set_source_rgb(ink.0, ink.1, ink.2);
+            show_cut(
+                cr,
+                "點正在唱的那句",
+                &face(pango::Weight::Bold, 13.0),
+                PAD,
+                hint + 1.0,
+                room - 60.0,
+            );
+        }
+        if job.aligning {
+            draw_pill(cr, "取消", &button, width - PAD, hint, ink);
+        }
+    }
+    if let Some(source) = places.source {
+        let state = match mode {
+            Mode::Synced | Mode::Plain => "",
+            Mode::Aligned => " · 手動對齊",
+            Mode::Unaligned => " · 未對齊",
+        };
+        let version = if mode == Mode::Plain {
+            "純文字"
+        } else {
+            lyrics.version()
+        };
+        let offset = lyrics.alignment.map_or(0.0, |alignment| alignment.offset);
+        let offset = if mode == Mode::Synced && offset != 0.0 {
+            format!(" · 偏移 {offset:+.1} 秒")
+        } else {
+            String::new()
+        };
+        cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
+        let words = if mode != Mode::Plain && lyrics.candidate().has_words() {
+            " · 逐字"
+        } else {
+            ""
+        };
+        let shown = format!(
+            "歌詞來源：{} · {version}{words}{state}{offset}",
+            lyrics.candidate().source
+        );
+        let used = show_cut(cr, &shown, &small, PAD, source + 2.0, room - 100.0);
+        // It opens the menu of versions.
+        if let Some(icon) = text::named_icon("pan-down-symbolic", "", 12, ink_3) {
+            let _ = cr.set_source_surface(&icon, PAD + used + 4.0, source + 4.0);
+            let _ = cr.paint();
+        }
+        if matches!(mode, Mode::Unaligned | Mode::Aligned) {
+            let longer = lyrics.length - lyrics.candidate().duration;
+            let than = if longer >= 0.0 { "長" } else { "短" };
+            cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
+            show_cut(
+                cr,
+                &format!("比{}{than} {}", lyrics.version(), clock(longer.abs())),
+                &small,
+                PAD,
+                source + 19.0,
+                room,
+            );
+        }
+        if mode == Mode::Aligned && !job.aligning {
+            draw_pill(cr, "重新對齊", &button, width - PAD, source, ink);
+        }
+    }
+}
+
+/// How far the song has played, as a bar that can be pressed or dragged to play from
+/// elsewhere, with the time played and the song's length under it.
+fn draw_progress(
+    cr: &Context,
+    job: &Job,
+    places: Places,
+    (width, room): (f64, f64),
+    (ink, ink_3): (Rgb, Rgb),
+    key: &mut Vec<i64>,
+) {
+    let position = job.position;
+    let length = job.player.length.unwrap_or(0.0);
+    let through = if length > 0.0 {
+        (position / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thick = if job.hover_bar || job.scrub.is_some() {
+        10.0
+    } else {
+        BAR
+    };
+    key.extend([
+        (through * room * 2.0) as i64,
+        thick as i64,
+        (position as i64),
+        job.scrub.is_some() as i64,
+    ]);
+    let bar_y = places.bar + BAR / 2.0 - thick / 2.0;
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.16);
+    text::rounded_rectangle(cr, PAD, bar_y, room, thick, thick / 2.0);
+    let _ = cr.fill();
+    cr.set_source_rgba(ink.0, ink.1, ink.2, 0.85);
+    text::rounded_rectangle(cr, PAD, bar_y, (room * through).max(thick), thick, thick / 2.0);
+    let _ = cr.fill();
+    if job.hover_bar || job.scrub.is_some() {
+        let radius = if job.scrub.is_some() { 7.5 } else { 6.0 };
+        cr.set_source_rgb(ink.0, ink.1, ink.2);
+        cr.arc(
+            PAD + room * through,
+            places.bar + BAR / 2.0,
+            radius,
+            0.0,
+            std::f64::consts::TAU,
+        );
+        let _ = cr.fill();
+    }
+    let times = face(pango::Weight::Normal, 11.0);
+    cr.set_source_rgb(ink_3.0, ink_3.1, ink_3.2);
+    show_cut(cr, &clock(position), &times, PAD, places.bar + 12.0, 80.0);
+    let total = layout_line(cr, &clock(length), &times);
+    cr.move_to(width - PAD - f64::from(total.pixel_size().0), places.bar + 12.0);
+    pangocairo::functions::show_layout(cr, &total);
 }
 
 /// A word-timed line, lit up to where it is sung, a soft edge between lit and not.

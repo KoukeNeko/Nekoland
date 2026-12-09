@@ -6,7 +6,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -169,11 +169,11 @@ impl Window {
     /// Opens a tab of `profile`, or the default one, after `after` when given, else at the end.
     pub fn open_tab(
         &self,
-        directory: Option<PathBuf>,
+        directory: Option<&Path>,
         profile: Option<&str>,
         after: Option<&adw::TabPage>,
     ) -> Option<Rc<Page>> {
-        match Page::new(directory.as_deref(), profile, &[]) {
+        match Page::new(directory, profile, &[]) {
             Ok(page) => Some(self.add_page(page, after)),
             Err(error) => {
                 eprintln!("nekoland-terminal: could not start a shell: {error}");
@@ -202,7 +202,7 @@ impl Window {
     /// Opens the tabs saved of a window as they were.
     fn open_saved(&self, tabs: &[SavedTab]) {
         for saved in tabs {
-            let Some(page) = self.open_tab(saved.directory.clone(), saved.profile.as_deref(), None) else {
+            let Some(page) = self.open_tab(saved.directory.as_deref(), saved.profile.as_deref(), None) else {
                 continue;
             };
             page.custom_title.replace(saved.title.clone());
@@ -432,7 +432,7 @@ impl Window {
     fn add_actions(self: &Rc<Self>) {
         self.add_action("new-tab", |this| {
             let directory = this.focused_pane().and_then(|pane| pane.directory());
-            this.open_tab(directory, None, None);
+            this.open_tab(directory.as_deref(), None, None);
         });
         self.add_action("new-window", |this| {
             let Some(app) = this.application() else {
@@ -463,7 +463,7 @@ impl Window {
                 .and_then(|page| page.focused_pane())
                 .and_then(|pane| pane.directory());
             let profile = page.and_then(|page| page.profile());
-            this.open_tab(directory, profile.as_deref(), Some(&tab));
+            this.open_tab(directory.as_deref(), profile.as_deref(), Some(&tab));
         });
         self.add_action("move-to-window", |this| {
             let (Some(tab), Some(app)) = (this.target_tab(), this.application()) else {
@@ -505,9 +505,9 @@ impl Window {
                 this.open_palette();
             }
         });
-        self.add_action("search-tabs", |this| this.open_tab_search());
-        self.add_action("new-worktree", |this| this.ask_worktree_branch());
-        self.add_action("remove-worktree", |this| this.ask_remove_worktree());
+        self.add_action("search-tabs", Self::open_tab_search);
+        self.add_action("new-worktree", Self::ask_worktree_branch);
+        self.add_action("remove-worktree", Self::ask_remove_worktree);
         self.add_action("import-schemes", |this| this.import_schemes(scheme_import::Source::WindowsTerminal));
         self.add_action("import-iterm-colors", |this| this.import_schemes(scheme_import::Source::Iterm));
         self.add_action("hints", |this| {
@@ -518,7 +518,11 @@ impl Window {
         self.add_action("save-layout", |this| this.ask_layout_name(None));
         self.add_action("refresh-drawer", |this| this.refresh_drawer());
         self.add_subagent_actions();
+        self.add_named_actions();
+    }
 
+    /// The actions given a name: a tab's colour, and a new tab of a profile.
+    fn add_named_actions(self: &Rc<Self>) {
         let colour = gio::SimpleAction::new("tab-colour", Some(glib::VariantTy::STRING));
         colour.connect_activate(glib::clone!(
             #[weak(rename_to = this)]
@@ -541,7 +545,7 @@ impl Window {
             move |_, parameter| {
                 let name = parameter.and_then(|parameter| parameter.str());
                 let directory = this.focused_pane().and_then(|pane| pane.directory());
-                this.open_tab(directory, name, None);
+                this.open_tab(directory.as_deref(), name, None);
             }
         ));
         self.window.add_action(&profile);
@@ -1068,7 +1072,9 @@ pub fn refresh_soon() {
     glib::idle_add_local_once(|| {
         REFRESH_QUEUED.set(false);
         let windows = WINDOWS.with_borrow(Clone::clone);
-        windows.iter().for_each(|window| window.refresh());
+        for window in &windows {
+            window.refresh();
+        }
         save_session(&windows);
     });
 }
@@ -1106,7 +1112,7 @@ pub fn open_first_in(app: &adw::Application, folders: &[PathBuf]) {
             window.open_tab(None, None, None);
         }
         for folder in folders {
-            window.open_tab(Some(folder.clone()), None, None);
+            window.open_tab(Some(folder.as_path()), None, None);
         }
         window.window.present();
         return;
@@ -1121,7 +1127,7 @@ pub fn open_first_in(app: &adw::Application, folders: &[PathBuf]) {
     }
     if let Some(window) = shown_window() {
         for folder in folders {
-            window.open_tab(Some(folder.clone()), None, None);
+            window.open_tab(Some(folder.as_path()), None, None);
         }
     }
 }

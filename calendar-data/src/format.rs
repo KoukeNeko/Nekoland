@@ -58,7 +58,7 @@ fn parse_offset(text: &str) -> Option<i64> {
         '-' => -1,
         _ => return None,
     };
-    let (hours, minutes) = text[1..].split_once(':').unwrap_or((&text[1..], "0"));
+    let (hours, minutes) = text[1..].split_once(':').unwrap_or_else(|| (&text[1..], "0"));
     let (hours, minutes): (i64, i64) = (hours.parse().ok()?, minutes.parse().ok()?);
     Some(sign * (hours * SECONDS_IN_HOUR + minutes * SECONDS_IN_MINUTE))
 }

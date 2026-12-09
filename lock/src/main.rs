@@ -236,13 +236,13 @@ fn finish(result: Result<(), String>) -> i32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Settings sets and takes away the PIN, given on standard input, not in a command line.
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--set-pin"] => {
+    match &args[..] {
+        [flag] if flag == "--set-pin" => {
             let mut pin = String::new();
             let result = std::io::stdin().read_line(&mut pin).map_err(|err| err.to_string()).and_then(|_| pin::set(pin.trim()));
             std::process::exit(finish(result));
         }
-        ["--clear-pin"] => std::process::exit(finish(pin::clear())),
+        [flag] if flag == "--clear-pin" => std::process::exit(finish(pin::clear())),
         _ => {}
     }
     if let [flag, file, width, height, style @ ..] = &args[..] {
@@ -312,27 +312,7 @@ fn main() {
         .insert(event_loop.handle())
         .unwrap_or_else(|err| fail(&err.to_string()));
     if locker.look.playing {
-        let playing = locker.playing.clone();
-        // One connection for every poll, made again only once the bus fails it.
-        std::thread::spawn(move || {
-            let mut bus: Option<zbus::blocking::Connection> = None;
-            loop {
-                if bus.is_none() {
-                    bus = player_bus();
-                }
-                let now = match bus.as_ref().map(read_playing) {
-                    Some(Ok(now)) => now,
-                    Some(Err(err)) => {
-                        eprintln!("nekoland-lock: players: {err}");
-                        bus = None;
-                        None
-                    }
-                    None => None,
-                };
-                *playing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = now;
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
+        poll_players(locker.playing.clone());
     }
     if let Some(at) = locker.look.weather {
         // Asked again as what was kept grows old; never on the thread that draws.
@@ -342,27 +322,86 @@ fn main() {
         });
     }
     if locker.look.fingerprint {
-        let (sender, receiver) = channel::channel();
-        let user = locker.user.clone();
-        std::thread::spawn(move || {
-            if let Err(err) = verify_finger(&user, &sender) {
-                eprintln!("nekoland-lock: no fingerprint: {err}");
-            }
-            let _ = sender.send(Finger::Gone);
-        });
-        let watched = event_loop.handle().insert_source(receiver, |event, _, locker| {
-            if let channel::Event::Msg(finger) = event {
-                locker.fingered(finger);
-            }
-        });
-        if let Err(err) = watched {
-            eprintln!("nekoland-lock: {err}");
-        }
+        watch_finger(&event_loop, locker.user.clone());
     }
     locker.facts = locker.read_facts();
-    // The time, drawn again as its minute changes, and the widgets and notices as they do;
-    // the player as its thread last heard.
-    let mut shown = clock(&locker.look);
+    tick_every_second(&event_loop, clock(&locker.look));
+    while !locker.exit {
+        if let Err(err) = event_loop.dispatch(None, &mut locker) {
+            fail(&err.to_string());
+        }
+    }
+}
+
+fn fail(why: &str) -> ! {
+    eprintln!("nekoland-lock: {why}");
+    std::process::exit(1)
+}
+
+/// Makes the backdrops a screen `width` by `height` points, `pw` by `ph` pixels, does not have
+/// yet: the locked one with its subject, and the sharp one when `sharp` is asked for.
+fn make_backdrops(screen: &mut Screen, look: &Look, (width, height): (u32, u32), (pw, ph): (i32, i32), sharp: bool) {
+    let scale = screen.scale;
+    if screen.locked.is_none() {
+        screen.locked = draw::backdrop(look, pw, ph, true, look.blur).inspect(|surface| {
+            if let Ok(cr) = Context::new(surface) {
+                cr.scale(scale, scale);
+                draw::veil(&cr, look, f64::from(width), f64::from(height));
+            }
+        });
+        screen.subject = draw::subject(look, f64::from(width), f64::from(height), scale);
+    }
+    if sharp && screen.sharp.is_none() {
+        screen.sharp = draw::backdrop(look, pw, ph, false, false);
+    }
+}
+
+/// Asks the players what plays every five seconds on a thread of its own, into `playing`.
+fn poll_players(playing: Arc<Mutex<Option<Playing>>>) {
+    // One connection for every poll, made again only once the bus fails it.
+    std::thread::spawn(move || {
+        let mut bus: Option<zbus::blocking::Connection> = None;
+        loop {
+            if bus.is_none() {
+                bus = player_bus();
+            }
+            let now = match bus.as_ref().map(read_playing) {
+                Some(Ok(now)) => now,
+                Some(Err(err)) => {
+                    eprintln!("nekoland-lock: players: {err}");
+                    bus = None;
+                    None
+                }
+                None => None,
+            };
+            *playing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = now;
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+}
+
+/// Waits for `user`'s finger on a thread of its own, and hands the locker what it hears.
+fn watch_finger(event_loop: &EventLoop<Locker>, user: String) {
+    let (sender, receiver) = channel::channel();
+    std::thread::spawn(move || {
+        if let Err(err) = verify_finger(&user, &sender) {
+            eprintln!("nekoland-lock: no fingerprint: {err}");
+        }
+        let _ = sender.send(Finger::Gone);
+    });
+    let watched = event_loop.handle().insert_source(receiver, |event, _, locker| {
+        if let channel::Event::Msg(finger) = event {
+            locker.fingered(finger);
+        }
+    });
+    if let Err(err) = watched {
+        eprintln!("nekoland-lock: {err}");
+    }
+}
+
+/// The time, drawn again as its minute changes from `shown`, and the widgets and notices as
+/// they do; the player as its thread last heard. The screen dozes once untouched long enough.
+fn tick_every_second(event_loop: &EventLoop<Locker>, mut shown: String) {
     event_loop
         .handle()
         .insert_source(
@@ -384,22 +423,15 @@ fn main() {
             },
         )
         .unwrap_or_else(|err| fail(&err.to_string()));
-    while !locker.exit {
-        if let Err(err) = event_loop.dispatch(None, &mut locker) {
-            fail(&err.to_string());
-        }
-    }
-}
-
-fn fail(why: &str) -> ! {
-    eprintln!("nekoland-lock: {why}");
-    std::process::exit(1)
 }
 
 /// The user's name to show, and how the configuration says the lock looks.
 /// `picked` is a style as Settings offers it: with the clock and the blur it comes with, rather
 /// than those set for the one in use. `locking`, the folder's next picture is shown at the next
 /// lock.
+// Most of it is the one field of the look each setting gives; split, the settings would be
+// read in several places.
+#[allow(clippy::too_many_lines)]
 fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
     let home = std::env::var("HOME").unwrap_or_default();
     let dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -436,9 +468,9 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
     let turning = own.is_none().then(|| folder_wallpaper(&word("lock_wallpaper_folder").replacen('~', &home, 1), locking)).flatten();
     let wallpaper = own
         .map(str::to_string)
-        .or(turning.clone())
+        .or_else(|| turning.clone())
         .or_else(|| config.get("wallpaper").and_then(toml::Value::as_str).map(str::to_string))
-        .or(started.map(str::to_string))
+        .or_else(|| started.map(str::to_string))
         .filter(|_| flag("lock_wallpaper"))
         .and_then(|path| {
             let path = path.replacen('~', &home, 1);
@@ -480,7 +512,7 @@ fn read_look(picked: Option<&str>, locking: bool) -> (String, Look) {
         }
     }
     let at = |key: &str| config.get(key).and_then(shares);
-    let style = match picked.unwrap_or(word("lock_style")) {
+    let style = match picked.unwrap_or_else(|| word("lock_style")) {
         "poster" => Style::Poster,
         "dial" => Style::Dial,
         _ => Style::Quiet,
@@ -1184,19 +1216,9 @@ impl Locker {
         };
         let scale = screen.scale;
         let (pw, ph) = ((f64::from(width) * scale).round() as i32, (f64::from(height) * scale).round() as i32);
-        if screen.locked.is_none() {
-            screen.locked = draw::backdrop(&self.look, pw, ph, true, self.look.blur).inspect(|surface| {
-                if let Ok(cr) = Context::new(surface) {
-                    cr.scale(scale, scale);
-                    draw::veil(&cr, &self.look, f64::from(width), f64::from(height));
-                }
-            });
-            screen.subject = draw::subject(&self.look, f64::from(width), f64::from(height), scale);
-        }
         // Made while the password is checked, so the first frame of lifting has it at hand.
-        if (lifted.is_some() || self.checking.is_some()) && screen.sharp.is_none() {
-            screen.sharp = draw::backdrop(&self.look, pw, ph, false, false);
-        }
+        let sharp = lifted.is_some() || self.checking.is_some();
+        make_backdrops(screen, &self.look, (width, height), (pw, ph), sharp);
         let stride = Format::ARgb32.stride_for_width(pw as u32).unwrap_or(pw * 4);
         let (buffer, canvas) = match self.pool.create_buffer(pw, ph, stride, wl_shm::Format::Argb8888) {
             Ok(made) => made,
@@ -1412,7 +1434,7 @@ impl Locker {
     }
 
     /// Unlocks once what was given is found right, or tells why not.
-    fn when_checked(&mut self, receiver: channel::Channel<Result<(), pam::Failure>>) {
+    fn when_checked(&self, receiver: channel::Channel<Result<(), pam::Failure>>) {
         let watched = self.handle.insert_source(receiver, |event, _, locker| {
             let channel::Event::Msg(result) = event else {
                 return;
@@ -1764,6 +1786,7 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, wl_surface::WlSurface
 const FINGER_TRIES: u32 = 5;
 
 /// What the fingerprint reader says, from its thread.
+#[derive(Clone, Copy)]
 enum Finger {
     /// It waits for a finger.
     Ready,

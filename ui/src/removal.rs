@@ -41,8 +41,8 @@ pub fn launcher(app: &App, offer: &Offer) -> Option<gio::AppInfo> {
             .lines()
             .filter(|path| path.ends_with(".desktop") && path.contains("/applications/"))
             .filter_map(gio::DesktopAppInfo::from_filename)
-            .find(|info| info.should_show())
-            .map(|info| info.upcast())
+            .find(gio::prelude::AppInfoExt::should_show)
+            .map(glib::prelude::Cast::upcast)
     })
 }
 
@@ -103,7 +103,7 @@ fn leftover_names(app: &App, offer: &Offer) -> Vec<String> {
         if let Some(id) = info.id() {
             names.push(id.trim_end_matches(".desktop").to_string());
         }
-        if let Some(class) = info.downcast_ref::<gio::DesktopAppInfo>().and_then(|info| info.startup_wm_class()) {
+        if let Some(class) = info.downcast_ref::<gio::DesktopAppInfo>().and_then(gio::DesktopAppInfo::startup_wm_class) {
             names.push(class.to_string());
         }
     }

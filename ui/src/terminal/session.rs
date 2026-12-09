@@ -92,7 +92,7 @@ impl Session {
         let replies = File::from(master.try_clone()?);
         thread::Builder::new()
             .name("terminal-reader".into())
-            .spawn(move || read_output(reader, replies, shell_pid, events))?;
+            .spawn(move || read_output(reader, replies, shell_pid, &events))?;
 
         let (input, typed) = mpsc::channel();
         let writer = File::from(master.try_clone()?);
@@ -256,7 +256,7 @@ fn read_output(
     mut reader: File,
     mut replies: File,
     shell_pid: i32,
-    events: async_channel::Sender<Event>,
+    events: &async_channel::Sender<Event>,
 ) {
     let mut scanner = Scanner::default();
     let mut buffer = vec![0; READ_CHUNK];

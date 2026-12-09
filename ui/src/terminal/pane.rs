@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     io,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
@@ -337,6 +337,26 @@ impl Pane {
                 }
             }
         ));
+        self.connect_input(&weak);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = events.recv().await {
+                let Some(pane) = weak.upgrade() else {
+                    return;
+                };
+                match event {
+                    Event::Output { bytes, signals } => pane.take_output(&bytes, &signals, &on_event),
+                    Event::Exited => {
+                        pane.state.borrow_mut().end();
+                        on_event(&pane, PaneEvent::Exited);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// The pane's input: a right click, the keys pressed and typed, and a selection copied as it is made.
+    fn connect_input(&self, weak: &Weak<Self>) {
         // A right click focuses the pane, so that the menu's commands act on it; set to copy or paste, it does that
         // instead of opening the menu.
         let click = gtk::GestureClick::builder()
@@ -388,21 +408,6 @@ impl Pane {
                 screen.copy_clipboard_format(vte4::Format::Text);
             }
         });
-        glib::spawn_future_local(async move {
-            while let Ok(event) = events.recv().await {
-                let Some(pane) = weak.upgrade() else {
-                    return;
-                };
-                match event {
-                    Event::Output { bytes, signals } => pane.take_output(&bytes, &signals, &on_event),
-                    Event::Exited => {
-                        pane.state.borrow_mut().end();
-                        on_event(&pane, PaneEvent::Exited);
-                        return;
-                    }
-                }
-            }
-        });
     }
 
     /// What the shell wrote: through the triggers to the screen, and what it signalled into the pane's state.
@@ -438,7 +443,9 @@ impl Pane {
             }
         }
         let mut state = self.state.borrow_mut();
-        signals.iter().for_each(|signal| state.apply(signal));
+        for signal in signals {
+            state.apply(signal);
+        }
         drop(state);
         for fired in &fired {
             events.extend(self.carry_out(fired));

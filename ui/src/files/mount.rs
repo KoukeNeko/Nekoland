@@ -249,7 +249,7 @@ pub fn set_bookmark(server: &Server, present: bool) {
     if present {
         lines.push(line);
     }
-    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let text: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
     if let Err(err) = browse::save_bookmarks(&path, &text) {
         eprintln!("nekoland-files: cannot save {}: {err}", path.display());
     }

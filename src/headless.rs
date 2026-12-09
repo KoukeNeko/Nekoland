@@ -114,76 +114,15 @@ pub(crate) fn renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
 }
 
 pub fn init_headless(
-    event_loop: &mut EventLoop<Nekoland>,
+    event_loop: &EventLoop<Nekoland>,
     state: &mut Nekoland,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let renderer = Rc::new(RefCell::new(renderer()?));
     state.shm_state.update_formats(renderer.borrow().shm_formats());
 
-    let ((width, height), rate) = state
-        .config
-        .wanted_mode(OUTPUT_NAME)
-        .map_or((DEFAULT_SIZE, DEFAULT_RATE), |((width, height), rate)| {
-            ((i32::from(width), i32::from(height)), rate.unwrap_or(DEFAULT_RATE))
-        });
-    let mode = Mode {
-        size: (width, height).into(),
-        refresh: (rate * 1000) as i32,
-    };
-    let output = Output::new(
-        OUTPUT_NAME.to_string(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "Nekoland".into(),
-            model: "Remote".into(),
-            serial_number: "Unknown".into(),
-        },
-    );
-    let _global = output.create_global::<Nekoland>(&state.display_handle);
-    let scale = state.config.scale_of(OUTPUT_NAME).unwrap_or(1.0);
-    crate::text::set_picture_scale(scale);
-    output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
-    output.set_preferred(mode);
-    state.space.map_output(&output, (0, 0));
-
-    // Clients that draw with the GPU hand their buffers over as dmabufs; the software device
-    // has no node to name, and they draw into shared memory then.
-    let node = EGLDevice::device_for_display(renderer.borrow().egl_context().display())
-        .and_then(|device| device.try_get_render_node());
-    if let Ok(Some(node)) = node {
-        let feedback = DmabufFeedbackBuilder::new(node.dev_id(), renderer.borrow().dmabuf_formats()).build()?;
-        // The global lives as long as the compositor does.
-        let _global = state
-            .dmabuf_state
-            .create_global_with_default_feedback::<Nekoland>(&state.display_handle, &feedback);
-        let importer = renderer.clone();
-        state.dmabuf_import = Some(Box::new(move |dmabuf| importer.borrow_mut().import_dmabuf(dmabuf, None).is_ok()));
-    } else {
-        crate::draw_gtk_without_gl();
-    }
-    let snapping = renderer.clone();
-    state.snapshooter = Some(Box::new(move |window, scale| {
-        let mut renderer = snapping.try_borrow_mut().ok()?;
-        crate::motion::snapshot(&mut renderer, window, scale)
-            .inspect_err(|err| warn!("window snapshot: {err}"))
-            .ok()
-            .flatten()
-    }));
-
-    let mut libinput = Libinput::new_with_udev(SunshineDevices);
-    libinput
-        .udev_assign_seat("seat0")
-        .map_err(|()| "libinput could not look for Sunshine's devices")?;
-    event_loop
-        .handle()
-        .insert_source(LibinputInputBackend::new(libinput), |event, _, data| {
-            if let InputEvent::DeviceAdded { device } = &event {
-                data.add_pointer_device(device.clone());
-            }
-            data.process_input_event(event)
-        })
-        .map_err(|err| err.error)?;
+    let (output, mode, scale) = add_output(state);
+    share_buffers(state, &renderer)?;
+    take_sunshine_input(event_loop)?;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -254,6 +193,86 @@ pub fn init_headless(
                 return TimeoutAction::ToDuration(crate::udev::QUIET_REDRAW);
             }
             TimeoutAction::ToDuration(frame(refresh))
+        })
+        .map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// Makes the remote screen, in the mode and at the scale the configuration names for it.
+fn add_output(state: &mut Nekoland) -> (Output, Mode, f64) {
+    let ((width, height), rate) = state
+        .config
+        .wanted_mode(OUTPUT_NAME)
+        .map_or((DEFAULT_SIZE, DEFAULT_RATE), |((width, height), rate)| {
+            ((i32::from(width), i32::from(height)), rate.unwrap_or(DEFAULT_RATE))
+        });
+    let mode = Mode {
+        size: (width, height).into(),
+        refresh: (rate * 1000) as i32,
+    };
+    let output = Output::new(
+        OUTPUT_NAME.to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Nekoland".into(),
+            model: "Remote".into(),
+            serial_number: "Unknown".into(),
+        },
+    );
+    let _global = output.create_global::<Nekoland>(&state.display_handle);
+    let scale = state.config.scale_of(OUTPUT_NAME).unwrap_or(1.0);
+    crate::text::set_picture_scale(scale);
+    output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), Some((0, 0).into()));
+    output.set_preferred(mode);
+    state.space.map_output(&output, (0, 0));
+    (output, mode, scale)
+}
+
+/// Lets clients hand their buffers over to `renderer`, and windows be pictured with it.
+fn share_buffers(
+    state: &mut Nekoland,
+    renderer: &Rc<RefCell<GlesRenderer>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Clients that draw with the GPU hand their buffers over as dmabufs; the software device
+    // has no node to name, and they draw into shared memory then.
+    let node = EGLDevice::device_for_display(renderer.borrow().egl_context().display())
+        .and_then(|device| device.try_get_render_node());
+    if let Ok(Some(node)) = node {
+        let feedback = DmabufFeedbackBuilder::new(node.dev_id(), renderer.borrow().dmabuf_formats()).build()?;
+        // The global lives as long as the compositor does.
+        let _global = state
+            .dmabuf_state
+            .create_global_with_default_feedback::<Nekoland>(&state.display_handle, &feedback);
+        let importer = renderer.clone();
+        state.dmabuf_import = Some(Box::new(move |dmabuf| importer.borrow_mut().import_dmabuf(dmabuf, None).is_ok()));
+    } else {
+        crate::draw_gtk_without_gl();
+    }
+    let snapping = renderer.clone();
+    state.snapshooter = Some(Box::new(move |window, scale| {
+        let mut renderer = snapping.try_borrow_mut().ok()?;
+        crate::motion::snapshot(&mut renderer, window, scale)
+            .inspect_err(|err| warn!("window snapshot: {err}"))
+            .ok()
+            .flatten()
+    }));
+    Ok(())
+}
+
+/// Takes input from the devices Sunshine makes, and from no others.
+fn take_sunshine_input(event_loop: &EventLoop<Nekoland>) -> Result<(), Box<dyn std::error::Error>> {
+    let mut libinput = Libinput::new_with_udev(SunshineDevices);
+    libinput
+        .udev_assign_seat("seat0")
+        .map_err(|()| "libinput could not look for Sunshine's devices")?;
+    event_loop
+        .handle()
+        .insert_source(LibinputInputBackend::new(libinput), |event, _, data| {
+            if let InputEvent::DeviceAdded { device } = &event {
+                data.add_pointer_device(device.clone());
+            }
+            data.process_input_event(event)
         })
         .map_err(|err| err.error)?;
     Ok(())

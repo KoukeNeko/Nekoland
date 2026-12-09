@@ -437,8 +437,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Nekoland {
         use ext_image_copy_capture_frame_v1::{Error, Request};
         match request {
             Request::AttachBuffer { buffer } => *data.buffer.lock().unwrap() = Some(buffer),
-            // The whole picture is copied each time, whatever the client says changed.
-            Request::DamageBuffer { .. } => {}
             Request::Capture => {
                 if data.captured.swap(true, Ordering::Relaxed) {
                     frame.post_error(Error::AlreadyCaptured, "the frame was captured already");
@@ -487,6 +485,8 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Nekoland {
                     .screencopy
                     .retain(|pending| !matches!(&pending.target, Target::Ext(known) if known == frame));
             }
+            // DamageBuffer among them: the whole picture is copied each time, whatever the
+            // client says changed.
             _ => {}
         }
     }

@@ -97,13 +97,13 @@ fn write_if_changed(file: &Path, text: &str) -> std::io::Result<()> {
 /// Runs as one of Claude Code's commands when the program was started for one; whether it was. It prints nothing:
 /// Claude Code would show a status line's output and add a hook's to the conversation.
 pub fn run_as_command() -> bool {
-    let keep: fn(Value) = match std::env::args().nth(1).as_deref() {
+    let keep: fn(&Value) = match std::env::args().nth(1).as_deref() {
         Some(STATUSLINE_FLAG) => keep_status_line,
         Some(HOOK_FLAG) => keep_hook,
         _ => return false,
     };
     if let Some(input) = read_input() {
-        keep(input);
+        keep(&input);
     }
     true
 }
@@ -115,7 +115,7 @@ fn read_input() -> Option<Value> {
     values.next()?.ok()
 }
 
-fn keep_status_line(value: Value) {
+fn keep_status_line(value: &Value) {
     let file = std::env::var(SESSION_VAR).ok().and_then(|session| session_file(&session, LINE_EXTENSION));
     if let Some(file) = file {
         report_failure(&file, write_whole(&file, &value.to_string()));
@@ -127,12 +127,12 @@ fn keep_status_line(value: Value) {
     }
 }
 
-fn keep_hook(input: Value) {
+fn keep_hook(input: &Value) {
     let Some(file) = std::env::var(SESSION_VAR).ok().and_then(|session| session_file(&session, HOOK_EXTENSION)) else {
         return;
     };
     let old = std::fs::read_to_string(&file).ok();
-    if let Some(record) = hook_record(&input, old.as_deref()) {
+    if let Some(record) = hook_record(input, old.as_deref()) {
         report_failure(&file, write_if_changed(&file, &record));
     }
 }
@@ -284,7 +284,8 @@ pub fn read_usage(session: &str) -> Option<Usage> {
     let transcript = hook.as_ref().and_then(hook_transcript);
     let turn = transcript.as_deref().and_then(read_tail).and_then(|(tail, cut)| last_turn(&tail, cut));
     let answered = turn.map(|turn| (turn, transcript.as_deref().and_then(modified)));
-    let mut usage = combine(line, hook.as_ref().and_then(|hook| text_at(hook, "session_id")), answered);
+    let session = hook.as_ref().and_then(|hook| text_at(hook, "session_id"));
+    let mut usage = combine(line, session.as_deref(), answered);
     usage.transcript = transcript.or(usage.transcript);
     usage.model = usage.model.or_else(|| hook.as_ref().and_then(|hook| text_at(hook, "model")).map(|id| model_name(&id)));
     Some(usage)
@@ -300,8 +301,8 @@ struct Line {
 /// The context comes from the newer of the status line and the transcript; what only the status line knows (cost,
 /// time, lines, totals) is kept from its last run. A status line of another session than the hooks follow is the
 /// pane's history, and left out.
-fn combine(line: Option<Line>, session: Option<String>, turn: Option<(Turn, Option<SystemTime>)>) -> Usage {
-    let line = line.filter(|line| session.is_none() || line.session.is_none() || line.session == session);
+fn combine(line: Option<Line>, session: Option<&str>, turn: Option<(Turn, Option<SystemTime>)>) -> Usage {
+    let line = line.filter(|line| session.is_none() || line.session.is_none() || line.session.as_deref() == session);
     let line_at = line.as_ref().and_then(|line| line.at);
     let mut usage = line.map(|line| line.usage).unwrap_or_default();
     if let Some((turn, at)) = turn {
@@ -604,9 +605,9 @@ mod tests {
             at: Some(then),
         };
         let turn = Turn { model: "claude-opus-4-1".into(), input: 500, ..Turn::default() };
-        let usage = combine(Some(line()), Some("a".into()), Some((turn.clone(), Some(later))));
+        let usage = combine(Some(line()), Some("a"), Some((turn, Some(later))));
         assert_eq!((usage.context, usage.cost), (Some(50.0), Some(1.0)));
-        let usage = combine(Some(line()), Some("b".into()), None);
+        let usage = combine(Some(line()), Some("b"), None);
         assert_eq!(usage, Usage::default(), "another session's status line is history");
     }
 

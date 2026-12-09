@@ -621,7 +621,7 @@ impl ClockPanel {
             return;
         };
 
-        self.draw_header(&cr, &colors, shown);
+        Self::draw_header(&cr, &colors, shown);
         for well in [layout.grid_well, layout.events_well, layout.footer_well] {
             draw_well(&cr, &colors, well, f64::from(radius::WELL));
         }
@@ -679,7 +679,7 @@ impl ClockPanel {
                         Part::Edit(_) => "編輯",
                         Part::Join(_) => "開啟連結",
                         Part::Delete(_) => "刪除",
-                        Part::ConfirmAll(at) => self.confirm_all_label(agenda, &layout, *at),
+                        Part::ConfirmAll(at) => Self::confirm_all_label(agenda, &layout, *at),
                         Part::ConfirmThis(_) => "只刪除這次",
                         _ => "取消",
                     };
@@ -696,7 +696,7 @@ impl ClockPanel {
         self.picture = text::picture(surface);
     }
 
-    fn confirm_all_label(&self, agenda: &Agenda, layout: &Layout, at: usize) -> &'static str {
+    fn confirm_all_label(agenda: &Agenda, layout: &Layout, at: usize) -> &'static str {
         let repeats = layout.entries.get(at).is_some_and(|(entry, _)| {
             matches!(entry, Entry::Event { index, .. } if agenda.events()[*index].repeat != Repeat::Never)
         });
@@ -707,7 +707,7 @@ impl ClockPanel {
         }
     }
 
-    fn draw_header(&self, cr: &Context, colors: &Colors, shown: &Shown) {
+    fn draw_header(cr: &Context, colors: &Colors, shown: &Shown) {
         let title = font("Bold", 13.0);
         let center = f64::from(PADDING + HEADER_HEIGHT / 2);
         show_text(

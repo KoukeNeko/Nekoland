@@ -273,10 +273,11 @@ vte-terminal { padding: 8px 12px; }
 
 /// The bar down a row of the sidebar in the colour the user gave its tab.
 fn tab_colour_css() -> String {
-    page::TAB_COLOURS
-        .iter()
-        .map(|(id, _, hex)| format!(".term-colour-{id} {{ background: {hex}; }}\n"))
-        .collect()
+    use std::fmt::Write as _;
+    page::TAB_COLOURS.iter().fold(String::new(), |mut css, (id, _, hex)| {
+        let _ = writeln!(css, ".term-colour-{id} {{ background: {hex}; }}");
+        css
+    })
 }
 
 /// The corners, by radius.rs: the pieces have the inner radius, and what holds one is rounder
@@ -339,7 +340,7 @@ fn add_app_actions(app: &adw::Application) {
 
     let show_tab = gio::SimpleAction::new("show-tab", Some(glib::VariantTy::UINT64));
     show_tab.connect_activate(|_, parameter| {
-        if let Some(id) = parameter.and_then(|parameter| parameter.get::<u64>()) {
+        if let Some(id) = parameter.and_then(glib::Variant::get::<u64>) {
             window::show_page(id);
         }
     });
@@ -481,13 +482,13 @@ fn connect_app(app: &adw::Application) {
         }
     });
     app.connect_open(|app, files, _| {
-        let folders: Vec<_> = files.iter().filter_map(|file| file.path()).collect();
+        let folders: Vec<_> = files.iter().filter_map(gio::prelude::FileExt::path).collect();
         let Some(window) = window::shown_window() else {
             window::open_first_in(app, &folders);
             return;
         };
         for folder in folders {
-            window.open_tab(Some(folder), None, None);
+            window.open_tab(Some(&folder), None, None);
         }
         window.window.present();
     });

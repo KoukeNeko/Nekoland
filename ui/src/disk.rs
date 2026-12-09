@@ -129,39 +129,13 @@ impl Window {
         let places = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let recent = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let choose = gtk::Button::builder().label("選擇檔案夾…").css_classes(["flat"]).build();
-        let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        sidebar_box.append(&heading("位置"));
-        sidebar_box.append(&places);
-        sidebar_box.append(&choose);
-        sidebar_box.append(&heading("最近的掃描"));
-        sidebar_box.append(&recent);
-        let sidebar_view = adw::ToolbarView::new();
-        sidebar_view.add_top_bar(&adw::HeaderBar::new());
-        sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(&sidebar_box).vexpand(true).build()));
-        let sidebar = adw::NavigationPage::builder().title("磁碟用量").child(&sidebar_view).build();
+        let sidebar = sidebar_page(&places, &recent, &choose);
 
         let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("上一頁").sensitive(false).build();
         let forward = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text("下一頁").sensitive(false).build();
         let rescan = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("重新掃描").visible(false).build();
         let pile_button = gtk::Button::builder().label("清理清單").visible(false).build();
-        let menu_model = gio::Menu::new();
-        let scans = gio::Menu::new();
-        scans.append(Some("開啟掃描檔…"), Some("win.open-scan"));
-        scans.append(Some("儲存掃描檔…"), Some("win.save-scan"));
-        scans.append(Some("與先前的掃描比較…"), Some("win.compare"));
-        menu_model.append_section(None, &scans);
-        let view = gio::Menu::new();
-        view.append(Some("矩形樹狀圖"), Some("win.treemap"));
-        view.append(Some("顯示可用空間"), Some("win.show-free"));
-        view.append(Some("排除的位置…"), Some("win.excluded"));
-        menu_model.append_section(None, &view);
-        let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu_model).build();
-        let header = adw::HeaderBar::new();
-        header.pack_start(&back);
-        header.pack_start(&forward);
-        header.pack_end(&menu_button);
-        header.pack_end(&pile_button);
-        header.pack_end(&rescan);
+        let header = header_bar(&back, &forward, &rescan, &pile_button);
 
         let empty = adw::StatusPage::builder()
             .icon_name("drive-harddisk-symbolic")
@@ -174,101 +148,27 @@ impl Window {
             .css_classes(["dim-label"])
             .build();
         let stop = gtk::Button::builder().label("停止").halign(gtk::Align::Center).css_classes(["pill"]).build();
-        let scanning = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .valign(gtk::Align::Center)
-            .halign(gtk::Align::Center)
-            .build();
-        scanning.append(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build());
-        scanning.append(&scanning_count);
-        scanning.append(&scanning_at);
-        scanning.append(&stop);
+        let scanning = scanning_page(&scanning_count, &scanning_at, &stop);
 
         let banner = adw::Banner::new("");
         let crumbs = gtk::Box::builder().spacing(2).margin_start(12).margin_end(12).margin_top(6).build();
         let chart = gtk::DrawingArea::builder().hexpand(true).vexpand(true).width_request(360).build();
-        let chart_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        chart_box.append(&crumbs);
-        chart_box.append(&chart);
 
         let search = gtk::SearchEntry::builder().placeholder_text("搜尋").hexpand(true).build();
         let whole_scan = gtk::CheckButton::builder().label("整個掃描").build();
         let kind_filter = gtk::DropDown::from_strings(&["所有種類", "檔案夾", "檔案"]);
         let size_filter = gtk::DropDown::from_strings(&["任何大小", "1 MB 以上", "100 MB 以上", "1 GB 以上"]);
-        let filters = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).margin_top(8).build();
-        filters.append(&search);
-        filters.append(&whole_scan);
-        let filters_two = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).build();
-        filters_two.append(&kind_filter);
-        filters_two.append(&size_filter);
-        let columns = gtk::Box::builder().margin_start(8).margin_end(8).css_classes(["dk-columns"]).build();
-        let mut sort_buttons = Vec::new();
-        for (sort, title, grow) in [(Sort::Name, "名稱", true), (Sort::Modified, "修改日期", false), (Sort::Size, "大小", false)] {
-            let button = gtk::Button::builder().label(title).hexpand(grow).css_classes(["flat", "dk-column"]).build();
-            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                label.set_xalign(if grow { 0.0 } else { 1.0 });
-            }
-            if !grow {
-                button.set_width_request(if sort == Sort::Size { 120 } else { 110 });
-            }
-            columns.append(&button);
-            sort_buttons.push((sort, button));
-        }
         let list = gtk::ListBox::builder().css_classes(["dk-list"]).build();
-        let list_scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
-        let inspector = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(8)
-            .margin_bottom(12)
-            .build();
-        let side = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        side.append(&filters);
-        side.append(&filters_two);
-        side.append(&columns);
-        side.append(&list_scroll);
-        side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        side.append(&inspector);
-        side.set_width_request(420);
-        let paned = gtk::Paned::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .start_child(&chart_box)
-            .end_child(&side)
-            .resize_end_child(false)
-            .shrink_end_child(false)
-            .build();
-        let result = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        result.append(&banner);
-        result.append(&paned);
+        let inspector = inspector_box();
+        let (side, sort_buttons) = side_panel((&search, &whole_scan), (&kind_filter, &size_filter), &list, &inspector);
+        let result = result_page(&banner, &crumbs, &chart, &side);
 
         let stack = gtk::Stack::new();
         stack.add_named(&empty, Some("empty"));
         stack.add_named(&scanning, Some("scanning"));
         stack.add_named(&result, Some("result"));
-        let content_view = adw::ToolbarView::new();
-        content_view.add_top_bar(&header);
-        content_view.set_content(Some(&stack));
-        let content = adw::NavigationPage::builder().title("磁碟用量").child(&content_view).build();
-        let split = adw::NavigationSplitView::builder().sidebar(&sidebar).content(&content).build();
-        split::sidebar(&split, "disk");
-        window.set_content(Some(&split));
-
-        let item_menu = gio::Menu::new();
-        let first = gio::Menu::new();
-        first.append(Some("快速查看"), Some("win.quick-look"));
-        first.append(Some("在「檔案」中顯示"), Some("win.reveal"));
-        first.append(Some("複製路徑"), Some("win.copy-path"));
-        item_menu.append_section(None, &first);
-        let last = gio::Menu::new();
-        last.append(Some("加入清理清單"), Some("win.pile"));
-        last.append(Some("丟到垃圾桶"), Some("win.trash"));
-        item_menu.append_section(None, &last);
-        let menu = gtk::PopoverMenu::from_model(Some(&item_menu));
-        menu.set_has_arrow(false);
-        menu.set_parent(&window);
+        split_view(&window, &sidebar, &header, &stack);
+        let menu = item_menu(&window);
 
         let win = Rc::new(Window {
             window,
@@ -369,12 +269,22 @@ impl Window {
                 win.step(false);
             }
         });
-        let found = me.clone();
+        let found = me;
         self.pile_button.connect_clicked(move |_| {
             if let Some(win) = found() {
                 win.show_pile();
             }
         });
+        self.connect_list();
+        self.connect_chart();
+    }
+
+    /// Wires the list beside the chart: its sorting, its filters, and choosing, opening and
+    /// asking for the menu of what it lists.
+    fn connect_list(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let me = move || weak.upgrade();
+
         for (sort, button) in &self.sort_buttons {
             let (found, sort) = (me.clone(), *sort);
             button.connect_clicked(move |_| {
@@ -434,7 +344,7 @@ impl Window {
         });
         self.list.add_controller(list_click);
         let keys = gtk::EventControllerKey::new();
-        let found = me.clone();
+        let found = me;
         keys.connect_key_pressed(move |_, key, _, _| {
             let Some(win) = found() else { return glib::Propagation::Proceed };
             if key == gdk::Key::space && !win.search.has_focus() {
@@ -444,6 +354,13 @@ impl Window {
             glib::Propagation::Proceed
         });
         self.list.add_controller(keys);
+    }
+
+    /// Wires the chart: drawing it, pointing at and clicking what is in it, and a folder
+    /// dropped on the window, which is scanned.
+    fn connect_chart(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let me = move || weak.upgrade();
 
         let found = me.clone();
         self.chart.set_draw_func(move |area, cr, width, height| {
@@ -502,7 +419,7 @@ impl Window {
         self.chart.add_controller(click);
 
         let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
-        let found = me.clone();
+        let found = me;
         drop.connect_drop(move |_, value, _, _| {
             let Some(win) = found() else { return false };
             let Some(path) = value.get::<gio::File>().ok().and_then(|file| file.path()) else { return false };
@@ -527,10 +444,10 @@ impl Window {
             });
             self.window.add_action(&action);
         };
-        add("open-scan", Box::new(|win| win.choose_scan_file()));
-        add("save-scan", Box::new(|win| win.save_scan()));
-        add("compare", Box::new(|win| win.compare()));
-        add("excluded", Box::new(|win| win.show_excluded()));
+        add("open-scan", Box::new(Window::choose_scan_file));
+        add("save-scan", Box::new(Window::save_scan));
+        add("compare", Box::new(Window::compare));
+        add("excluded", Box::new(Window::show_excluded));
         add("quick-look", Box::new(|win| win.quick_look()));
         add("reveal", Box::new(|win| win.with_chosen(show_in_files)));
         add(
@@ -552,7 +469,7 @@ impl Window {
             "trash",
             Box::new(|win| {
                 if let Some(id) = win.chosen.get() {
-                    win.trash(vec![id]);
+                    win.trash(&[id]);
                 }
             }),
         );
@@ -759,7 +676,7 @@ impl Window {
 
     fn save_scan(self: &Rc<Self>) {
         let Some((name, scanned)) = self.tree.borrow().as_ref().map(|tree| {
-            let name = tree.root.file_name().map_or("root".into(), |name| name.to_string_lossy().into_owned());
+            let name = tree.root.file_name().map_or_else(|| "root".into(), |name| name.to_string_lossy().into_owned());
             (name, tree.scanned)
         }) else {
             return;
@@ -969,7 +886,7 @@ impl Window {
         }
         let tree = self.tree.borrow();
         let Some(tree) = tree.as_ref() else { return };
-        let item = self.hovered.get().or(self.chosen.get().map(Item::Node)).unwrap_or(Item::Node(self.focus.get()));
+        let item = self.hovered.get().or_else(|| self.chosen.get().map(Item::Node)).unwrap_or_else(|| Item::Node(self.focus.get()));
         let Item::Node(id) = item else {
             let (free, total) = tree.free.unwrap_or_default();
             self.inspector.append(&title_label("可用空間"));
@@ -1008,6 +925,8 @@ impl Window {
 
     /// What is under `(x, y)` on the chart: an item, the sunburst's middle as Some(None), or
     /// None.
+    // The middle is a third answer only the sunburst has, as `chart::wedge_at` gives it.
+    #[allow(clippy::option_option)]
     fn item_at(&self, x: f64, y: f64) -> Option<Option<Item>> {
         let (width, height) = (self.chart.width() as f64, self.chart.height() as f64);
         if self.prefs.borrow().treemap {
@@ -1116,7 +1035,7 @@ impl Window {
                     win.show_pile_button();
                     group.remove(&shown);
                     if win.pile.borrow().is_empty() {
-                        if let Some(dialog) = closer.borrow().as_ref().and_then(|dialog| dialog.upgrade()) {
+                        if let Some(dialog) = closer.borrow().as_ref().and_then(glib::WeakRef::upgrade) {
                             dialog.close();
                         }
                     }
@@ -1146,7 +1065,7 @@ impl Window {
                 if let Some(win) = weak.upgrade() {
                     dialog.close();
                     let pile = win.pile.borrow().clone();
-                    win.trash(pile);
+                    win.trash(&pile);
                 }
             }
         ));
@@ -1154,7 +1073,7 @@ impl Window {
     }
 
     /// Puts each item in the trash, takes it out of the scan, and tells what could not be.
-    fn trash(&self, ids: Vec<usize>) {
+    fn trash(&self, ids: &[usize]) {
         let paths: Vec<(usize, PathBuf)> = {
             let tree = self.tree.borrow();
             let Some(tree) = tree.as_ref() else { return };
@@ -1199,7 +1118,7 @@ impl Window {
         }
         let file = gio::File::for_path(&path);
         let info = file.query_info("standard::content-type,standard::icon", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).ok();
-        let content_type = info.as_ref().and_then(|info| info.content_type()).map(|kind| kind.to_string()).unwrap_or_default();
+        let content_type = info.as_ref().and_then(gio::FileInfo::content_type).map(|kind| kind.to_string()).unwrap_or_default();
         let body: gtk::Widget = if content_type.starts_with("image/") {
             gtk::Picture::builder().file(&file).content_fit(gtk::ContentFit::Contain).hexpand(true).vexpand(true).build().upcast()
         } else if gio::content_type_is_a(&content_type, "text/plain") {
@@ -1215,7 +1134,7 @@ impl Window {
             gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build().upcast()
         } else {
             let icon = gtk::Image::builder().pixel_size(128).build();
-            if let Some(gicon) = info.as_ref().and_then(|info| info.icon()) {
+            if let Some(gicon) = info.as_ref().and_then(gio::FileInfo::icon) {
                 icon.set_from_gicon(&gicon);
             }
             let about = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).valign(gtk::Align::Center).vexpand(true).build();
@@ -1252,7 +1171,7 @@ impl Window {
         let fill: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
         let weak = Rc::downgrade(self);
         let refill = {
-            let (rows, shown, fill) = (rows.clone(), shown.clone(), fill.clone());
+            let (rows, shown, fill) = (rows, shown, fill.clone());
             move || {
                 let Some(win) = weak.upgrade() else { return };
                 for row in shown.take() {
@@ -1400,6 +1319,156 @@ fn heading(title: &str) -> gtk::Label {
         .build()
 }
 
+/// The sidebar: the places to scan, a button to choose another folder, and the scans kept.
+fn sidebar_page(places: &gtk::ListBox, recent: &gtk::ListBox, choose: &gtk::Button) -> adw::NavigationPage {
+    let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_box.append(&heading("位置"));
+    sidebar_box.append(places);
+    sidebar_box.append(choose);
+    sidebar_box.append(&heading("最近的掃描"));
+    sidebar_box.append(recent);
+    let sidebar_view = adw::ToolbarView::new();
+    sidebar_view.add_top_bar(&adw::HeaderBar::new());
+    sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(&sidebar_box).vexpand(true).build()));
+    adw::NavigationPage::builder().title("磁碟用量").child(&sidebar_view).build()
+}
+
+/// The header bar over a scan, with its buttons and the window's menu.
+fn header_bar(back: &gtk::Button, forward: &gtk::Button, rescan: &gtk::Button, pile_button: &gtk::Button) -> adw::HeaderBar {
+    let menu_model = gio::Menu::new();
+    let scans = gio::Menu::new();
+    scans.append(Some("開啟掃描檔…"), Some("win.open-scan"));
+    scans.append(Some("儲存掃描檔…"), Some("win.save-scan"));
+    scans.append(Some("與先前的掃描比較…"), Some("win.compare"));
+    menu_model.append_section(None, &scans);
+    let view = gio::Menu::new();
+    view.append(Some("矩形樹狀圖"), Some("win.treemap"));
+    view.append(Some("顯示可用空間"), Some("win.show-free"));
+    view.append(Some("排除的位置…"), Some("win.excluded"));
+    menu_model.append_section(None, &view);
+    let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu_model).build();
+    let header = adw::HeaderBar::new();
+    header.pack_start(back);
+    header.pack_start(forward);
+    header.pack_end(&menu_button);
+    header.pack_end(pile_button);
+    header.pack_end(rescan);
+    header
+}
+
+/// What shows while a scan runs: a spinner, how much it has found, where it is and a stop button.
+fn scanning_page(scanning_count: &gtk::Label, scanning_at: &gtk::Label, stop: &gtk::Button) -> gtk::Box {
+    let scanning = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .build();
+    scanning.append(&gtk::Spinner::builder().spinning(true).width_request(32).height_request(32).build());
+    scanning.append(scanning_count);
+    scanning.append(scanning_at);
+    scanning.append(stop);
+    scanning
+}
+
+/// The list beside the chart: its filters, the column heads that sort it, and the inspector
+/// under it. The column heads come back with the sort each chooses.
+fn side_panel(
+    (search, whole_scan): (&gtk::SearchEntry, &gtk::CheckButton),
+    (kind_filter, size_filter): (&gtk::DropDown, &gtk::DropDown),
+    list: &gtk::ListBox,
+    inspector: &gtk::Box,
+) -> (gtk::Box, Vec<(Sort, gtk::Button)>) {
+    let filters = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).margin_top(8).build();
+    filters.append(search);
+    filters.append(whole_scan);
+    let filters_two = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).build();
+    filters_two.append(kind_filter);
+    filters_two.append(size_filter);
+    let columns = gtk::Box::builder().margin_start(8).margin_end(8).css_classes(["dk-columns"]).build();
+    let mut sort_buttons = Vec::new();
+    for (sort, title, grow) in [(Sort::Name, "名稱", true), (Sort::Modified, "修改日期", false), (Sort::Size, "大小", false)] {
+        let button = gtk::Button::builder().label(title).hexpand(grow).css_classes(["flat", "dk-column"]).build();
+        if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+            label.set_xalign(if grow { 0.0 } else { 1.0 });
+        }
+        if !grow {
+            button.set_width_request(if sort == Sort::Size { 120 } else { 110 });
+        }
+        columns.append(&button);
+        sort_buttons.push((sort, button));
+    }
+    let list_scroll = gtk::ScrolledWindow::builder().child(list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let side = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    side.append(&filters);
+    side.append(&filters_two);
+    side.append(&columns);
+    side.append(&list_scroll);
+    side.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    side.append(inspector);
+    side.set_width_request(420);
+    (side, sort_buttons)
+}
+
+/// The box under the list that says what the chosen or pointed-at item is.
+fn inspector_box() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_top(8)
+        .margin_bottom(12)
+        .build()
+}
+
+/// Puts `sidebar` beside `stack` under `header` as `window`'s content.
+fn split_view(window: &adw::ApplicationWindow, sidebar: &adw::NavigationPage, header: &adw::HeaderBar, stack: &gtk::Stack) {
+    let content_view = adw::ToolbarView::new();
+    content_view.add_top_bar(header);
+    content_view.set_content(Some(stack));
+    let content = adw::NavigationPage::builder().title("磁碟用量").child(&content_view).build();
+    let split = adw::NavigationSplitView::builder().sidebar(sidebar).content(&content).build();
+    split::sidebar(&split, "disk");
+    window.set_content(Some(&split));
+}
+
+/// A scan's page: the banner over the chart with its crumbs, beside `side`.
+fn result_page(banner: &adw::Banner, crumbs: &gtk::Box, chart: &gtk::DrawingArea, side: &gtk::Box) -> gtk::Box {
+    let chart_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    chart_box.append(crumbs);
+    chart_box.append(chart);
+    let paned = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .start_child(&chart_box)
+        .end_child(side)
+        .resize_end_child(false)
+        .shrink_end_child(false)
+        .build();
+    let result = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    result.append(banner);
+    result.append(&paned);
+    result
+}
+
+/// The menu an item's secondary click opens, on `window`.
+fn item_menu(window: &adw::ApplicationWindow) -> gtk::PopoverMenu {
+    let item_menu = gio::Menu::new();
+    let first = gio::Menu::new();
+    first.append(Some("快速查看"), Some("win.quick-look"));
+    first.append(Some("在「檔案」中顯示"), Some("win.reveal"));
+    first.append(Some("複製路徑"), Some("win.copy-path"));
+    item_menu.append_section(None, &first);
+    let last = gio::Menu::new();
+    last.append(Some("加入清理清單"), Some("win.pile"));
+    last.append(Some("丟到垃圾桶"), Some("win.trash"));
+    item_menu.append_section(None, &last);
+    let menu = gtk::PopoverMenu::from_model(Some(&item_menu));
+    menu.set_has_arrow(false);
+    menu.set_parent(window);
+    menu
+}
+
 fn title_label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
@@ -1491,13 +1560,13 @@ fn main() -> glib::ExitCode {
     });
     let windows: Rc<RefCell<Vec<Rc<Window>>>> = Rc::default();
     let open = {
-        let windows = windows.clone();
+        let windows = windows;
         move |app: &adw::Application| -> Rc<Window> {
             let win = Window::open(app);
             let go_to = gio::SimpleAction::new("go-to", Some(glib::VariantTy::UINT64));
             let weak = Rc::downgrade(&win);
             go_to.connect_activate(move |_, id| {
-                if let (Some(win), Some(id)) = (weak.upgrade(), id.and_then(|id| id.get::<u64>())) {
+                if let (Some(win), Some(id)) = (weak.upgrade(), id.and_then(glib::Variant::get::<u64>)) {
                     win.go_to(id as usize);
                 }
             });

@@ -474,7 +474,7 @@ impl State {
         for (index, link) in links.iter().enumerate() {
             let key = format!("link:{}", link.name);
             let alias =
-                self.alias(&key).or(Some(link.keyword.as_str()).filter(|keyword| !keyword.is_empty()));
+                self.alias(&key).or_else(|| Some(link.keyword.as_str()).filter(|keyword| !keyword.is_empty()));
             if let Some(score) = score(&typed, &link.name, &link.url, alias) {
                 let found = Found::new(&link.name, Target::Quicklink(index, None))
                     .icon(Some("web-browser".into()))
@@ -490,7 +490,7 @@ impl State {
             if !files.is_empty() {
                 found.push(Found::header("檔案"));
                 for (path, folder) in files {
-                    found.push(self.file_found(path, folder));
+                    found.push(Self::file_found(&path, folder));
                 }
             }
         }
@@ -522,11 +522,11 @@ impl State {
         found
     }
 
-    fn file_found(&self, path: PathBuf, folder: bool) -> Found {
+    fn file_found(path: &Path, folder: bool) -> Found {
         let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
         let place = path.parent().map(tilde).unwrap_or_default();
-        let mut found = Found::new(name, Target::File(path.clone())).subtitle(place);
-        found.icon = Some(file_icon(&path, folder).join("\n"));
+        let mut found = Found::new(name, Target::File(path.to_path_buf())).subtitle(place);
+        found.icon = Some(file_icon(path, folder).join("\n"));
         found
     }
 
@@ -569,33 +569,10 @@ impl State {
                 }
                 files::matching(&self.files, &typed, VIEW_MOST)
                     .into_iter()
-                    .map(|(path, folder)| self.file_found(path, folder))
+                    .map(|(path, folder)| Self::file_found(&path, folder))
                     .collect()
             }
-            View::Snippets => {
-                let mut found: Vec<Found> = self
-                    .store
-                    .snippets
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, snippet)| {
-                        matches(&snippet.name) || matches(&snippet.text) || matches(&snippet.keyword)
-                    })
-                    .map(|(index, snippet)| {
-                        Found::new(&snippet.name, Target::Snippet(index))
-                            .subtitle(first_line(&snippet.text))
-                            .accessory(&snippet.keyword)
-                            .icon(Some("text-editor".into()))
-                    })
-                    .collect();
-                if found.is_empty() && typed.is_empty() {
-                    found.push(
-                        Found::new("建立文字片段", Target::Create(Does::NewSnippet))
-                            .icon(Some("text-editor".into())),
-                    );
-                }
-                found
-            }
+            View::Snippets => self.snippet_items(&typed, &matches),
             View::Quicklinks => self
                 .store
                 .quicklinks()
@@ -609,27 +586,7 @@ impl State {
                         .icon(Some("web-browser".into()))
                 })
                 .collect(),
-            View::Notes => {
-                let mut found: Vec<Found> = self
-                    .store
-                    .notes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, note)| matches(&note.text))
-                    .map(|(index, note)| {
-                        Found::new(first_line(&note.text), Target::Note(index))
-                            .accessory(ago(note.changed))
-                            .icon(Some("x-office-document".into()))
-                    })
-                    .collect();
-                if found.is_empty() && typed.is_empty() {
-                    found.push(
-                        Found::new("新增筆記", Target::Create(Does::NewNote))
-                            .icon(Some("x-office-document".into())),
-                    );
-                }
-                found
-            }
+            View::Notes => self.note_items(&typed, &matches),
             View::Windows => self
                 .windows
                 .iter()
@@ -650,6 +607,55 @@ impl State {
                 })
                 .collect(),
         }
+    }
+
+    /// The snippets view's items: the snippets that match, or a row to make the first.
+    fn snippet_items(&self, typed: &str, matches: &dyn Fn(&str) -> bool) -> Vec<Found> {
+        let mut found: Vec<Found> = self
+            .store
+            .snippets
+            .iter()
+            .enumerate()
+            .filter(|(_, snippet)| {
+                matches(&snippet.name) || matches(&snippet.text) || matches(&snippet.keyword)
+            })
+            .map(|(index, snippet)| {
+                Found::new(&snippet.name, Target::Snippet(index))
+                    .subtitle(first_line(&snippet.text))
+                    .accessory(&snippet.keyword)
+                    .icon(Some("text-editor".into()))
+            })
+            .collect();
+        if found.is_empty() && typed.is_empty() {
+            found.push(
+                Found::new("建立文字片段", Target::Create(Does::NewSnippet))
+                    .icon(Some("text-editor".into())),
+            );
+        }
+        found
+    }
+
+    /// The notes view's items: the notes that match, or a row to write the first.
+    fn note_items(&self, typed: &str, matches: &dyn Fn(&str) -> bool) -> Vec<Found> {
+        let mut found: Vec<Found> = self
+            .store
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(_, note)| matches(&note.text))
+            .map(|(index, note)| {
+                Found::new(first_line(&note.text), Target::Note(index))
+                    .accessory(ago(note.changed))
+                    .icon(Some("x-office-document".into()))
+            })
+            .collect();
+        if found.is_empty() && typed.is_empty() {
+            found.push(
+                Found::new("新增筆記", Target::Create(Does::NewNote))
+                    .icon(Some("x-office-document".into())),
+            );
+        }
+        found
     }
 
     /// The application a window belongs to, by its application ID.
@@ -690,9 +696,10 @@ impl State {
             };
             let x = if kind == "cell" { INSET + column as f32 * cell } else { INSET };
             let icon = match self.found[index].icon.clone() {
-                Some(app) if app.starts_with("app:") => {
-                    app[4..].parse().map_or(self.no_icon.clone(), |app| self.app_image(app))
-                }
+                Some(app) if app.starts_with("app:") => match app[4..].parse() {
+                    Ok(app) => self.app_image(app),
+                    Err(_) => self.no_icon.clone(),
+                },
                 Some(names) => self.image(&names.lines().map(String::from).collect::<Vec<_>>()),
                 None => match self.found[index].target {
                     Target::App(app) => self.app_image(app),
@@ -737,7 +744,7 @@ impl State {
         self.chose(current);
     }
 
-    fn show_form(&mut self, ui: &Launcher, form: &Form) {
+    fn show_form(&self, ui: &Launcher, form: &Form) {
         ui.set_form(true);
         ui.set_form_error("".into());
         ui.set_actions(ModelRc::default());
@@ -937,7 +944,7 @@ impl State {
         }
     }
 
-    fn quit(&self) {
+    fn quit() {
         let _ = slint::quit_event_loop();
     }
 
@@ -996,15 +1003,15 @@ impl State {
         match command.does {
             Does::Run(arguments) => {
                 spawn(arguments[0], &arguments[1..]);
-                self.quit();
+                Self::quit();
             }
             Does::Message(message) => {
                 msg(message);
-                self.quit();
+                Self::quit();
             }
             Does::Window(action) => {
                 msg(&format!("after-launcher window {action}"));
-                self.quit();
+                Self::quit();
             }
             Does::Open(view) => self.open_view(view),
             Does::DarkMode => {
@@ -1014,7 +1021,7 @@ impl State {
                     .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("dark"));
                 let scheme = if dark { "default" } else { "prefer-dark" };
                 spawn("gsettings", &["set", "org.gnome.desktop.interface", "color-scheme", scheme]);
-                self.quit();
+                Self::quit();
             }
             Does::ClearClipboard => {
                 self.clipboard = store::clipboard();
@@ -1022,7 +1029,7 @@ impl State {
             }
             Does::SearchMenus => {
                 msg("after-launcher menu-search ");
-                self.quit();
+                Self::quit();
             }
             Does::NewSnippet => self.open_form(Form::Snippet(None)),
             Does::NewQuicklink => self.open_form(Form::Quicklink(None)),
@@ -1073,29 +1080,29 @@ impl State {
             Action::Open => self.open_target(&target),
             Action::Copy(text) => {
                 copy(&text);
-                self.quit();
+                Self::quit();
             }
             Action::Paste(text) => {
                 self.count(&target);
                 paste(&text);
-                self.quit();
+                Self::quit();
             }
             Action::CopyCopied(index) => {
                 if let Some(copied) = self.clipboard.get(index) {
                     copy_again(copied);
                 }
-                self.quit();
+                Self::quit();
             }
             Action::PasteCopied(index) => {
                 if let Some(copied) = self.clipboard.get(index) {
                     copy_again(copied);
                     msg("after-launcher paste");
                 }
-                self.quit();
+                Self::quit();
             }
             Action::ShowInFiles(path) => {
                 show_in_files(&path);
-                self.quit();
+                Self::quit();
             }
             Action::Trash(path) => {
                 if let Err(err) = gio::File::for_path(&path).trash(gio::Cancellable::NONE) {
@@ -1182,12 +1189,12 @@ impl State {
                     }
                     None => eprintln!("{id}: no desktop entry"),
                 }
-                self.quit();
+                Self::quit();
             }
             Target::Command(command) => self.run_command(command),
             Target::File(path) => {
                 open(&path.display().to_string());
-                self.quit();
+                Self::quit();
             }
             Target::Quicklink(index, query) => {
                 let Some(link) = self.store.quicklinks().get(*index).cloned() else {
@@ -1198,7 +1205,7 @@ impl State {
                         self.count(target);
                         let escaped = glib::Uri::escape_string(query, None, false);
                         open(&link.url.replace("{query}", &escaped));
-                        self.quit();
+                        Self::quit();
                     }
                     // One that takes a query waits for it: its keyword is typed for it.
                     None if link.url.contains("{query}") => {
@@ -1207,28 +1214,28 @@ impl State {
                             self.back();
                         }
                         let keyword =
-                            if link.keyword.is_empty() { link.name.clone() } else { link.keyword.clone() };
+                            if link.keyword.is_empty() { link.name } else { link.keyword };
                         ui.set_query(format!("{keyword} ").into());
                         self.show();
                     }
                     None => {
                         self.count(target);
                         open(&link.url);
-                        self.quit();
+                        Self::quit();
                     }
                 }
             }
             Target::Window(index, app_id) => {
                 msg(&format!("after-launcher focus {index} {app_id}"));
-                self.quit();
+                Self::quit();
             }
             Target::Url(url) => {
                 open(url);
-                self.quit();
+                Self::quit();
             }
             Target::SearchMenus(query) => {
                 msg(&format!("after-launcher menu-search {query}"));
-                self.quit();
+                Self::quit();
             }
             Target::SearchFiles(query) => {
                 let query = query.clone();

@@ -60,7 +60,7 @@ pub fn find(rows: &[ScreenRow]) -> Vec<Hint> {
     let labels = labels(texts.len());
     for hint in &mut found {
         let at = texts.iter().position(|text| *text == hint.text).unwrap_or_default();
-        hint.label = labels[at].clone();
+        hint.label.clone_from(&labels[at]);
     }
     found
 }
@@ -211,7 +211,11 @@ mod tests {
     fn one_text_twice_has_one_label_and_past_twenty_six_every_label_is_two_letters() {
         let twice = find(&screen(&["a/b.rs", "a/b.rs"]));
         assert_eq!(twice.iter().map(|hint| hint.label.as_str()).collect::<Vec<_>>(), ["f", "f"]);
-        let many: String = (0..30).map(|number| format!("d{number}/f.rs ")).collect();
+        let many: String = (0..30).fold(String::new(), |mut many, number| {
+            use std::fmt::Write as _;
+            let _ = write!(many, "d{number}/f.rs ");
+            many
+        });
         let labels: Vec<String> = find(&screen(&[&many])).into_iter().map(|hint| hint.label).collect();
         assert_eq!(labels.len(), 30);
         assert!(labels.iter().all(|label| label.chars().count() == 2));

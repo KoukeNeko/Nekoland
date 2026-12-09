@@ -108,7 +108,7 @@ impl Palette {
             entry,
             count,
             list,
-            scroller: scroller.clone(),
+            scroller,
             empty,
             source: RefCell::default(),
             items: RefCell::default(),
