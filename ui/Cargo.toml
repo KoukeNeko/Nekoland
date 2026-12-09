@@ -88,6 +88,10 @@ path = "src/security.rs"
 name = "nekoland-keyboard"
 path = "src/keyboard.rs"
 
+[[bin]]
+name = "nekoland-koukedrop"
+path = "src/koukedrop.rs"
+
 [lints]
 workspace = true
 

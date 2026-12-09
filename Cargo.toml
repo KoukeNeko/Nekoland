@@ -47,7 +47,8 @@ features = [
 
 [workspace]
 members = ["ui", "menus", "lock", "calendar-data", "shortcuts"]
-exclude = ["third_party"]
+# quickshare is built by install.sh alone: rquickshare's library needs protoc and BlueZ's headers.
+exclude = ["third_party", "quickshare"]
 
 # CI fails on any other clippy warning. These go against how the code is written: modules
 # shared by several programs are each included with `mod`, GTK callbacks hold nested Rc types,

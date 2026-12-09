@@ -1411,7 +1411,7 @@ impl Window {
         enable("open", some && !trash);
         enable("quick-look", some);
         enable("info", true);
-        for name in ["rename", "duplicate", "link", "copy", "cut"] {
+        for name in ["rename", "duplicate", "link", "copy", "cut", "share"] {
             enable(name, local && !trash);
         }
         // An archive is made in one folder, of names in it.
@@ -1524,6 +1524,7 @@ impl Window {
             "copy-path",
             Box::new(|win, pane| ops::copy_paths(win, &pane.selected_files())),
         );
+        simple("share", Box::new(|win, pane| ops::koukedrop(win, &pane.selected_files())));
         simple(
             "extract",
             Box::new(|win, pane| {

@@ -1,0 +1,33 @@
+# KoukeDrop's AWDL link, the Wi-Fi link AirDrop runs over: OWL (third_party/owl) on the Wi-Fi
+# card named after the @, chosen in Settings' KoukeDrop. It runs as root: it puts the card in
+# monitor mode, injects frames through it and makes the awdl0 interface the KoukeDrop engine
+# talks over. While it runs, the card is not on a Wi-Fi network; Settings says so.
+[Unit]
+Description=KoukeDrop's AWDL link on %I
+# The card must be there; a USB card taken out ends the link with it.
+BindsTo=sys-subsystem-net-devices-%i.device
+After=sys-subsystem-net-devices-%i.device
+# NetworkManager would take the card back while OWL has it.
+After=NetworkManager.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# NetworkManager lets go of the card first, and takes it again once OWL is done.
+ExecStartPre=-/usr/bin/nmcli device set %i managed no
+ExecStart=/usr/local/bin/nekoland-owl -i %i
+ExecStopPost=-/usr/bin/nmcli device set %i managed yes
+Restart=on-failure
+RestartSec=3
+# Raw frames, netlink and the tun device are all OWL needs.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

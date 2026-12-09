@@ -718,6 +718,37 @@ Programs in a sandbox such as Flatpak's connect through `security-context-v1` an
 kept from what reaches other programs: input methods, virtual keyboards, the clipboard
 manager protocol, other programs' windows, screen capture and the lock.
 
+## KoukeDrop
+
+KoukeDrop (`nekoland-koukedrop`) sends files to nearby iPhones, iPads and Macs as AirDrop
+does, and to and from Android phones as Quick Share does. Its window looks for devices
+while it is open, rings going out from its icon behind them; a file dropped on a device,
+or chosen after clicking it, is offered to that device, whose tile shows 等待中…, the PIN
+an Android phone shows too, then a ring filling as it goes, 已傳送 or 已拒絕. Clicking a
+tile while a file is going stops it. Files' 分享, its KoukeDrop row (a drop on it or a
+click) and `nekoland-koukedrop --share FILE...` open a share sheet of the same tiles.
+允許下列對象探索我, in the window, in Settings' KoukeDrop page and as the Control Center's
+KoukeDrop tile, is 關閉 or 所有人 for ten minutes, as on the Mac. A device asking to send
+shows a banner, 「Mika 的 iPhone」想要分享「IMG_0412.png」, with 拒絕 and 接受, and the PIN
+to check for Android; it comes through Do Not Disturb, and dismissing it declines. What
+comes is put in Downloads, with a notification that shows it in Files; a link sent is
+opened and text is copied.
+
+For the Apple devices it needs a Wi-Fi card that can go into monitor mode and inject
+frames, given to it alone: [OWL](https://github.com/seemoo-lab/owl) (`third_party/owl`,
+GPL-3.0) speaks Apple Wireless Direct Link on it as `nekoland-owl@<card>.service`, and
+[OpenDrop](https://github.com/seemoo-lab/opendrop) (`third_party/opendrop`, GPL-3.0)
+AirDrop over it, in `shell/koukedrop-engine.py`. Settings' KoukeDrop page picks the card
+(or none) and turns each kind of device off. Quick Share needs no card of its own: it
+goes over the network the computer is on through
+[rquickshare](https://github.com/Martichou/rquickshare)'s `core_lib`
+(`third_party/rquickshare`, GPL-3.0) in `nekoland-koukedrop-quickshare` (`quickshare/`).
+Both run as programs of their own, which the app talks to in JSON lines. Received files'
+names are kept to their last part, so a sender can't write outside Downloads.
+`NEKOLAND_KOUKEDROP_SIMULATE=1`, or `simulate = true` in `~/.config/nekoland/koukedrop.toml`,
+shows made-up devices instead, which take, decline and ask for a PIN as real ones do;
+`nekoland-koukedrop --simulate-incoming` has one of them ask to send a photo.
+
 ## Remote desktop
 
 Other computers come in over RDP through xrdp and xorgxrdp, whose X server Nekoland
@@ -1079,6 +1110,9 @@ it in effect, or says why not; `'unset KEY'` puts one back at its default.
 - A notification's actions and reply field are on its banner only, not in the
   Notification Center, which forgets notifications when Nekoland restarts. A reply is
   sent with Return; the field has no send button.
+- KoukeDrop has not yet been tried with a real AWDL card, iPhone or Android phone
+  ([#1](https://github.com/KoukeNeko/Nekoland/issues/1)); what is known to work is its
+  simulation.
 
 ## Origin
 

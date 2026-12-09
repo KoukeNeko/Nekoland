@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=KoukeDrop
+Comment=Share files with iPhone, iPad, Mac and Android devices nearby
+Comment[zh_TW]=與附近的 iPhone、iPad、Mac 和 Android 裝置分享檔案
+Keywords=AirDrop;Quick Share;Nearby;share;send;
+Keywords[zh_TW]=隔空投送;快速分享;附近分享;分享;傳送;
+Exec=nekoland-koukedrop
+Icon=io.github.koukeneko.Nekoland.KoukeDrop
+Categories=Network;FileTransfer;Utility;
+StartupNotify=false
+MimeType=

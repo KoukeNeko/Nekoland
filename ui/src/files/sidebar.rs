@@ -68,7 +68,8 @@ fn is_reorder(drop: &gdk::Drop) -> bool {
 
 /// What 設定's 側邊欄 can leave out, by key: the places above the bookmarks one by one, and the
 /// sections below them whole, as the Finder's sidebar settings list them.
-pub const ITEMS: [(&str, &str); 13] = [
+pub const ITEMS: [(&str, &str); 14] = [
+    ("koukedrop", "KoukeDrop"),
     ("recent", "最近使用"),
     ("home", ""),
     ("desktop", "桌面"),
@@ -258,6 +259,8 @@ enum Target {
     Volume(gio::Volume),
     /// A Hamasen server not mounted yet: clicking mounts it.
     Hamasen(Server),
+    /// KoukeDrop, which opens in its own window rather than in the tab.
+    KoukeDrop,
 }
 
 pub struct Sidebar {
@@ -489,7 +492,12 @@ impl Sidebar {
         targets: &mut Vec<Target>,
         headers: &mut Vec<(i32, &'static str)>,
     ) {
-        // Recent stands above the places' heading.
+        // KoukeDrop first, where the Finder has AirDrop, and Recent under it above the places'
+        // heading.
+        if !shown.hides("koukedrop") {
+            self.add_koukedrop_row();
+            targets.push(Target::KoukeDrop);
+        }
         let mut headed = false;
         for place in section {
             if place_key(&place.location).is_some_and(|key| shown.hides(key)) {
@@ -800,6 +808,27 @@ impl Sidebar {
         false
     }
 
+    /// KoukeDrop's row: files dropped on it go to its share sheet, as dropping on the Finder's
+    /// AirDrop opens it with them.
+    fn add_koukedrop_row(&self) {
+        let icon = gio::ThemedIcon::new("koukedrop-symbolic").upcast::<gio::Icon>();
+        let line = self.add_plain_row(&icon, "KoukeDrop");
+        let Some(row) = line.parent() else { return };
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let win = self.win.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            let (Some(win), Ok(list)) = (win.upgrade(), value.get::<gdk::FileList>()) else {
+                return false;
+            };
+            let files: Vec<gio::File> = list.files().into_iter().filter(|file| file.path().is_some()).collect();
+            if !files.is_empty() {
+                ops::koukedrop(&win, &files);
+            }
+            !files.is_empty()
+        });
+        row.add_controller(drop);
+    }
+
     fn add_plain_row(&self, icon: &gio::Icon, label: &str) -> gtk::Box {
         let line = row_line();
         line.append(&gtk::Image::from_gicon(icon));
@@ -857,6 +886,8 @@ impl Sidebar {
         let Some(win) = self.win.upgrade() else { return };
         match target {
             Target::Nothing => {}
+            // Its own window; the row chosen stays the tab's, as `connect_row_selected` keeps it.
+            Target::KoukeDrop => ops::koukedrop(&win, &[]),
             Target::Open(file) => open_item(&win, &file),
             Target::Go(to) => {
                 if let Some(pane) = win.pane() {

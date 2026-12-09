@@ -2,7 +2,15 @@
 Name=Nekoland
 Comment=Nekoland's own icons, and other applications' icons restyled to match
 Inherits=Yaru,Adwaita,hicolor
-Directories=scalable/apps
+Directories=small/apps,scalable/apps
+
+# Icons drawn again for 32 pixels and less, simpler; looked in first at those sizes.
+[small/apps]
+Size=24
+MinSize=8
+MaxSize=32
+Type=Scalable
+Context=Applications
 
 [scalable/apps]
 Size=128

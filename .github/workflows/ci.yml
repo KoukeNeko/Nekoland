@@ -58,6 +58,8 @@ jobs:
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
           python3 shell/test_conform_electron.py
+          python3 shell/koukedrop-engine.py --self-test
+          cargo test --locked --manifest-path quickshare/Cargo.toml
           (cd third_party/plaitway && go test ./...)
 
       - name: Build as install.sh does
@@ -65,6 +67,7 @@ jobs:
           cargo build --release --locked --workspace
           sh shell/build-shellmenu.sh target/release
           sh shell/build-vpn.sh target/release
+          sh shell/build-koukedrop.sh target/release
 
       - name: Package
         # What install.sh installs from target/release, named for this system and processor,

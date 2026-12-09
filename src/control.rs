@@ -63,6 +63,8 @@ enum Part {
     InUse,
     Network,
     Bluetooth,
+    /// Who may find this computer to send it files, as the Mac's AirDrop tile.
+    KoukeDrop,
     Quiet,
     Dark,
     Night,
@@ -102,7 +104,14 @@ impl Part {
     fn is_tile(self) -> bool {
         matches!(
             self,
-            Part::Network | Part::Bluetooth | Part::Quiet | Part::Dark | Part::Night | Part::LowPower | Part::Screenshot
+            Part::Network
+                | Part::Bluetooth
+                | Part::KoukeDrop
+                | Part::Quiet
+                | Part::Dark
+                | Part::Night
+                | Part::LowPower
+                | Part::Screenshot
         )
     }
 }
@@ -120,6 +129,56 @@ struct Found {
     brightness: Option<u32>,
     wifi: Option<Wifi>,
     player: Option<Player>,
+    koukedrop: KoukeDrop,
+}
+
+/// KoukeDrop as nekoland-koukedrop last wrote it to its state file; none, as it is while the
+/// program is not running, reads as closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct KoukeDrop {
+    everyone: bool,
+    /// When finding it by everyone ends, in seconds since 1970; 0 for no end.
+    until: u64,
+    /// No Wi-Fi card that can do it: clicking explains, in KoukeDrop's window.
+    no_radio: bool,
+}
+
+/// Reads the state file's `key=value` lines.
+fn parse_koukedrop(text: &str) -> KoukeDrop {
+    let mut state = KoukeDrop::default();
+    for (key, value) in text.lines().filter_map(|line| line.trim().split_once('=')) {
+        match key {
+            "mode" => state.everyone = value == "everyone",
+            "until" => state.until = value.parse().unwrap_or(0),
+            "radio" => state.no_radio = value == "none",
+            _ => {}
+        }
+    }
+    state
+}
+
+fn read_koukedrop() -> KoukeDrop {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .and_then(|runtime| std::fs::read_to_string(std::path::Path::new(&runtime).join("nekoland/koukedrop")).ok())
+        .map_or_else(KoukeDrop::default, |text| parse_koukedrop(&text))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Whether the tile is on and what it says under its title, at `now`.
+fn koukedrop_face(state: KoukeDrop, now: u64) -> (bool, String) {
+    match state {
+        KoukeDrop { no_radio: true, .. } => (false, "沒有網卡".into()),
+        KoukeDrop { everyone: true, until: 0, .. } => (true, "所有人".into()),
+        KoukeDrop { everyone: true, until, .. } if until > now => {
+            (true, format!("所有人・{} 分鐘", (until - now).div_ceil(60)))
+        }
+        _ => (false, "關閉".into()),
+    }
 }
 
 /// What the panel shows; it is drawn again when any of it changes.
@@ -140,6 +199,7 @@ struct Shown {
     sources: Vec<Device>,
     player: Option<Player>,
     lights: Option<Lights>,
+    koukedrop: (bool, String),
     /// How far each list is open, in thousandths.
     wifi_open: u32,
     output_open: u32,
@@ -178,6 +238,7 @@ pub struct ControlCenter {
     has_battery: bool,
     has_volume: bool,
     bluetooth: bool,
+    koukedrop: KoukeDrop,
     brightness: Option<u32>,
     sinks: Vec<Device>,
     sources: Vec<Device>,
@@ -255,6 +316,7 @@ fn read_found() -> Found {
         brightness: system::read_brightness(),
         wifi: system::read_wifi(),
         player: system::read_player(),
+        koukedrop: read_koukedrop(),
     }
 }
 
@@ -287,6 +349,7 @@ impl ControlCenter {
             has_battery: false,
             has_volume: false,
             bluetooth: system::has_bluetooth(),
+            koukedrop: read_koukedrop(),
             brightness: None,
             sinks: Vec::new(),
             sources: Vec::new(),
@@ -479,7 +542,7 @@ impl ControlCenter {
         }
 
         let tile = (inner - GAP) / 2;
-        let tiles: Vec<Part> = [Part::Network, Part::Bluetooth, Part::Quiet, Part::Dark]
+        let tiles: Vec<Part> = [Part::Network, Part::Bluetooth, Part::KoukeDrop, Part::Quiet, Part::Dark]
             .into_iter()
             .chain(self.night_available.then_some(Part::Night))
             .chain(self.has_battery.then_some(Part::LowPower))
@@ -1073,6 +1136,7 @@ fn tile_face(
             };
             (false, icon, "藍牙", Some(detail.to_string()))
         }
+        Part::KoukeDrop => (shown.koukedrop.0, "koukedrop-filled-symbolic", "KoukeDrop", Some(shown.koukedrop.1.clone())),
         Part::Quiet => (shown.quiet, "notifications-disabled-symbolic", "勿擾", None),
         Part::Dark => (shown.dark, "weather-clear-night-symbolic", "深色", None),
         Part::Night => (shown.night, "night-light-symbolic", "夜覽", None),
@@ -1324,6 +1388,7 @@ impl Nekoland {
             }
             control.wifi = found.wifi;
             control.player = found.player;
+            control.koukedrop = found.koukedrop;
             if control.wifi.is_none() && control.open == Some(List::Wifi) {
                 control.open = None;
             }
@@ -1348,6 +1413,7 @@ impl Nekoland {
             sources: control.sources.clone(),
             player: control.player.clone(),
             lights: control.lights.clone(),
+            koukedrop: koukedrop_face(control.koukedrop, unix_now()),
             wifi_open: (control.expansion(List::Wifi) * 1000.0).round() as u32,
             output_open: (control.expansion(List::Output) * 1000.0).round() as u32,
             input_open: (control.expansion(List::Input) * 1000.0).round() as u32,
@@ -1508,6 +1574,24 @@ impl Nekoland {
                 self.menu_bar.dark = dark;
             }
             Part::Night => self.night_shift = !self.night_shift,
+            Part::KoukeDrop => {
+                let now = unix_now();
+                if control.koukedrop.no_radio {
+                    // Its window says why there is no KoukeDrop here.
+                    self.menu_bar.popup = None;
+                    config::spawn("nekoland-koukedrop");
+                    return;
+                }
+                let on = koukedrop_face(control.koukedrop, now).0;
+                config::spawn(if on {
+                    "nekoland-koukedrop --discoverable off"
+                } else {
+                    "nekoland-koukedrop --discoverable everyone"
+                });
+                // Shown at once; the program's own word on it is read again shortly.
+                control.koukedrop.everyone = !on;
+                control.koukedrop.until = if on { 0 } else { now + 10 * 60 };
+            }
             Part::LowPower => self.set_low_power(!self.menu_bar.low_power),
             Part::Screenshot => {
                 self.menu_bar.popup = None;
@@ -1567,5 +1651,26 @@ impl Nekoland {
             | Part::Microphone
             | Part::Player => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn koukedrops_state_file_reads_as_the_tile_says_it() {
+        let state = parse_koukedrop("mode=everyone\nuntil=1000\nradio=awdl\n");
+        assert_eq!(koukedrop_face(state, 400), (true, "所有人・10 分鐘".to_string()));
+        assert_eq!(koukedrop_face(state, 999), (true, "所有人・1 分鐘".to_string()));
+        // Its ten minutes up before the program says so: closed.
+        assert_eq!(koukedrop_face(state, 1000), (false, "關閉".to_string()));
+        assert_eq!(koukedrop_face(parse_koukedrop("mode=everyone\nuntil=0"), 5).1, "所有人");
+        assert_eq!(koukedrop_face(parse_koukedrop("mode=off\nuntil=0\nradio=none"), 5).1, "沒有網卡");
+        // Quick Share over the network alone is still somewhere to be found.
+        assert_eq!(koukedrop_face(parse_koukedrop("mode=everyone\nuntil=0\nradio=lan"), 5).1, "所有人");
+        // No file, the program not running: closed, and clicking starts it.
+        assert_eq!(parse_koukedrop(""), KoukeDrop::default());
+        assert_eq!(koukedrop_face(KoukeDrop::default(), 5), (false, "關閉".to_string()));
     }
 }

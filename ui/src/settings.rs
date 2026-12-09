@@ -41,6 +41,8 @@ mod keyboard;
 mod sound;
 #[path = "settings/sharing.rs"]
 mod sharing;
+#[path = "settings/koukedrop.rs"]
+mod koukedrop;
 #[path = "settings/updates.rs"]
 mod updates;
 #[path = "settings/design.rs"]
@@ -699,6 +701,7 @@ fn page_maker(look: gtk::CssProvider, autostart: Rc<RefCell<Vec<String>>>) -> Ma
             "儲存空間" => storage::storage_page().upcast(),
             "備份" => backup::backup_page().upcast(),
             "Windows App" => windows::windows_page().upcast(),
+            "KoukeDrop" => koukedrop::koukedrop_page().upcast(),
             "共享" => sharing_page().upcast(),
             "關於" => about_page().upcast(),
             _ => unreachable!("no page named {name}"),
@@ -715,7 +718,8 @@ fn sidebar_groups() -> Vec<Vec<(&'static str, &'static str)>> {
             .then_some(("Wi-Fi", "network-wireless-symbolic"))
             .into_iter()
             .chain(bluetooth::has_bluetooth().then_some(("藍牙", "bluetooth-symbolic")))
-            .chain([("網路", "network-wired-symbolic")])
+            // Beside Wi-Fi and Bluetooth, as the Mac's control center has AirDrop.
+            .chain([("KoukeDrop", "koukedrop-symbolic"), ("網路", "network-wired-symbolic")])
             .chain(has_vpn().then_some(("VPN", "network-vpn-symbolic")))
             .chain([("共享", "preferences-desktop-remote-desktop-symbolic")])
             .collect(),

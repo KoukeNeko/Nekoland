@@ -126,7 +126,7 @@ pub fn menu(
     menu.append_section(None, &doing);
     menu.append_section(
         None,
-        &section(&[("拷貝", "win.copy"), ("複製路徑", "win.copy-path")]),
+        &section(&[("拷貝", "win.copy"), ("複製路徑", "win.copy-path"), ("分享⋯", "win.share")]),
     );
 
     // The tags, as a row of dots to click.
@@ -772,6 +772,22 @@ pub fn copy_paths(win: &Window, files: &[gio::File]) {
         .collect();
     if !paths.is_empty() {
         win.window.clipboard().set_text(&paths.join("\n"));
+    }
+}
+
+/// Opens KoukeDrop: its window, or with `files` its share sheet, as the Finder's 分享 opens
+/// AirDrop's. Only files on this computer go, the ones it can read.
+pub fn koukedrop(win: &Window, files: &[gio::File]) {
+    let mut argv = vec![crate::program::path("nekoland-koukedrop").into_os_string()];
+    let paths: Vec<PathBuf> = files.iter().filter_map(gio::File::path).collect();
+    if !paths.is_empty() {
+        argv.push("--share".into());
+        argv.extend(paths.into_iter().map(PathBuf::into_os_string));
+    }
+    let argv: Vec<&OsStr> = argv.iter().map(std::ffi::OsString::as_os_str).collect();
+    // A subprocess, which GLib reaps, rather than a child left to linger once it ends.
+    if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        win.alert("無法打開 KoukeDrop", Some(err.message()));
     }
 }
 
