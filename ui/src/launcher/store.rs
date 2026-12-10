@@ -69,6 +69,10 @@ pub struct Store {
     /// Settings' 隱私 page adds and removes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<PathBuf>,
+    /// The results' height the launcher's bottom edge was dragged to; none while they
+    /// open as tall as what they show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results_height: Option<f32>,
 }
 
 const SEARCHES_KEPT: usize = 20;

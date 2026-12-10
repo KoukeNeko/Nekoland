@@ -2004,8 +2004,16 @@ impl State {
     }
 }
 
-/// The launcher dragged by its field or footer, and a file found dragged out of it.
+/// The launcher dragged by its field or footer, or by its bottom edge to a height it keeps,
+/// and a file found dragged out of it.
 fn drags(launcher: &Launcher, state: &Rc<RefCell<State>>) {
+    launcher.set_chosen_height(state.borrow().store.results_height.unwrap_or_default());
+    let resizing = state.clone();
+    launcher.on_resized(move |height| {
+        let store = &mut resizing.borrow_mut().store;
+        store.results_height = (height > 0.0).then_some(height);
+        store.save();
+    });
     let dragging = state.clone();
     launcher.on_drag_out(move |index| {
         let state = dragging.borrow();

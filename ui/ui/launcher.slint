@@ -203,6 +203,11 @@ export component Launcher inherits Window {
     callback start-drag();
     // A row pressed and moved: a file there is dragged out, to be copied where it is let go.
     callback drag-out(int);
+    // The bottom edge dragged, as Spotlight's: the results keep that height, none for as
+    // tall as what they show.
+    in-out property <length> chosen-height;
+    callback resized(length);
+    property <bool> resizing;
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -219,7 +224,7 @@ export component Launcher inherits Window {
     property <length> icon-column: 24px;
     property <length> footer-height: 40px;
     // The root's list is tall enough for the preview beside it.
-    property <length> list-height: look ? 520px : fixed ? 380px : min(max(content-height, previewing ? 340px : 0px), 520px);
+    property <length> list-height: look ? 520px : chosen-height > 0 ? chosen-height : fixed ? 380px : min(max(content-height, previewing ? 340px : 0px), 520px);
     property <bool> shows-list: form || fixed || query != "";
     // Whether the list leaves room beside it.
     property <bool> side: detail != "" || previewing;
@@ -243,7 +248,7 @@ export component Launcher inherits Window {
     // Opens down as results come and closes up as they go.
     property <length> shown-height: field-height
         + (shows-list ? 1px + (form ? 400px : list-height + (root.items.length > 0 || fixed ? footer-height : 0px)) : 0px);
-    animate shown-height { duration: 160ms; easing: Theme.ease; }
+    animate shown-height { duration: resizing ? 0ms : 160ms; easing: Theme.ease; }
 
     function keys(event: KeyEvent) -> EventResult {
         if root.actions-open {
@@ -1036,6 +1041,37 @@ export component Launcher inherits Window {
                         }
                     }
                 }
+            }
+        }
+
+        // The bottom edge, dragged for the results' height as Spotlight's; a double click
+        // lets them open as tall as what they show again.
+        if root.shows-list && !root.form && (root.items.length > 0 || root.fixed): TouchArea {
+            y: root.shown-height - self.height;
+            height: 6px;
+            mouse-cursor: ns-resize;
+            // Measured from the window's top, which stays put as its bottom moves.
+            property <length> from-height;
+            property <length> from-y;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    self.from-height = root.list-height;
+                    self.from-y = self.absolute-position.y + self.mouse-y;
+                    root.resizing = true;
+                } else if event.kind == PointerEventKind.up && root.resizing {
+                    root.resizing = false;
+                    root.resized(root.chosen-height);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    // shortcut: kept within 340 px, the preview's, and 640 px, which a 768 px screen has room for; a taller screen could be given more.
+                    root.chosen-height = max(340px, min(640px, self.from-height + self.absolute-position.y + self.mouse-y - self.from-y));
+                }
+            }
+            double-clicked => {
+                root.chosen-height = 0;
+                root.resized(0);
             }
         }
 
