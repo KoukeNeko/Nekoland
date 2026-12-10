@@ -110,12 +110,18 @@ button.destructive-action {
 /* Fields are filled, and take an ink line when typed into. */
 entry,
 dropdown > button {
-  min-height: 36px;
   border-radius: var(--nekoland-radius-control);
   /* A tint of the ink, as the Mac's fields: what is behind shows through, light or dark. */
   background-color: color-mix(in srgb, currentColor 7%, transparent);
   box-shadow: none;
   font-weight: 400;
+}
+/* Both 36px high: a button's height is its content's and the 5px above and below. */
+entry {
+  min-height: 36px;
+}
+dropdown > button {
+  min-height: 26px;
 }
 /* A search field is as low as the Mac's, a sidebar row's height. */
 entry.search {
@@ -139,10 +145,11 @@ entry.error {
  * buttons: its parts are square where they meet and round only at its two ends. The rules
  * above round every button with words and every field, which would part them again.
  * Toggles joined are a control of their own, further down. */
-/* One with only an icon is as tall as one with words, whose line is taller than the
- * icon: kept in the middle by its program, it would end short of its neighbours. */
+/* Joined, a button is as tall as a field, with words or only an icon. */
 .linked:not(.vertical) > button:not(.toggle) {
-  min-height: 26px;
+  min-height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 .linked:not(.vertical) > button:not(.toggle):not(:first-child),
 .linked:not(.vertical) > entry:not(:first-child),
