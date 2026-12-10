@@ -183,7 +183,7 @@ impl Engine {
             Protocol::AirDrop => {
                 let program = std::env::var("KOUKEDROP_ENGINE").unwrap_or_else(|_| AIRDROP_ENGINE.into());
                 let mut command = Command::new(program);
-                command.args(["--name", start.name, "--model", "Nekoland", "--downloads", start.downloads]);
+                command.args(["--name", start.name, "--downloads", start.downloads]);
                 if start.simulate {
                     command.arg("--simulate");
                 }

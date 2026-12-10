@@ -21,18 +21,22 @@ Events:    {"event": "ready", "radio": "awdl" | "simulated" | "none"}
 `text`, `icon` and `pin` may be missing or null; `pin` is the code Quick Share has both screens
 show (koukedrop-quickshare speaks these lines too, for Android devices).
 
-With --simulate, devices are made up (four, or KOUKEDROP_SIMULATE_PEERS of them) and every transfer is pretended, so the windows can
-be tried without a Wi-Fi card that does AWDL. Otherwise OWL (nekoland-owl@.service) must have
-made the AWDL interface, and OpenDrop, vendored in third_party/opendrop, speaks the protocol.
+With --simulate, devices are made up (four, or KOUKEDROP_SIMULATE_PEERS of them) and every
+transfer is pretended, so the windows can be tried without a Wi-Fi card that does AWDL.
+Otherwise owly (third_party/owly) does it all: `owly radio up` borrows the Wi-Fi card's AWDL
+link from owlyd while devices are looked for or this computer may be found, and `owly browse`,
+`owly receive` and `owly send` speak AirDrop over it.
 """
 
 import argparse
 import io
+import itertools
 import json
 import os
-import plistlib
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,10 +45,13 @@ import uuid
 import zlib
 
 OUT = threading.Lock()
-# How long a device's request waits for the person, as long as an iPhone waits for an answer.
-ASK_TIMEOUT = 120
 # How often progress is told, at most.
 PROGRESS_EVERY = 0.1
+OWLY = "owly"
+# How long each look for devices lasts; one that answers in neither of two in a row is gone.
+BROWSE_SECONDS = 10
+# How `owly send` tells how far it is, rewriting one line on stderr.
+SENT = re.compile(rb"(\d+) / (\d+) bytes")
 
 
 def emit(**event):
@@ -65,15 +72,6 @@ def unique_path(folder, name):
         path = os.path.join(folder, f"{stem} {number}{ext}")
         number += 1
     return path
-
-
-def safe_name(name):
-    """A sent archive's member name as a path relative to where it is unpacked, or None for one
-    that would land outside it: absolute, through "..", or empty."""
-    parts = [part for part in name.replace("\\", "/").split("/") if part not in ("", ".")]
-    if not parts or any(part == ".." for part in parts):
-        return None
-    return os.path.join(*parts)
 
 
 def png(width, height, pixel):
@@ -239,108 +237,187 @@ class Simulated:
         threading.Thread(target=run, daemon=True).start()
 
 
-class Awdl:
-    """AirDrop over the AWDL interface OWL made, through OpenDrop."""
+def owly(*args, **popen):
+    """Runs `owly` with `args`, sent SIGTERM when the thread that started it ends, as when this
+    engine is killed: `owly radio up` keeps the Wi-Fi card lent to AirDrop for as long as it runs,
+    which in exclusive mode keeps Wi-Fi down."""
+    return subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "--", OWLY, *args], **popen)
+
+
+def read_json(line):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return {}
+    return event if isinstance(event, dict) else {}
+
+
+def guess_model(name):
+    """The kind of device a name says, "Mika's iPhone" an iPhone, as the app wants a model:
+    owly does not pass on the one a device answers with.
+    shortcut: a guess from the name; take the model from owly once its JSON gives one."""
+    lower = name.lower()
+    return next((model for model in ("iPhone", "iPad", "Mac") if model.lower() in lower), None)
+
+
+def offer(items):
+    """What a request offers, as (files, url): a link when it offers links only, which a file's
+    name, having no "/", cannot look like."""
+    links = [item for item in items if "://" in item]
+    if items and len(links) == len(items):
+        return [], links[0]
+    return items, None
+
+
+def lines(stream):
+    """A binary stream's lines as they come, a carriage return ending one too."""
+    rest = b""
+    for block in iter(lambda: stream.read1(4096), b""):
+        *done, rest = re.split(rb"[\r\n]", rest + block)
+        yield from done
+    if rest:
+        yield rest
+
+
+class Owly:
+    """AirDrop through owly. Its processes are started by the threads that wait for them, so
+    that each ends with its thread (`owly`), and are started and stopped by `sync` holding the
+    lock as what is wanted changes."""
 
     def __init__(self, args):
         self.args = args
-        self.config = None
-        self.browser = None
-        self.server = None
-        self.peers = {}  # id -> (address, port)
-        self.clients = {}  # send -> AirDropClient, to cancel
-        self.asks = {}  # ask -> [threading.Event, accepted, address]
-        self.lock = threading.Lock()
-        self.wanted_browse = False
-        self.wanted_discoverable = False
+        self.lock = threading.RLock()
+        self.browsing = False
+        self.discoverable = False
+        self.holding = False  # a thread runs `owly radio up`
+        self.radio = None  # which, once started
+        self.up = False  # and has the link
+        self.gave_up = False  # it failed: not again until browsing or discoverable is turned on
+        self.said = None  # the radio last told
+        self.looking = False  # a thread runs `owly browse` round after round
+        self.looker = None  # the round running
+        self.receiver = None  # `owly receive`
+        self.receivers = itertools.count()
+        # Devices by name, which `owly send --to` takes, and the rounds since each answered.
+        # shortcut: two devices of one name are one; use owly's ids once it gives one per device.
+        self.peers = {}
+        self.sends = {}  # send -> `owly send`
+        self.asks = {}  # ask -> (`owly receive`, its request id)
+
+    def tell_radio(self, radio, reason=None):
+        with self.lock:
+            if radio != self.said:
+                self.said = radio
+                emit(event="ready", radio=radio, reason=reason)
 
     def start(self):
-        threading.Thread(target=self.wait_for_interface, daemon=True).start()
-
-    def wait_for_interface(self):
-        """Says the radio is there once OWL has made the interface, polling until then: it may
-        come up after this does, or not at all without a card that does AWDL."""
-        try:
-            from opendrop.util import AirDropUtil
-        except ImportError as err:
-            emit(event="ready", radio="none", reason=f"OpenDrop is missing: {err}")
+        if shutil.which(OWLY) is None:
+            self.tell_radio("none", "owly is not installed")
             return
-        told = False
-        while AirDropUtil.get_ip_for_interface(self.args.interface, ipv6=True) is None:
-            if not told:
-                emit(event="ready", radio="none", reason=f"{self.args.interface} is not up")
-                told = True
-            time.sleep(3)
-        from opendrop.config import AirDropConfig
 
-        self.config = AirDropConfig(
-            computer_name=self.args.name,
-            computer_model=self.args.model,
-            interface=self.args.interface,
-            airdrop_dir=self.args.keys,
-        )
-        emit(event="ready", radio="awdl")
-        self.browse(self.wanted_browse)
-        self.set_discoverable(self.wanted_discoverable)
+        def check():
+            # What the card can do here, without taking it: Wi-Fi stays as it is until asked.
+            doctor = subprocess.run([OWLY, "doctor"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
+            ready = doctor.returncode == 0
+            with self.lock:
+                if self.said is None:  # the radio has not come up or failed meanwhile, which says more
+                    self.tell_radio("awdl" if ready else "none", None if ready else " ".join(doctor.stdout.split()))
 
-    # Finding devices.
+        threading.Thread(target=check, daemon=True).start()
 
     def browse(self, on):
-        self.wanted_browse = on
-        if self.config is None:
-            return
-        if on and self.browser is None:
-            from opendrop.client import AirDropBrowser
-
-            engine = self
-
-            class Browser(AirDropBrowser):
-                def add_service(self, zeroconf, service_type, name):
-                    info = zeroconf.get_service_info(service_type, name)
-                    if info is not None:
-                        threading.Thread(target=engine.discover, args=(info,), daemon=True).start()
-
-                def remove_service(self, zeroconf, service_type, name):
-                    peer = name.split(".")[0]
-                    with engine.lock:
-                        known = engine.peers.pop(peer, None)
-                    if known is not None:
-                        emit(event="lost", id=peer)
-
-                def update_service(self, zeroconf, service_type, name):
-                    pass
-
-            self.browser = Browser(self.config)
-            self.browser.start()
-        elif not on and self.browser is not None:
-            self.browser.stop()
-            self.browser = None
-            with self.lock:
-                self.peers.clear()
-
-    def discover(self, info):
-        from opendrop.client import AirDropClient
-
-        try:
-            address = info.parsed_addresses()[0]
-        except IndexError:
-            return
-        peer = info.name.split(".")[0]
-        client = AirDropClient(self.config, (address, int(info.port)))
-        body = {}
-        if self.config.record_data:
-            body["SenderRecordData"] = self.config.record_data
-        try:
-            ok, answer = client.send_POST("/Discover", plistlib.dumps(body, fmt=plistlib.FMT_BINARY))
-            reply = plistlib.loads(answer) if ok else {}
-        except Exception:  # an unreachable or odd device is just not listed
-            return
-        name = reply.get("ReceiverComputerName")
-        if not name:
-            return  # there, but not taking files from everyone
         with self.lock:
-            self.peers[peer] = (address, int(info.port))
-        emit(event="peer", id=peer, name=name, model=reply.get("ReceiverModelName"))
+            self.gave_up &= not (on and not self.browsing)
+            self.browsing = on
+            if not on:
+                self.peers.clear()
+            self.sync()
+
+    def set_discoverable(self, on):
+        with self.lock:
+            self.gave_up &= not (on and not self.discoverable)
+            self.discoverable = on
+            self.sync()
+
+    def wanted(self):
+        return self.browsing or self.discoverable
+
+    def sync(self):
+        with self.lock:
+            if self.wanted() and not self.holding and not self.gave_up:
+                self.holding = True
+                threading.Thread(target=self.hold, daemon=True).start()
+            if not self.wanted() and self.radio is not None:
+                self.radio.terminate()  # owly gives the card back to Wi-Fi as it ends
+            if self.up and self.browsing and not self.looking:
+                self.looking = True
+                threading.Thread(target=self.look, daemon=True).start()
+            if not (self.up and self.browsing) and self.looker is not None:
+                self.looker.terminate()
+            if self.up and self.discoverable and self.receiver is None:
+                os.makedirs(self.args.downloads, exist_ok=True)
+                self.receiver = owly("receive", "--json", "--name", self.args.name, "--dir", self.args.downloads,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                threading.Thread(target=self.listen, args=(self.receiver, next(self.receivers)), daemon=True).start()
+            if not (self.up and self.discoverable) and self.receiver is not None:
+                try:
+                    self.receiver.stdin.close()  # which ends it, declining what is not answered
+                except OSError:
+                    pass
+                self.receiver = None
+
+    def hold(self):
+        """Borrows the radio until it is not wanted, then gives it back."""
+        with self.lock:
+            radio = self.radio = owly("radio", "up", "--json", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      text=True)
+            self.sync()  # not wanted any more since this thread was started
+        if radio.stdout.readline():  # {"event": "ready"}, the one line it writes
+            with self.lock:
+                self.up = True
+                self.tell_radio("awdl")
+                self.sync()
+        radio.wait()
+        with self.lock:
+            self.radio, self.up, self.holding = None, False, False
+            # Given back as asked it ends well; failing to start or the link going down, not.
+            if radio.returncode != 0 and self.wanted():
+                self.gave_up = True
+                self.tell_radio("none", f"owly radio up ended with {radio.returncode}")
+            for name in self.peers:
+                emit(event="lost", id=name)
+            self.peers.clear()
+            self.sync()
+
+    def look(self):
+        """Looks for devices round after round while wanted."""
+        while True:
+            with self.lock:
+                if not (self.up and self.browsing):
+                    self.looking, self.looker = False, None
+                    return
+                looker = self.looker = owly("browse", "--json", "--seconds", str(BROWSE_SECONDS),
+                                            "--name", self.args.name, stdin=subprocess.DEVNULL,
+                                            stdout=subprocess.PIPE, text=True)
+            seen = set()
+            for line in looker.stdout:
+                event = read_json(line)
+                name = event.get("name") if event.get("event") == "receiver" else None
+                if not isinstance(name, str) or not name:
+                    continue
+                seen.add(name)
+                with self.lock:
+                    if self.browsing and name not in self.peers:
+                        emit(event="peer", id=name, name=name, model=guess_model(name))
+                    self.peers[name] = 0
+            looker.wait()
+            with self.lock:
+                for name in [name for name in self.peers if name not in seen]:
+                    self.peers[name] += 1
+                    if self.peers[name] >= 2:
+                        del self.peers[name]
+                        emit(event="lost", id=name)
 
     # Sending.
 
@@ -348,288 +425,97 @@ class Awdl:
         threading.Thread(target=self.run_send, args=(send, peer, files), daemon=True).start()
 
     def run_send(self, send, peer, files):
-        from opendrop.client import AirDropClient
-        from opendrop.util import AirDropUtil
-
+        total = sum(os.path.getsize(f) for f in files if os.path.isfile(f)) or 1
+        emit(event="send", send=send, state="waiting", done=0, total=total)
         with self.lock:
-            receiver = self.peers.get(peer)
-        if receiver is None:
-            emit(event="send", send=send, state="failed", done=0, total=0)
-            return
-        client = AirDropClient(self.config, receiver)
-        self.clients[send] = client
-        try:
-            archive = archive_of(files)
-            total = len(archive)
-            emit(event="send", send=send, state="waiting", done=0, total=total)
-            ask = {
-                "SenderComputerName": self.config.computer_name,
-                "BundleID": "com.apple.finder",
-                "SenderModelName": self.config.computer_model,
-                "SenderID": self.config.service_id,
-                "ConvertMediaFormats": False,
-                "Files": [
-                    {
-                        "FileName": os.path.basename(path),
-                        "FileType": "public.folder" if os.path.isdir(path) else "public.data",
-                        "FileBomPath": os.path.join(".", os.path.basename(path)),
-                        "FileIsDirectory": os.path.isdir(path),
-                        "ConvertMediaFormats": 0,
-                    }
-                    for path in files
-                ],
-            }
-            if self.config.record_data:
-                ask["SenderRecordData"] = self.config.record_data
-            try:
-                ask["FileIcon"] = AirDropUtil.generate_file_icon(files[0])
-            except Exception:  # not a picture: the receiver shows the file's kind instead
-                pass
-            accepted, _ = client.send_POST("/Ask", plistlib.dumps(ask, fmt=plistlib.FMT_BINARY))
-            if send not in self.clients:
-                return
-            if not accepted:
-                emit(event="send", send=send, state="declined", done=0, total=total)
-                return
-            tell = Progress(lambda done, total: emit(event="send", send=send, state="sending", done=done, total=total))
-            body = Counted(archive, tell)
-            sent, _ = client.send_POST("/Upload", body, headers={"Content-Type": "application/x-cpio"})
-            state = "sent" if sent else "failed"
-            emit(event="send", send=send, state=state, done=total if sent else body.done, total=total)
-        except Exception as err:
-            if send in self.clients:
-                print(f"koukedrop-engine: sending {send}: {err}", file=sys.stderr)
-                emit(event="send", send=send, state="failed", done=0, total=0)
-        finally:
-            self.clients.pop(send, None)
+            sender = self.sends[send] = owly("send", "--name", self.args.name, "--to", peer, "--", *files,
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.PIPE)
+        whole = [total]  # what it says it sends, the archive's size, once it says
+
+        def tell(done, of):
+            whole[0] = of
+            emit(event="send", send=send, state="sending", done=done, total=of)
+
+        progress = Progress(tell)
+        for line in lines(sender.stderr):
+            sent = SENT.fullmatch(line)
+            if line == b"accepted":
+                progress(0, whole[0], force=True)
+            elif sent:
+                progress(int(sent[1]), int(sent[2]))
+            elif line:
+                print(f"koukedrop-engine: owly send: {line.decode(errors='replace')}", file=sys.stderr)
+        sender.wait()
+        with self.lock:
+            if self.sends.pop(send, None) is None:
+                return  # cancelled, as told already
+        state = {0: "sent", 1: "declined"}.get(sender.returncode, "failed")
+        emit(event="send", send=send, state=state, done=whole[0] if state == "sent" else 0, total=whole[0])
 
     def cancel(self, send):
-        client = self.clients.pop(send, None)
-        if client is not None and client.http_conn is not None:
-            try:
-                client.http_conn.sock.shutdown(2)
-            except Exception:
-                pass
+        with self.lock:
+            sender = self.sends.pop(send, None)
+        if sender is not None:
+            sender.terminate()
         emit(event="send", send=send, state="cancelled", done=0, total=0)
 
-    # Receiving.
+    # Receiving: owly asks for 15 seconds, as an iPhone does, then says the request is withdrawn.
 
-    def set_discoverable(self, on):
-        self.wanted_discoverable = on
-        if self.config is None:
-            return
-        if on and self.server is None:
-            import opendrop.server as server
-
-            server.AirDropServerHandler = handler_class(self, server.AirDropServerHandler)
-            self.server = server.AirDropServer(self.config)
-            self.server.start_service()
-            threading.Thread(target=self.server.start_server, daemon=True).start()
-        elif not on and self.server is not None:
-            self.server.stop()
-            self.server = None
+    def listen(self, receiver, run):
+        for line in receiver.stdout:
+            event = read_json(line)
+            kind = event.get("event")
+            ask = f"{run}.{event.get('id')}"
+            if kind == "request":
+                files, url = offer([str(item) for item in event.get("items") or []])
+                sender = str(event.get("sender", ""))
+                with self.lock:
+                    self.asks[ask] = (receiver, event.get("id"))
+                emit(event="ask", ask=ask, sender=sender, model=guess_model(sender), files=files, url=url)
+            elif kind in ("withdrawn", "failed"):
+                if kind == "failed":
+                    print(f"koukedrop-engine: receiving {ask}: {event.get('reason')}", file=sys.stderr)
+                with self.lock:
+                    self.asks.pop(ask, None)
+                emit(event="ask_gone", ask=ask)
+            elif kind == "received":
+                emit(event="received", ask=ask, paths=event.get("paths") or [], url=None)
+            elif kind == "urls":
+                emit(event="received", ask=ask, paths=[], url=(event.get("urls") or [None])[0])
+        receiver.wait()
+        with self.lock:
+            gone = [ask for ask, (asked, _) in self.asks.items() if asked is receiver]
+            for ask in gone:
+                del self.asks[ask]
+        for ask in gone:
+            emit(event="ask_gone", ask=ask)
 
     def answer(self, ask, accept):
         with self.lock:
-            waiting = self.asks.get(ask)
-        if waiting is not None:
-            waiting[1] = accept
-            waiting[0].set()
+            asked = self.asks.pop(ask, None)
+        if asked is None:
+            return
+        receiver, request = asked
+        try:
+            receiver.stdin.write(json.dumps({"id": request, "accept": accept}) + "\n")
+            receiver.stdin.flush()
+        except (OSError, ValueError):
+            pass  # it has ended, and the request with it
 
     def simulate_ask(self):
         pass
 
 
-class Counted(io.RawIOBase):
-    """The archive being uploaded, read by http.client a block at a time, telling how far."""
-
-    def __init__(self, data, tell):
-        super().__init__()
-        self.data = io.BytesIO(data)
-        self.total = len(data)
-        self.done = 0
-        self.tell = tell
-
-    def readable(self):
-        return True
-
-    def read(self, size=-1):
-        block = self.data.read(size)
-        self.done += len(block)
-        self.tell(self.done, self.total)
-        return block
-
-
-def archive_of(paths):
-    """The files and folders as AirDrop carries them: a gzipped cpio archive, each at the top.
-    shortcut: built whole in memory as OpenDrop does; stream it once large files matter."""
-    import libarchive
-    from opendrop.util import AbsArchiveWrite
-
-    stream = io.BytesIO()
-    with libarchive.custom_writer(stream.write, "cpio", filter_name="gzip",
-                                  archive_write_class=AbsArchiveWrite) as archive:
-        for path in paths:
-            top = os.path.dirname(os.path.abspath(path))
-            for folder, _, names in os.walk(path) if os.path.isdir(path) else [(None, None, [path])]:
-                members = [os.path.join(folder, name) for name in names] if folder else names
-                if folder:
-                    archive.add_abs_file(folder, "./" + os.path.relpath(folder, top))
-                for member in members:
-                    archive.add_abs_file(member, "./" + os.path.relpath(member, top))
-    return stream.getvalue()
-
-
-def handler_class(engine, base):
-    """OpenDrop's request handler, asking the person before taking files and unpacking them
-    where they belong, rather than taking everything into the folder it runs in."""
-
-    class Handler(base):
-        def handle_ask(self):
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            try:
-                request = plistlib.loads(body)
-            except Exception:
-                request = {}
-            ask = uuid.uuid4().hex[:12]
-            icon = None
-            if request.get("FileIcon"):
-                icon = os.path.join(tempfile.gettempdir(), f"koukedrop-{ask}.jpg")
-                with open(icon, "wb") as f:
-                    f.write(request["FileIcon"])
-            files = [entry.get("FileName", "") for entry in request.get("Files", [])]
-            items = request.get("Items") or []
-            waiting = [threading.Event(), False, self.client_address[0]]
-            with engine.lock:
-                engine.asks[ask] = waiting
-            emit(event="ask", ask=ask, sender=request.get("SenderComputerName", ""),
-                 model=request.get("SenderModelName"), files=files,
-                 url=items[0] if items and not files else None, icon=icon)
-            answered = waiting[0].wait(ASK_TIMEOUT)
-            if not answered:
-                emit(event="ask_gone", ask=ask)
-            if not (answered and waiting[1]):
-                with engine.lock:
-                    engine.asks.pop(ask, None)
-                self.send_response(403)
-                self.send_header("Content-Length", 0)
-                self.end_headers()
-                return
-            reply = plistlib.dumps({
-                "ReceiverModelName": engine.config.computer_model,
-                "ReceiverComputerName": engine.config.computer_name,
-            }, fmt=plistlib.FMT_BINARY)
-            self._set_response(len(reply))
-            self.wfile.write(reply)
-            if not files and items:
-                with engine.lock:
-                    engine.asks.pop(ask, None)
-                emit(event="received", ask=ask, paths=[], url=items[0])
-
-        def handle_upload(self):
-            with engine.lock:
-                ask = next((key for key, value in engine.asks.items()
-                            if value[1] and value[2] == self.client_address[0]), None)
-                if ask is not None:
-                    engine.asks.pop(ask)
-            if ask is None or self.headers.get("transfer-encoding", "").lower() != "chunked":
-                self.send_response(403 if ask is None else 400)
-                self.send_header("Content-Length", 0)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                return
-            if self.headers.get("expect", "").lower() == "100-continue":
-                self.send_response(100)
-                self.send_header("Content-Length", 0)
-                self.end_headers()
-            tell = Progress(lambda done, total: emit(event="receiving", ask=ask, done=done, total=total))
-            try:
-                paths = unpack(Chunked(self.rfile, tell), engine.args.downloads, ask)
-            except Exception as err:
-                print(f"koukedrop-engine: receiving {ask}: {err}", file=sys.stderr)
-                emit(event="ask_gone", ask=ask)
-                self.send_response(500)
-                self.send_header("Content-Length", 0)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", 0)
-            self.send_header("Connection", "close")
-            self.end_headers()
-            emit(event="received", ask=ask, paths=paths, url=None)
-
-    return Handler
-
-
-class Chunked(io.RawIOBase):
-    """An HTTP body sent in chunks, read as one stream, telling how much has come."""
-
-    def __init__(self, rfile, tell):
-        super().__init__()
-        self.rfile = rfile
-        self.chunk = b""
-        self.done = 0
-        self.ended = False
-        self.tell = tell
-
-    def readable(self):
-        return True
-
-    def readinto(self, buffer):
-        if not self.chunk and not self.ended:
-            length = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
-            if length == 0:
-                self.ended = True
-                self.rfile.readline()
-            else:
-                self.chunk = self.rfile.read(length)
-                self.rfile.readline()
-        length = min(len(self.chunk), len(buffer))
-        buffer[:length] = self.chunk[:length]
-        self.chunk = self.chunk[length:]
-        self.done += length
-        self.tell(self.done, None)
-        return length
-
-
-def unpack(stream, downloads, ask):
-    """Unpacks a sent archive into a hidden folder in `downloads`, every member kept inside it,
-    then moves what is at its top into `downloads` under names not taken. Returns their paths."""
-    import libarchive.extract
-    import libarchive.read
-
-    staging = os.path.join(downloads, f".koukedrop-{ask}")
-    os.makedirs(staging, exist_ok=True)
-
-    def inside(archive):
-        for entry in archive:
-            relative = safe_name(entry.pathname)
-            if relative is None:
-                continue  # its data is skipped as the next entry is read
-            entry.pathname = os.path.join(staging, relative)
-            yield entry
-
-    flags = libarchive.extract.EXTRACT_SECURE_NODOTDOT | libarchive.extract.EXTRACT_SECURE_SYMLINKS
-    try:
-        with libarchive.read.stream_reader(stream) as archive:
-            libarchive.extract.extract_entries(inside(archive), flags)
-        paths = []
-        for name in sorted(os.listdir(staging)):
-            target = unique_path(downloads, name)
-            shutil.move(os.path.join(staging, name), target)
-            paths.append(target)
-        return paths
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-
-
 def self_test():
-    assert safe_name("./IMG.jpg") == "IMG.jpg"
-    assert safe_name("/etc/passwd") == os.path.join("etc", "passwd")
-    assert safe_name("a/../../b") is None
-    assert safe_name("..") is None
-    assert safe_name("./") is None
+    assert guess_model("Mika’s iPhone") == "iPhone" and guess_model("家裡的 iMac") == "Mac"
+    assert guess_model("Ren's MacBook Air") == "Mac" and guess_model("Yuki") is None
+    assert offer(["IMG.jpg", "a.pdf"]) == (["IMG.jpg", "a.pdf"], None)
+    assert offer(["https://example.com/a"]) == ([], "https://example.com/a")
+    assert offer([]) == ([], None)
+    assert list(lines(io.BufferedReader(io.BytesIO(b"accepted\n\r1 / 4 bytes\r4 / 4 bytes\nok")))) == [
+        b"accepted", b"", b"1 / 4 bytes", b"4 / 4 bytes", b"ok"]
+    assert SENT.fullmatch(b"1 / 4 bytes")[2] == b"4" and not SENT.fullmatch(b"accepted")
     folder = tempfile.mkdtemp()
     try:
         assert unique_path(folder, "IMG.jpg") == os.path.join(folder, "IMG.jpg")
@@ -646,11 +532,7 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--name", default=os.uname().nodename, help="this computer's name, as devices show it")
-    parser.add_argument("--model", default="Nekoland", help="this computer's model, as devices show it")
-    parser.add_argument("--interface", default="awdl0")
     parser.add_argument("--downloads", default=os.path.expanduser("~/Downloads"))
-    parser.add_argument("--keys", default=os.path.join(
-        os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nekoland", "koukedrop"))
     parser.add_argument("--simulate", action="store_true")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -658,7 +540,7 @@ def main():
         self_test()
         return
 
-    engine = Simulated(args) if args.simulate else Awdl(args)
+    engine = Simulated(args) if args.simulate else Owly(args)
     engine.start()
     for line in sys.stdin:
         try:

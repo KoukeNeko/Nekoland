@@ -27,8 +27,7 @@ build_packages="build-essential pkg-config clang libclang-dev git curl ca-certif
     libwayland-dev libxkbcommon-dev libinput-dev libudev-dev libseat-dev libgbm-dev libdrm-dev
     libegl-dev libgles-dev libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev libgtk-4-dev
     libadwaita-1-dev libvte-2.91-gtk4-dev libpoppler-glib-dev libfontconfig-dev libfreetype-dev libpam0g-dev
-    gcc-mingw-w64-x86-64
-    cmake libpcap-dev libev-dev libnl-3-dev libnl-genl-3-dev libnl-route-3-dev protobuf-compiler libdbus-1-dev"
+    gcc-mingw-w64-x86-64 protobuf-compiler libdbus-1-dev"
 # What it runs with: Mesa to draw, with Vulkan and video decoding on the GPU, Xwayland, the
 # wallpaper, terminal, portals, the network, sound, printing, languages, clipboard, fonts and
 # icons, Kvantum for Qt programs to take the look, the input method, the applications the
@@ -49,7 +48,7 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     tesseract-ocr tesseract-ocr-chi-tra tesseract-ocr-eng zbar-tools libnotify-bin
     udisks2 parted e2fsprogs btrfs-progs xfsprogs exfatprogs ntfs-3g dosfstools smartmontools zstd
     gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 openrgb
-    iw libpcap0.8t64 libpcap0.8 libev4t64 libev4 libnl-3-200 libnl-genl-3-200 libnl-route-3-200 python3-venv"
+    iw hostapd"
 # Intel's video decoding, for the GPUs Intel makes, which are on amd64 only; Mesa's covers the rest.
 [ "$(dpkg --print-architecture)" != amd64 ] || run_packages="$run_packages intel-media-va-driver"
 # The login window, greetd's, and AccountsService, which keeps the pictures it shows; not under
@@ -147,7 +146,8 @@ say "Installing into /usr/local"
 sudo true
 # Next to each other: the compositor finds its programs and libnekoland_menus.so where it is.
 for program in "$target/release/nekoland" "$target/release/nekoland-"*; do
-    case $program in *.d) continue ;; esac
+    # owly's go where its packages put them, below.
+    case $program in *.d | */nekoland-owly | */nekoland-owlyd) continue ;; esac
     sudo install -m 755 "$program" /usr/local/bin/
 done
 sudo install -m 644 "$target/release/libnekoland_menus.so" /usr/local/bin/
@@ -202,21 +202,23 @@ done
 sudo install -m 755 "$src/shell/conform-icons.py" /usr/local/bin/nekoland-conform-icons
 sudo install -m 755 "$src/shell/conform-electron.py" /usr/local/bin/nekoland-conform-electron
 sudo install -m 755 "$src/shell/hand-over-network.sh" /usr/local/bin/nekoland-hand-over-network
-# KoukeDrop's AirDrop engine, on OpenDrop from third_party in a virtual environment of its own
-# with what it needs from PyPI; without it KoukeDrop still does Quick Share.
-koukedrop_python=/usr/local/lib/nekoland/koukedrop
-if { [ -x "$koukedrop_python/bin/python3" ] || sudo python3 -m venv "$koukedrop_python"; } &&
-    sudo "$koukedrop_python/bin/pip" install -q --upgrade "$src/third_party/opendrop"; then
-    engine=$(mktemp)
-    sed "1s|.*|#!$koukedrop_python/bin/python3|" "$src/shell/koukedrop-engine.py" >"$engine"
-    sudo install -Dm 755 "$engine" /usr/local/libexec/nekoland-koukedrop-engine
-    rm "$engine"
-else
-    echo "KoukeDrop's AirDrop engine was not installed: KoukeDrop does Quick Share alone." >&2
+# KoukeDrop's AirDrop engine, which runs owly, and owly as its own packages lay it out, in /usr:
+# owlyd, the service that lends the Wi-Fi card's AWDL link to whoever sits at the computer,
+# started by D-Bus when asked, with its D-Bus, polkit, NetworkManager and udev files, which
+# are not read from /usr/local.
+sudo install -Dm 755 "$src/shell/koukedrop-engine.py" /usr/local/libexec/nekoland-koukedrop-engine
+owly=$(mktemp -d)
+install -Dm 755 "$target/release/nekoland-owly" "$owly/release/owly"
+install -Dm 755 "$target/release/nekoland-owlyd" "$owly/release/owlyd"
+sudo TARGET="$owly" sh "$src/third_party/owly/packaging/install.sh" owly
+rm -r "$owly"
+if booted_with_systemd; then
+    sudo nmcli general reload conf || true
+    # OWL's links, which owly replaced, and what OpenDrop was installed in.
+    sudo systemctl stop 'nekoland-owl@*.service'
 fi
-# Its AWDL link on the card Settings picks, which whoever sits at the computer may turn on.
-sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/shell/nekoland-owl@.service"
-sudo install -Dm 644 -t /etc/polkit-1/rules.d "$src/shell/50-nekoland-owl.rules"
+sudo rm -rf /etc/systemd/system/*.wants/nekoland-owl@*.service /usr/local/lib/systemd/system/nekoland-owl@.service \
+    /usr/local/bin/nekoland-owl /etc/polkit-1/rules.d/50-nekoland-owl.rules /usr/local/lib/nekoland/koukedrop
 # The sensors' panel sets the fans through it as root, polkit asking for the password.
 sudo install -Dm 755 "$src/shell/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
 sudo install -Dm 644 -t /usr/share/polkit-1/actions "$src/shell/io.github.koukeneko.Nekoland.fan.policy"

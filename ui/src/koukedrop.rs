@@ -1,5 +1,5 @@
 //! `nekoland-koukedrop`: KoukeDrop, files to and from the devices nearby as the Mac's AirDrop
-//! moves them: iPhones, iPads and Macs over AirDrop's own protocol, through OWL and OpenDrop, and
+//! moves them: iPhones, iPads and Macs over AirDrop's own protocol, through owly, and
 //! Android devices over Quick Share, through rquickshare. One program stays running while this
 //! computer may be found or a transfer is on: its window lists the devices nearby to drop files
 //! on, `--share` opens the sheet that sends chosen files, and a device asking to send is shown as

@@ -748,12 +748,15 @@ to check for Android; it comes through Do Not Disturb, and dismissing it decline
 comes is put in Downloads, with a notification that shows it in Files; a link sent is
 opened and text is copied.
 
-For the Apple devices it needs a Wi-Fi card that can go into monitor mode and inject
-frames, given to it alone: [OWL](https://github.com/seemoo-lab/owl) (`third_party/owl`,
-GPL-3.0) speaks Apple Wireless Direct Link on it as `nekoland-owl@<card>.service`, and
-[OpenDrop](https://github.com/seemoo-lab/opendrop) (`third_party/opendrop`, GPL-3.0)
-AirDrop over it, in `shell/koukedrop-engine.py`. Settings' KoukeDrop page picks the card
-(or none) and turns each kind of device off. Quick Share needs no card of its own: it
+For the Apple devices it borrows the computer's Wi-Fi card while it looks for devices or
+may be found, through [owly](https://github.com/t4t5/owly) (`third_party/owly`, MIT, at
+b611c30 without its packet captures): owlyd, a system service D-Bus starts, runs Apple
+Wireless Direct Link on the card, and `shell/koukedrop-engine.py` runs `owly radio up`,
+`owly browse`, `owly receive` and `owly send` over it. Some cards stay on Wi-Fi meanwhile,
+sharing the router's channel, which has to be 6, 44 or 149; others leave Wi-Fi until it is
+given back. `owly doctor` says which, and owly's README lists the cards tried. The
+firewall has to let TCP 8771 in on `awdl0` for a phone to find the computer. Settings'
+KoukeDrop page turns each kind of device off. Quick Share needs no card of its own: it
 goes over the network the computer is on through
 [rquickshare](https://github.com/Martichou/rquickshare)'s `core_lib`
 (`third_party/rquickshare`, GPL-3.0) in `nekoland-koukedrop-quickshare` (`quickshare/`).
@@ -1124,7 +1127,7 @@ it in effect, or says why not; `'unset KEY'` puts one back at its default.
 - A notification's actions and reply field are on its banner only, not in the
   Notification Center, which forgets notifications when Nekoland restarts. A reply is
   sent with Return; the field has no send button.
-- KoukeDrop has not yet been tried with a real AWDL card, iPhone or Android phone
+- KoukeDrop has not yet been tried with a real Wi-Fi card, iPhone or Android phone
   ([#1](https://github.com/KoukeNeko/Nekoland/issues/1)); what is known to work is its
   simulation.
 
