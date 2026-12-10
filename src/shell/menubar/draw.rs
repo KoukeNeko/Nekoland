@@ -365,8 +365,8 @@ impl MenuBar {
         moving.sort_by_key(|icon| {
             let name = self.order_name(&icon.0);
             let rank = name.as_ref().and_then(|name| order.iter().position(|placed| placed == name));
-            // An input method not yet placed starts at the right, by the control centre, where
-            // Windows and the Mac have theirs.
+            // An input method not yet placed starts at the right, by the clock, where Windows
+            // and the Mac have theirs.
             let input_method = name.is_some_and(|name| {
                 let name = name.to_ascii_lowercase();
                 name.starts_with("item:fcitx") || name.starts_with("item:ibus")
@@ -458,8 +458,8 @@ impl MenuBar {
         }
     }
 
-    /// Draws the bar's right end, from the edge in: the bell, the clock and the island, and
-    /// keeps where each is. Returns where the system's items begin, on their right.
+    /// Draws the bar's right end, from the edge in: the bell, the control center's button, the
+    /// clock and the island, and keeps where each is. Returns where the system's items begin, on their right.
     pub(super) fn draw_clock_side(
         &mut self,
         cr: &Context,
@@ -470,7 +470,8 @@ impl MenuBar {
         config: &config::Config,
     ) -> i32 {
         let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
-        // Right, from the edge in: the bell, the clock, the system's items, then the programs'.
+        // Right, from the edge in: the bell, the control center's button, the clock, the
+        // system's items, then the programs'.
         let slot = STATUS_ICON + config.menu_bar_spacing.min(32) as i32;
         let icon_at = |side| f64::from(side - STATUS_ICON) / 2.0;
         // The bell is what lights while the Notification Center is open, not the clock.
@@ -490,10 +491,26 @@ impl MenuBar {
             rect: bell_rect,
             source: Source::Notifications,
         });
+        let control_rect = Rectangle::new((bell_rect.loc.x - slot, 0).into(), bell_rect.size);
+        let control_lit = self.control().is_some();
+        if control_lit {
+            highlight(cr, control_rect, colors);
+        }
+        control::draw_bar_icon(
+            cr,
+            f64::from(control_rect.loc.x) + icon_at(slot),
+            icon_at(MENU_BAR_HEIGHT),
+            f64::from(STATUS_ICON),
+            if control_lit { colors.on_ink } else { colors.ink },
+        );
+        self.titles.push(Title {
+            rect: control_rect,
+            source: Source::Control,
+        });
         let clock_font = font("Medium", 10.0);
         let glyph_room = clock.glyph_day.map_or(0, |_| GLYPH_WIDTH + GLYPH_GAP);
         let clock_width = glyph_room + text_size(&clock.text, &clock_font).0;
-        let mut right = bell_rect.loc.x - CLOCK_PADDING - clock_width;
+        let mut right = control_rect.loc.x - CLOCK_PADDING - clock_width;
         let clock_rect = Rectangle::new(
             (right - CLOCK_PADDING, 0).into(),
             (clock_width + CLOCK_PADDING * 2, MENU_BAR_HEIGHT).into(),
@@ -538,7 +555,7 @@ impl MenuBar {
 
     /// The items the bar shows right of the menus, the system's first and the programs' after.
     pub(super) fn status_icons(&self, config: &config::Config) -> Vec<Icon> {
-        let mut icons: Vec<Icon> = vec![(Source::Control, String::new(), String::new(), String::new(), None)];
+        let mut icons: Vec<Icon> = Vec::new();
         if self.recording {
             icons.push((
                 Source::Recording,
@@ -607,7 +624,6 @@ impl MenuBar {
     ) {
         let center = f64::from(MENU_BAR_HEIGHT) / 2.0;
         let clock_font = font("Medium", 10.0);
-        let icon_at = |side| f64::from(side - STATUS_ICON) / 2.0;
         let now = Instant::now();
         // A frame late by much is not taken as a jump.
         let seconds = now.duration_since(self.slid).as_secs_f64().min(0.05);
@@ -631,7 +647,6 @@ impl MenuBar {
             cr.translate(shift, 0.0);
             let base = slot;
             let lit = open == Some(first + index)
-                || (source == Source::Control && self.control().is_some())
                 || (source == Source::Sound && self.sound_panel().is_some())
                 || matches!(source, Source::Stats(view) if self.stats_panel().is_some_and(|open| view.owns(open.view)));
             if lit {
@@ -642,10 +657,7 @@ impl MenuBar {
                 let at = f64::from(rect.loc.x + (base - STATUS_ICON) / 2);
                 show_text(cr, percent, &clock_font, at, center, tint);
             }
-            let (icon_x, icon_y) = (f64::from(rect.loc.x) + icon_at(rect.size.w), icon_at(MENU_BAR_HEIGHT));
-            if source == Source::Control {
-                control::draw_bar_icon(cr, icon_x, icon_y, f64::from(STATUS_ICON), tint);
-            } else if let Source::Stats(View::Module(module)) = source {
+            if let Source::Stats(View::Module(module)) = source {
                 self.stats.draw_item(cr, module, rect, tint, config);
             } else if source == Source::Stats(View::Summary) {
                 self.stats.draw_combined(cr, rect, tint, config);
