@@ -27,39 +27,22 @@ mod users;
 use nekoland_ui::web;
 mod wifi;
 mod windows;
-#[path = "settings/lock_screen.rs"]
 mod lock_screen;
-#[path = "settings/hover.rs"]
 mod hover;
-#[path = "settings/fonts.rs"]
 mod fonts;
-#[path = "settings/appearance.rs"]
 mod appearance;
-#[path = "settings/keyboard.rs"]
 mod keyboard;
-#[path = "settings/sound.rs"]
 mod sound;
-#[path = "settings/sharing.rs"]
 mod sharing;
-#[path = "settings/koukedrop.rs"]
 mod koukedrop;
-#[path = "settings/updates.rs"]
 mod updates;
-#[path = "settings/design.rs"]
 mod design;
-#[path = "settings/vpn.rs"]
 mod vpn;
-#[path = "settings/sunshine.rs"]
 mod sunshine;
-#[path = "settings/storage.rs"]
 mod storage;
-#[path = "settings/devices.rs"]
 mod devices;
-#[path = "settings/stats.rs"]
 mod stats;
-#[path = "settings/lighting.rs"]
 mod lighting;
-#[path = "settings/battery.rs"]
 mod battery;
 use common::radius;
 use common::menu_size;
@@ -4373,7 +4356,7 @@ mod tests {
 
     #[test]
     fn the_gtk_look_has_the_design_tokens() {
-        let theme = include_str!("../ui/theme.slint");
+        let theme = include_str!("../../ui/theme.slint");
         let (light, dark) = GTK_LOOK
             .split_once("@media (prefers-color-scheme: dark)")
             .expect("a dark part");
@@ -4405,8 +4388,8 @@ mod tests {
     /// The GTK 3 theme names the same colours as the GTK 4 look, light and dark.
     #[test]
     fn the_gtk3_theme_has_the_gtk4_tokens() {
-        let light = include_str!("../../shell/gtk3/Nekoland/gtk-3.0/gtk.css");
-        let dark = include_str!("../../shell/gtk3/Nekoland/gtk-3.0/gtk-dark.css");
+        let light = include_str!("../../../shell/gtk3/Nekoland/gtk-3.0/gtk.css");
+        let dark = include_str!("../../../shell/gtk3/Nekoland/gtk-3.0/gtk-dark.css");
         for token in TOKENS
             .map(|(token, ..)| token)
             .into_iter()

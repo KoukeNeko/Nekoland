@@ -18,9 +18,7 @@ use serde::{Deserialize, Serialize};
 use nekoland_ui::alert;
 use common::atomic_write;
 use nekoland_ui::split;
-#[path = "disk/chart.rs"]
 mod chart;
-#[path = "disk/scan.rs"]
 mod scan;
 
 use chart::{Item, Tile, Wedge};

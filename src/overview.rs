@@ -1908,6 +1908,7 @@ impl Nekoland {
                 let sym = Keysym::from(raw);
                 return self.overview_rename_key(sym, sym.key_char());
             }
+            ImeEvent::Gone => return false,
         }
         self.refresh_overview_bar();
         true

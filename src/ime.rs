@@ -50,6 +50,8 @@ pub enum ImeEvent {
     Candidates(Option<Candidates>),
     /// A key the input method did not take, to be handled as it would be without one.
     Key(u32),
+    /// Fcitx is not there, or no longer: the next key looks for it again.
+    Gone,
 }
 
 pub struct Ime {
@@ -63,8 +65,8 @@ impl Ime {
     }
 }
 
-/// How long after Fcitx was not there it is not looked for again: each key asks for it, on
-/// the compositor's thread, a new connection to the bus each time.
+/// How long after Fcitx was not there it is not looked for again: each key would start a
+/// thread and a new connection to the bus.
 const FCITX_RETRY: Duration = Duration::from_secs(5);
 
 /// How long Fcitx has to answer a call.
@@ -73,19 +75,46 @@ const FCITX_TIMEOUT: Duration = Duration::from_secs(1);
 /// When Fcitx was last looked for and not there.
 static MISSED: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Connects to Fcitx and makes an input context. None when Fcitx is not running, or was not
-/// a moment ago.
+/// Starts a thread that connects to Fcitx, makes an input context and hands it the keys sent
+/// meanwhile and after. None when Fcitx was not there a moment ago. The thread says
+/// `ImeEvent::Gone` when Fcitx is not there or has gone.
 pub fn start(events: Sender<Event>) -> Option<Ime> {
     if MISSED.lock().unwrap().is_some_and(|at| at.elapsed() < FCITX_RETRY) {
         return None;
     }
-    let ime = connect(events);
-    *MISSED.lock().unwrap() = ime.is_none().then(Instant::now);
-    ime
+    let (requests, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("nekoland-ime".into())
+        .spawn(move || {
+            // Connected here, not on the compositor's thread, which a Fcitx that froze would
+            // hold for as long as it is given to answer.
+            match connect(&events) {
+                Some((connection, path)) => serve(&connection, &path, &receiver, &events),
+                None => *MISSED.lock().unwrap() = Some(Instant::now()),
+            }
+            // Keys sent until the compositor has heard are typed as they would be without
+            // Fcitx, after this in the same queue, so in the order they were pressed.
+            let _ = events.send(Event::Ime(ImeEvent::Gone));
+            for request in receiver {
+                typed_without(&request, &events);
+            }
+        })
+        .inspect_err(|err| tracing::warn!("input method: {err}"))
+        .ok()?;
+    Some(Ime { requests })
 }
 
-fn connect(events: Sender<Event>) -> Option<Ime> {
-    // Asked on the compositor's thread: a Fcitx that froze would otherwise freeze the desktop.
+/// A key pressed is typed as it would be without the input method.
+fn typed_without(request: &Request, events: &Sender<Event>) {
+    if let Request::Key(key) = request {
+        if !key.release {
+            let _ = events.send(Event::Ime(ImeEvent::Key(key.keysym)));
+        }
+    }
+}
+
+/// A connection to Fcitx and the input context made on it, whose signals a thread passes on.
+fn connect(events: &Sender<Event>) -> Option<(zbus::blocking::Connection, OwnedObjectPath)> {
     let connection = zbus::blocking::connection::Builder::session()
         .and_then(|builder| builder.method_timeout(FCITX_TIMEOUT).build())
         .inspect_err(|err| tracing::warn!("input method: {err}"))
@@ -130,49 +159,51 @@ fn connect(events: Sender<Event>) -> Option<Ime> {
             }
         })
         .ok()?;
+    Some((connection, path))
+}
 
-    let (requests, receiver) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("nekoland-ime".into())
-        .spawn(move || {
-            let context = |method: &str| {
-                connection.call_method(Some(FCITX), path.as_str(), Some(INPUT_CONTEXT), method, &())
-            };
-            for request in receiver {
-                let key = match request {
-                    Request::Key(key) => Some(key),
-                    Request::Focus => None,
-                };
-                let result = match request {
-                    Request::Focus => context("Reset").and_then(|_| context("FocusIn")).map(drop),
-                    Request::Key(key) => connection
-                        .call_method(
-                            Some(FCITX),
-                            path.as_str(),
-                            Some(INPUT_CONTEXT),
-                            "ProcessKeyEvent",
-                            &(key.keysym, key.keycode, key.state, key.release, key.time),
-                        )
-                        .and_then(|reply| reply.body().deserialize::<bool>())
-                        .map(|handled| {
-                            if !handled && !key.release {
-                                let _ = events.send(Event::Ime(ImeEvent::Key(key.keysym)));
-                            }
-                        }),
-                };
-                // The context is gone with Fcitx; the key is typed as it would be without it,
-                // and the next one starts another.
-                if let Err(err) = result {
-                    tracing::warn!("input method: {err}");
-                    if let Some(key) = key.filter(|key| !key.release) {
+/// Hands the input context each request until Fcitx no longer answers or no more are sent.
+fn serve(
+    connection: &zbus::blocking::Connection,
+    path: &OwnedObjectPath,
+    requests: &mpsc::Receiver<Request>,
+    events: &Sender<Event>,
+) {
+    let context = |method: &str| {
+        connection.call_method(Some(FCITX), path.as_str(), Some(INPUT_CONTEXT), method, &()).map(drop)
+    };
+    let focus = || context("Reset").and_then(|()| context("FocusIn"));
+    // A context made after a view said it takes keys has not heard it.
+    let mut focused = false;
+    for request in requests {
+        let result = match &request {
+            Request::Focus => focus(),
+            Request::Key(key) => if focused { Ok(()) } else { focus() }
+                .and_then(|()| {
+                    connection.call_method(
+                        Some(FCITX),
+                        path.as_str(),
+                        Some(INPUT_CONTEXT),
+                        "ProcessKeyEvent",
+                        &(key.keysym, key.keycode, key.state, key.release, key.time),
+                    )
+                })
+                .and_then(|reply| reply.body().deserialize::<bool>())
+                .map(|handled| {
+                    if !handled && !key.release {
                         let _ = events.send(Event::Ime(ImeEvent::Key(key.keysym)));
                     }
-                    break;
-                }
-            }
-        })
-        .ok()?;
-    Some(Ime { requests })
+                }),
+        };
+        focused = true;
+        // The context is gone with Fcitx; the key is typed as it would be without it, and
+        // the next one starts another.
+        if let Err(err) = result {
+            tracing::warn!("input method: {err}");
+            typed_without(&request, events);
+            return;
+        }
+    }
 }
 
 /// What a signal of Fcitx's input context tells, when it is one Nekoland shows.
@@ -297,6 +328,10 @@ impl crate::state::Nekoland {
     /// the applications' text field.
     pub fn ime_event(&mut self, event: ImeEvent) {
         use smithay::input::keyboard::Keysym;
+        if event == ImeEvent::Gone {
+            self.ime = None;
+            return;
+        }
         if self.notices.replying.is_some() {
             self.notice_reply_ime(event);
             return;
@@ -310,6 +345,7 @@ impl crate::state::Nekoland {
                 }
                 ImeEvent::Preedit(text) => note.preedit = text,
                 ImeEvent::Candidates(candidates) => self.hover.candidates = candidates,
+                ImeEvent::Gone => {}
             }
             return;
         }
@@ -322,6 +358,7 @@ impl crate::state::Nekoland {
                 }
                 ImeEvent::Preedit(text) => rename.preedit = text,
                 ImeEvent::Candidates(candidates) => self.desktop.candidates = candidates,
+                ImeEvent::Gone => {}
             }
             return;
         }
@@ -349,6 +386,7 @@ impl crate::state::Nekoland {
                     apps.candidates = candidates;
                 }
             }
+            ImeEvent::Gone => {}
         }
     }
 }

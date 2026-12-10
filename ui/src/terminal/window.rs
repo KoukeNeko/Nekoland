@@ -46,15 +46,10 @@ const ZOOM_MAX: f64 = 3.0;
 const PCRE2_CASELESS: u32 = 0x0000_0008;
 const PCRE2_MULTILINE: u32 = 0x0000_0400;
 
-#[path = "window_palette.rs"]
 mod palette_items;
-#[path = "window_worktree.rs"]
 mod worktree_flows;
-#[path = "window_api.rs"]
 mod api_answers;
-#[path = "window_drop_down.rs"]
 mod drop_down;
-#[path = "window_carry.rs"]
 mod carry_flows;
 
 pub use api_answers::{answer as answer_api, publish_agent_states};

@@ -20,35 +20,21 @@ use gtk::{gdk, gio, glib, pango};
 
 use nekoland_ui::alert;
 use common::atomic_write;
-#[path = "preview/annots.rs"]
 mod annots;
 use nekoland_ui::browse;
 use nekoland_ui::split;
-#[path = "preview/document.rs"]
 mod document;
-#[path = "preview/edit.rs"]
 mod edit;
-#[path = "preview/imaging.rs"]
 mod imaging;
-#[path = "preview/inspector.rs"]
 mod inspector;
-#[path = "preview/markup.rs"]
 mod markup;
-#[path = "preview/menus.rs"]
 mod menus;
-#[path = "preview/pdfdoc.rs"]
 mod pdfdoc;
-#[path = "preview/prefs.rs"]
 mod prefs;
-#[path = "preview/subject.rs"]
 mod subject;
-#[path = "preview/printing.rs"]
 mod printing;
-#[path = "preview/settings.rs"]
 mod settings;
-#[path = "preview/shapes.rs"]
 mod shapes;
-#[path = "preview/view.rs"]
 mod view;
 use common::radius;
 

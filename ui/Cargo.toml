@@ -14,19 +14,19 @@ path = "src/confirm.rs"
 
 [[bin]]
 name = "nekoland-launcher"
-path = "src/launcher.rs"
+path = "src/launcher/main.rs"
 
 [[bin]]
 name = "nekoland-settings"
-path = "src/settings.rs"
+path = "src/settings/main.rs"
 
 [[bin]]
 name = "nekoland-calendar"
-path = "src/calendar.rs"
+path = "src/calendar/main.rs"
 
 [[bin]]
 name = "nekoland-store"
-path = "src/store.rs"
+path = "src/store/main.rs"
 
 [[bin]]
 name = "nekoland-askpass"
@@ -54,31 +54,31 @@ path = "src/fileop.rs"
 
 [[bin]]
 name = "nekoland-files"
-path = "src/files.rs"
+path = "src/files/main.rs"
 
 [[bin]]
 name = "nekoland-tasks"
-path = "src/tasks.rs"
+path = "src/tasks/main.rs"
 
 [[bin]]
 name = "nekoland-disk"
-path = "src/disk.rs"
+path = "src/disk/main.rs"
 
 [[bin]]
 name = "nekoland-disks"
-path = "src/disks.rs"
+path = "src/disks/main.rs"
 
 [[bin]]
 name = "nekoland-preview"
-path = "src/preview.rs"
+path = "src/preview/main.rs"
 
 [[bin]]
 name = "nekoland-shot"
-path = "src/shot.rs"
+path = "src/shot/main.rs"
 
 [[bin]]
 name = "nekoland-terminal"
-path = "src/terminal.rs"
+path = "src/terminal/main.rs"
 
 [[bin]]
 name = "nekoland-security"
@@ -90,7 +90,7 @@ path = "src/keyboard.rs"
 
 [[bin]]
 name = "nekoland-koukedrop"
-path = "src/koukedrop.rs"
+path = "src/koukedrop/main.rs"
 
 [lints]
 workspace = true

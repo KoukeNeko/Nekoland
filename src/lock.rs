@@ -109,7 +109,7 @@ fn locker_finger_misses() -> Option<std::path::PathBuf> {
 }
 
 /// Marks the session at the computer locked, from its lock to its unlock, in the state folder.
-/// Settings' autologin looks for it too, in ui/src/users.rs.
+/// Settings' autologin looks for it too, in ui/src/settings/users.rs.
 fn locked_marker() -> Option<std::path::PathBuf> {
     Some(state_folder()?.join("locked"))
 }

@@ -5,15 +5,11 @@
 //! `.deb` package files it is given to open.
 
 use nekoland_ui::alert;
-#[path = "store/browsers.rs"]
 mod browsers;
-#[path = "store/choice.rs"]
 mod choice;
-#[path = "store/deb.rs"]
 mod deb;
 use nekoland_ui::focus;
 use common::ipc;
-#[path = "store/pling.rs"]
 mod pling;
 use nekoland_ui::program;
 use nekoland_ui::removal;

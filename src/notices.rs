@@ -1067,6 +1067,7 @@ impl Nekoland {
                 self.notice_reply_key(sym, sym.key_char());
                 return;
             }
+            ImeEvent::Gone => return,
         }
         self.redraw_banner(id);
     }

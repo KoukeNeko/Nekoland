@@ -337,7 +337,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   RemoteApp (`nekoland-settings --windows-app`), at the display's scale: the page has Windows list the programs in
   its Start menu, with their icons and the types of file they open, so that such a file
   opens in Windows from Files. One connection is kept for all of them, in which an agent
-  of Nekoland's (`ui/src/windows/agent.ps1`) starts the programs and tells their windows
+  of Nekoland's (`ui/src/settings/windows/agent.ps1`) starts the programs and tells their windows
   apart, so that each is its own application in the Dock under Nekoland's title bar.
   Microsoft Store and what is installed from it are among the programs listed, known by
   their names there (`shell:AppsFolder\…`) rather than by paths that change as they update.
@@ -353,7 +353,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   the file's menu there, as Windows last listed it for files of the kind, and the
   programs installed in Wine's bottles to open the file with, and what those add to the
   menu themselves, as 7-Zip does, which a Windows program built with MinGW
-  (`ui/src/windows/shellmenu.c`) asks them for. Copy `shell/io.github.koukeneko.Nekoland.Settings.desktop` to
+  (`ui/src/settings/windows/shellmenu.c`) asks them for. Copy `shell/io.github.koukeneko.Nekoland.Settings.desktop` to
   `~/.local/share/applications/` to find it among the applications.
 - The launcher, `nekoland-launcher` from `ui/`, opens with Alt+Space and closes with it
   again or when anything else is clicked. It finds applications by name, in the user's

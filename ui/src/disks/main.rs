@@ -19,11 +19,8 @@ use gtk::{gdk, gio, glib};
 use nekoland_ui::alert;
 use nekoland_ui::program;
 use nekoland_ui::split;
-#[path = "disks/map.rs"]
 mod map;
-#[path = "disks/model.rs"]
 mod model;
-#[path = "disks/ops.rs"]
 mod ops;
 use common::radius;
 

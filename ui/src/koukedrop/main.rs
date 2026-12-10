@@ -21,10 +21,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use common::atomic_write;
-#[path = "koukedrop/engine.rs"]
 mod engine;
 use common::radius;
-#[path = "koukedrop/view.rs"]
 mod view;
 
 use engine::{Engine, Event, Kind, Protocol, SendState};

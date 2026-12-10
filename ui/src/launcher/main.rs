@@ -11,23 +11,14 @@
 
 // The crate's other programs have modules of these names beside this file.
 use nekoland_ui::launcher::apps;
-#[path = "launcher/calc.rs"]
 mod calc;
-#[path = "launcher/clock.rs"]
 mod clock;
-#[path = "launcher/commands.rs"]
 mod commands;
-#[path = "launcher/contents.rs"]
 mod contents;
-#[path = "launcher/emoji.rs"]
 mod emoji;
-#[path = "launcher/files.rs"]
 mod files;
-#[path = "launcher/kinds.rs"]
 mod kinds;
-#[path = "launcher/rates.rs"]
 mod rates;
-#[path = "launcher/store.rs"]
 mod store;
 use common::atomic_write;
 use common::ipc;

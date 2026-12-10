@@ -9,117 +9,63 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-#[path = "terminal/agent.rs"]
 mod agent;
 use common::atomic_write;
 use common::ipc;
 use common::radius;
-#[path = "terminal/api.rs"]
 mod api;
-#[path = "terminal/carry.rs"]
 mod carry;
-#[path = "terminal/badges.rs"]
 mod badges;
-#[path = "terminal/github.rs"]
 mod github;
-#[path = "terminal/ports.rs"]
 mod ports;
-#[path = "terminal/config.rs"]
 mod config;
-#[path = "terminal/context_card.rs"]
 mod context_card;
-#[path = "terminal/lang.rs"]
 mod lang;
-#[path = "terminal/layouts.rs"]
 mod layouts;
-#[path = "terminal/graphics_stream.rs"]
 mod graphics_stream;
-#[path = "terminal/hint_mode.rs"]
 mod hint_mode;
-#[path = "terminal/images.rs"]
 mod images;
-#[path = "terminal/hints.rs"]
 mod hints;
-#[path = "terminal/jobs.rs"]
 mod jobs;
-#[path = "terminal/osc.rs"]
 mod osc;
-#[path = "terminal/palette.rs"]
 mod palette;
-#[path = "terminal/page.rs"]
 mod page;
-#[path = "terminal/pane.rs"]
 mod pane;
-#[path = "terminal/preview.rs"]
 mod preview;
 use common::proc;
-#[path = "terminal/profile_settings.rs"]
 mod profile_settings;
-#[path = "terminal/profiles.rs"]
 mod profiles;
-#[path = "terminal/push.rs"]
 mod push;
-#[path = "terminal/push_settings.rs"]
 mod push_settings;
-#[path = "terminal/restore.rs"]
 mod restore;
-#[path = "terminal/saved_settings.rs"]
 mod saved_settings;
-#[path = "terminal/remove_dialog.rs"]
 mod remove_dialog;
-#[path = "terminal/worktree.rs"]
 mod worktree;
-#[path = "terminal/scheme_import.rs"]
 mod scheme_import;
-#[path = "terminal/screen.rs"]
 mod screen;
-#[path = "terminal/session.rs"]
 mod session;
-#[path = "terminal/settings.rs"]
 mod settings;
-#[path = "terminal/shell_integration.rs"]
 mod shell_integration;
-#[path = "terminal/sidebar.rs"]
 mod sidebar;
-#[path = "terminal/strip_layout.rs"]
 mod strip_layout;
-#[path = "terminal/subagent_drawer.rs"]
 mod subagent_drawer;
-#[path = "terminal/key_input.rs"]
 mod key_input;
-#[path = "terminal/kitty_keyboard.rs"]
 mod kitty_keyboard;
-#[path = "terminal/launcher.rs"]
 mod launcher;
-#[path = "terminal/kitty_graphics.rs"]
 mod kitty_graphics;
-#[path = "terminal/ligatures.rs"]
 mod ligatures;
-#[path = "terminal/markup.rs"]
 mod markup;
-#[path = "terminal/screen_rows.rs"]
 mod screen_rows;
-#[path = "terminal/sixel.rs"]
 mod sixel;
-#[path = "terminal/sticky_header.rs"]
 mod sticky_header;
-#[path = "terminal/subagents.rs"]
 mod subagents;
-#[path = "terminal/subagents_card.rs"]
 mod subagents_card;
-#[path = "terminal/theme.rs"]
 mod theme;
-#[path = "terminal/title.rs"]
 mod title;
-#[path = "terminal/titlebar.rs"]
 mod titlebar;
-#[path = "terminal/trigger_settings.rs"]
 mod trigger_settings;
-#[path = "terminal/triggers.rs"]
 mod triggers;
-#[path = "terminal/usage.rs"]
 mod usage;
-#[path = "terminal/window.rs"]
 mod window;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Terminal";

@@ -16,20 +16,15 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use nekoland_ui::alert;
-#[path = "tasks/details.rs"]
 mod details;
 use common::gpu;
 use common::ipc;
 use nekoland_ui::program;
 use common::rest;
-#[path = "tasks/perf.rs"]
 mod perf;
 use common::proc;
-#[path = "tasks/services.rs"]
 mod services;
-#[path = "tasks/startup.rs"]
 mod startup;
-#[path = "tasks/table.rs"]
 mod table;
 
 use proc::{Machine, Proc};

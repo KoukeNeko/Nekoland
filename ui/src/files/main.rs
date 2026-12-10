@@ -36,28 +36,18 @@ use nekoland_ui::split;
 use nekoland_ui::browse;
 use nekoland_ui::focus;
 use nekoland_ui::files::mount;
-#[path = "files/hamasen.rs"]
 mod hamasen;
-#[path = "files/info.rs"]
 mod info;
-#[path = "files/ops.rs"]
 mod ops;
-#[path = "files/pane.rs"]
 mod pane;
-#[path = "files/preview.rs"]
 mod preview;
-#[path = "files/quicklook.rs"]
 mod quicklook;
-#[path = "files/rename.rs"]
 mod rename;
 use nekoland_ui::files::search;
-#[path = "files/server.rs"]
 mod server;
-#[path = "files/sidebar.rs"]
 mod sidebar;
 use nekoland_ui::files::tags;
 use nekoland_ui::files::thumbs;
-#[path = "files/undo.rs"]
 mod undo;
 use common::radius;
 

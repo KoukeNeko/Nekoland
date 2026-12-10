@@ -10,7 +10,6 @@
 //! event in it, `--add SENTENCE` keeps an event typed as a sentence and `--draft SENTENCE`
 //! opens the editor with one typed.
 
-#[path = "calendar/grid.rs"]
 mod grid;
 use common::radius;
 

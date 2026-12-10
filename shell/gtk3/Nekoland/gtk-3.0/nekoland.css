@@ -4,7 +4,7 @@
  * gtk-dark.css each import Adwaita's own theme, import this, and name the colours it uses;
  * GTK reads gtk-dark.css when the application asks for the dark theme, which Nekoland
  * does through XSettings. The colours are the tokens of ../../gtk/nekoland.css, which a
- * test in ui/src/settings.rs keeps them alike to.
+ * test in ui/src/settings/main.rs keeps them alike to.
  *
  * Rules name only what they change from Adwaita; its own colour names are set from the
  * tokens in each variant, so that what it draws follows them. */

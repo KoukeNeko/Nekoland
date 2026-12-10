@@ -8,9 +8,7 @@
 use super::*;
 use std::time::Duration;
 
-#[path = "devices/model.rs"]
 mod model;
-#[path = "devices/ops.rs"]
 mod ops;
 
 use model::{Device, Kind, State};
