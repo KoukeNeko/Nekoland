@@ -48,7 +48,7 @@ pub(crate) fn follow_devices(page: &adw::PreferencesPage, shown: Rc<SoundPage>) 
                 if page_names(&nodes, &app_streams(&dump)) != *shown.devices.borrow() {
                     fill_sound_page(&page, &shown);
                 } else {
-                    show_status(&shown, &nodes, default_clock(&dump));
+                    show_status(&shown, &nodes);
                 }
             });
             *quiet.borrow_mut() = Some(waiting);
@@ -156,20 +156,19 @@ pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: &Rc<SoundPage>
         page.add(&group);
         shown.groups.borrow_mut().push(group);
     }
-    show_status(shown, &nodes, default_clock(&dump));
+    show_status(shown, &nodes);
 }
 
 /// Says under each card how its devices are open, or that it is idle, and under PipeWire
-/// the rate and buffer it runs with: `clock`, its default, until `pw-top` has said, a second
-/// later, what it runs with now.
-pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice], clock: Option<(u64, u64)>) {
+/// the rate and buffer it runs with now, once `pw-top` has said, a second later; until then
+/// what it said last stays, since PipeWire's default rate is not what a device may run at.
+pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice]) {
     for (card, row) in shown.cards.borrow().iter() {
         let open: Vec<&str> =
             nodes.iter().filter(|node| node.card == Some(*card)).filter_map(|node| node.open_as.as_deref()).collect();
         row.set_subtitle(&if open.is_empty() { "閒置".to_string() } else { open.join(" · ") });
     }
     let Some(row) = shown.clock.borrow().clone() else { return };
-    row.set_subtitle(&clock.map(clock_text).unwrap_or_default());
     let argv = ["pw-top", "--batch-mode", "--iterations", "2"].map(std::ffi::OsStr::new);
     let child = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
         Ok(child) => child,
@@ -182,8 +181,8 @@ pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice], clock: Optio
     glib::spawn_future_local(async move {
         match child.communicate_utf8_future(None).await {
             Ok((Some(text), _)) => {
-                if let (Some(row), Some(clock)) = (row.upgrade(), running_clock(&text)) {
-                    row.set_subtitle(&clock_text(clock));
+                if let Some(row) = row.upgrade() {
+                    row.set_subtitle(&running_clock(&text).map_or_else(|| "閒置".to_string(), clock_text));
                 }
             }
             Ok((None, _)) => {}
@@ -196,19 +195,6 @@ pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice], clock: Optio
 pub(crate) fn clock_text((rate, quantum): (u64, u64)) -> String {
     let ms = quantum as f64 * 1000.0 / rate.max(1) as f64;
     format!("{rate} Hz · 緩衝區 {quantum} 個取樣（{ms:.1} 毫秒）")
-}
-
-/// The rate and buffer PipeWire runs with when nothing asks for others, from its settings in
-/// `pw-dump`'s output.
-pub(crate) fn default_clock(dump: &str) -> Option<(u64, u64)> {
-    let objects: Vec<serde_json::Value> = serde_json::from_str(dump).ok()?;
-    let settings = objects.iter().find(|object| object["props"]["metadata.name"] == "settings")?;
-    let value = |key: &str| {
-        let entry = settings["metadata"].as_array()?.iter().find(|entry| entry["key"] == key)?;
-        let value = &entry["value"];
-        value.as_u64().or_else(|| value.as_str()?.parse().ok())
-    };
-    Some((value("clock.rate")?, value("clock.quantum")?))
 }
 
 /// The rate and buffer the first device driving PipeWire runs with, in `pw-top`'s last

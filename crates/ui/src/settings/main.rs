@@ -4272,14 +4272,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_clock_is_read_from_the_settings_metadata() {
-        let dump = r#"[{"id": 32, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "settings"},
-            "metadata": [{"key": "clock.rate", "value": 48000}, {"key": "clock.quantum", "value": "1024"}]}]"#;
-        assert_eq!(default_clock(dump), Some((48000, 1024)));
-        assert_eq!(default_clock("[]"), None);
-    }
-
-    #[test]
     fn clients_coming_and_going_are_not_a_change_to_pipewire() {
         let (mut clients, mut text) = (HashSet::new(), String::new());
         let client = "[\n  {\n    \"id\": 90,\n    \"type\": \"PipeWire:Interface:Client\",\n    \"info\": {}\n  }\n]\n";
