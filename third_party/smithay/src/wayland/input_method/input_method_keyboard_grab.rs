@@ -110,7 +110,11 @@ impl<D: SeatHandler + 'static> Dispatch<ZwpInputMethodKeyboardGrabV2, InputMetho
         data: &InputMethodKeyboardUserData<D>,
     ) {
         data.handle.inner.lock().unwrap().grab = None;
-        data.keyboard_handle.unset_grab(state);
+        // Only its own: a menu may have taken the keyboard from it since.
+        let own = data.keyboard_handle.with_grab(|_, grab| grab.is::<InputMethodKeyboardGrab>());
+        if own == Some(true) {
+            data.keyboard_handle.unset_grab(state);
+        }
     }
 
     fn request(

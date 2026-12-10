@@ -23,6 +23,7 @@ use smithay::{
     },
     utils::{Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
+        input_method::InputMethodKeyboardGrab,
         compositor::{add_destruction_hook, with_states},
 
         shell::xdg::{
@@ -289,10 +290,14 @@ impl XdgShellHandler for Nekoland {
             }
         };
 
-        // A grab is only taken over from the click that opened the menu, or from the menu's
-        // parent; any other grab already running wins and the menu closes.
+        // A grab is only taken over from the click that opened the menu, from the menu's
+        // parent, or from the input method, which holds the keyboard for as long as it has a
+        // text field and would close every menu; any other grab already running wins and the
+        // menu closes.
         if let Some(keyboard) = seat.get_keyboard() {
+            let input_method = keyboard.with_grab(|_, grab| grab.is::<InputMethodKeyboardGrab>()).unwrap_or(false);
             if keyboard.is_grabbed()
+                && !input_method
                 && !(keyboard.has_grab(serial)
                     || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
             {
