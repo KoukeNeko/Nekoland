@@ -102,8 +102,7 @@ pub fn answer(query: &str) -> Option<(String, String)> {
     let place = place(query)?;
     let read = |name: &str| std::fs::read_to_string(format!("/usr/share/zoneinfo/{name}")).unwrap_or_default();
     let (zone, name) = zone(place, &read("zone.tab"), &read("iso3166.tab"))?;
-    // An unknown name would be UTC, but every zone here comes from the system's tables.
-    let there = glib::DateTime::now(&glib::TimeZone::new(Some(&zone))).ok()?;
+    let there = glib::DateTime::now(&glib::TimeZone::from_identifier(Some(&zone))?).ok()?;
     let here = glib::DateTime::now_local().ok()?;
     let minutes = there.utc_offset().as_minutes() - here.utc_offset().as_minutes();
     let apart = if minutes == 0 {

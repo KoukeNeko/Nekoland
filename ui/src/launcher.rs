@@ -626,19 +626,8 @@ impl State {
             .collect()
     }
 
-    /// What the root finds for what was typed.
-    fn root(&self, query: &str) -> Vec<Found> {
-        let typed = query.trim().to_lowercase();
-        if typed.is_empty() {
-            return Vec::new();
-        }
-        if let Some(found) = self.narrowing(query) {
-            return found;
-        }
-        if let Some((field, value, rest)) = kinds::fielded(query) {
-            return self.fielded(query, field, &value, &rest);
-        }
-        // What is worked out or looked up for what was typed comes before what is found.
+    /// What is worked out or looked up for what was typed, to come before what is found.
+    fn answers(&self, query: &str, links: &[store::Quicklink]) -> Vec<Found> {
         let mut top = Vec::new();
         if let Some((result, read)) = calc::answer(query) {
             top.push(
@@ -652,8 +641,6 @@ impl State {
         } else if let Some(found) = self.money(query) {
             top.push(found);
         }
-
-        let links = self.store.quicklinks();
         // `g cats`: a quicklink's keyword, and what to look up.
         if let Some((keyword, rest)) = query.trim_start().split_once(' ') {
             if let Some((index, link)) = links
@@ -673,6 +660,61 @@ impl State {
                 }
             }
         }
+        top
+    }
+
+    /// Google's suggestions for what was typed, once they have come, and searching elsewhere for it.
+    fn searches(&self, query: &str, found: &mut Vec<Found>) {
+        let query = query.trim();
+        let suggested = self.suggested.lock().unwrap();
+        if suggested.query == query {
+            let rows: Vec<&String> = suggested
+                .found
+                .iter()
+                .filter(|text| !text.eq_ignore_ascii_case(query))
+                .take(SUGGESTED)
+                .collect();
+            if !rows.is_empty() {
+                found.push(Found::header("Google 建議"));
+            }
+            for text in rows {
+                found.push(
+                    Found::new(text, Target::Url(web_search(text)))
+                        .icon(Some("web-browser".into()))
+                        .accessory("Google 建議"),
+                );
+            }
+        }
+        drop(suggested);
+        found.push(Found::header("其他搜尋"));
+        found.push(
+            Found::new(format!("用 Google 搜尋「{query}」"), Target::Url(web_search(query)))
+                .icon(Some("web-browser".into())),
+        );
+        found.push(
+            Found::new(format!("搜尋檔案「{query}」"), Target::SearchFiles(query.into()))
+                .icon(Some("folder".into())),
+        );
+        found.push(
+            Found::new(format!("搜尋選單項目「{query}」"), Target::SearchMenus(query.into()))
+                .icon(Some("help-browser".into())),
+        );
+    }
+
+    /// What the root finds for what was typed.
+    fn root(&self, query: &str) -> Vec<Found> {
+        let typed = query.trim().to_lowercase();
+        if typed.is_empty() {
+            return Vec::new();
+        }
+        if let Some(found) = self.narrowing(query) {
+            return found;
+        }
+        if let Some((field, value, rest)) = kinds::fielded(query) {
+            return self.fielded(query, field, &value, &rest);
+        }
+        let links = self.store.quicklinks();
+        let mut top = self.answers(query, &links);
 
         let mut ranked: Vec<(u8, u32, Found)> = Vec::new();
         for (index, app) in self.apps.iter().enumerate() {
@@ -750,42 +792,7 @@ impl State {
                 found.extend(contained);
             }
         }
-
-        let query = query.trim();
-        // What Google suggested for this, once it has come.
-        let suggested = self.suggested.lock().unwrap();
-        if suggested.query == query {
-            let rows: Vec<&String> = suggested
-                .found
-                .iter()
-                .filter(|text| !text.eq_ignore_ascii_case(query))
-                .take(SUGGESTED)
-                .collect();
-            if !rows.is_empty() {
-                found.push(Found::header("Google 建議"));
-            }
-            for text in rows {
-                found.push(
-                    Found::new(text, Target::Url(web_search(text)))
-                        .icon(Some("web-browser".into()))
-                        .accessory("Google 建議"),
-                );
-            }
-        }
-        drop(suggested);
-        found.push(Found::header("其他搜尋"));
-        found.push(
-            Found::new(format!("用 Google 搜尋「{query}」"), Target::Url(web_search(query)))
-                .icon(Some("web-browser".into())),
-        );
-        found.push(
-            Found::new(format!("搜尋檔案「{query}」"), Target::SearchFiles(query.into()))
-                .icon(Some("folder".into())),
-        );
-        found.push(
-            Found::new(format!("搜尋選單項目「{query}」"), Target::SearchMenus(query.into()))
-                .icon(Some("help-browser".into())),
-        );
+        self.searches(query, &mut found);
         found
     }
 
@@ -1937,6 +1944,66 @@ impl State {
     }
 }
 
+/// The view `--open=` names.
+fn view_named(view: &str) -> Option<View> {
+    match view {
+        "apps" => Some(View::Apps),
+        "commands" => Some(View::Commands),
+        "clipboard" => Some(View::Clipboard),
+        "emoji" => Some(View::Emoji),
+        "files" => Some(View::Files),
+        "snippets" => Some(View::Snippets),
+        "quicklinks" => Some(View::Quicklinks),
+        "notes" => Some(View::Notes),
+        "windows" => Some(View::Windows),
+        other => {
+            eprintln!("--open: no view {other:?}");
+            None
+        }
+    }
+}
+
+impl State {
+    /// The apps and their icons looked up, and the files' index started.
+    fn new(launcher: &Launcher, look: &apps::Look) -> Self {
+        let themes: Vec<String> = look.icon_themes().into_iter().map(String::from).collect();
+        let theme_names: Vec<&str> = themes.iter().map(String::as_str).collect();
+        let no_icon = apps::find_icon(&apps::data_dirs(), &theme_names, apps::NO_ICON)
+            .and_then(|path| Image::load_from_path(&path).ok())
+            .unwrap_or_default();
+        let weak = launcher.as_weak();
+        let store = store::Store::load();
+        let files = files::index(store.excluded.clone(), move || {
+            let _ = weak.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
+        });
+        State {
+            ui: launcher.as_weak(),
+            apps: apps::applications(),
+            themes,
+            icons: HashMap::new(),
+            no_icon,
+            languages: apps::languages(),
+            store,
+            clipboard: Vec::new(),
+            emoji: None,
+            files,
+            files_ready: false,
+            windows: Vec::new(),
+            view: View::Root,
+            root_query: String::new(),
+            found: Vec::new(),
+            form: None,
+            confirming: false,
+            suggested: Arc::default(),
+            contained: Arc::default(),
+            asked: Arc::default(),
+            rates: Arc::new(Mutex::new(rates::kept())),
+            fetching: Arc::default(),
+            recalled: 0,
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.iter().any(|argument| argument == "--remember-clipboard") {
@@ -1948,65 +2015,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .find_map(|argument| argument.strip_prefix("--search="))
         .unwrap_or_default()
         .to_string();
-    let open_view =
-        arguments.iter().find_map(|argument| argument.strip_prefix("--open=")).and_then(|view| match view {
-            "apps" => Some(View::Apps),
-            "commands" => Some(View::Commands),
-            "clipboard" => Some(View::Clipboard),
-            "emoji" => Some(View::Emoji),
-            "files" => Some(View::Files),
-            "snippets" => Some(View::Snippets),
-            "quicklinks" => Some(View::Quicklinks),
-            "notes" => Some(View::Notes),
-            "windows" => Some(View::Windows),
-            other => {
-                eprintln!("--open: no view {other:?}");
-                None
-            }
-        });
+    let open_view = arguments.iter().find_map(|argument| argument.strip_prefix("--open=")).and_then(view_named);
 
     let look = apps::Look::load();
-    let themes: Vec<String> = look.icon_themes().into_iter().map(String::from).collect();
-    let theme_names: Vec<&str> = themes.iter().map(String::as_str).collect();
-    let apps = apps::applications();
-    let no_icon = apps::find_icon(&apps::data_dirs(), &theme_names, apps::NO_ICON)
-        .and_then(|path| Image::load_from_path(&path).ok())
-        .unwrap_or_default();
-
     let launcher = Launcher::new()?;
     slint::set_xdg_app_id("nekoland-launcher")?;
     launcher.set_glass_opacity(look.glass_opacity);
-
-    let weak = launcher.as_weak();
-    let store = store::Store::load();
-    let files = files::index(store.excluded.clone(), move || {
-        let _ = weak.upgrade_in_event_loop(|launcher| launcher.invoke_refresh());
-    });
-    let state = Rc::new(RefCell::new(State {
-        ui: launcher.as_weak(),
-        apps,
-        themes,
-        icons: HashMap::new(),
-        no_icon,
-        languages: apps::languages(),
-        store,
-        clipboard: Vec::new(),
-        emoji: None,
-        files,
-        files_ready: false,
-        windows: Vec::new(),
-        view: View::Root,
-        root_query: String::new(),
-        found: Vec::new(),
-        form: None,
-        confirming: false,
-        suggested: Arc::default(),
-        contained: Arc::default(),
-        asked: Arc::default(),
-        rates: Arc::new(Mutex::new(rates::kept())),
-        fetching: Arc::default(),
-        recalled: 0,
-    }));
+    let state = Rc::new(RefCell::new(State::new(&launcher, &look)));
 
     macro_rules! on {
         ($connect:ident, |$state:ident $(, $argument:ident)*| $body:expr) => {{

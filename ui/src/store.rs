@@ -3361,7 +3361,7 @@ fn render_sources(
                 .valign(gtk::Align::Start)
                 .build();
             radio.set_group(first.as_ref());
-            first.get_or_insert(radio.clone());
+            first.get_or_insert_with(|| radio.clone());
             radio.upcast()
         };
         let line = source_line(offer, &lead);

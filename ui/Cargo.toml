@@ -104,6 +104,8 @@ base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 flate2 = "1"
 getrandom = "0.3"
+# gtk's own, for time zones by name, as the lock's second clock has.
+glib = { version = "0.20", features = ["v2_68"] }
 hkdf = "0.12"
 gtk = { package = "gtk4", version = "0.9", features = ["v4_12"] }
 libc = "0.2"

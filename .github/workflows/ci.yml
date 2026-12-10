@@ -35,12 +35,13 @@ jobs:
 
       - name: Install packages
         # install.sh's build packages, read from it so that the two cannot drift apart;
-        # Ubuntu Sans, which a test sets text in; rsync, which the backup's test runs; and the
-        # partitioning tools the disk manager's test runs on an image file.
+        # clippy, which install.sh has no use for; Ubuntu Sans, which a test sets text in; rsync,
+        # which the backup's test runs; and the partitioning tools the disk manager's test runs
+        # on an image file.
         run: |
           packages=$(sed -n '/^build_packages="/,/"$/p' install.sh | sed 's/^build_packages=//; s/"//g')
           apt-get update -q
-          [ "${{ matrix.system }}" != ubuntu ] || packages="$packages fonts-ubuntu rsync parted e2fsprogs zstd"
+          [ "${{ matrix.system }}" != ubuntu ] || packages="$packages rust-clippy fonts-ubuntu rsync parted e2fsprogs zstd"
           apt-get install -y -q --no-install-recommends $packages
 
       - name: Install Rust
