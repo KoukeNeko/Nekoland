@@ -474,12 +474,17 @@ fn run_settings(state: &mut crate::Nekoland, message: &str) -> Option<String> {
             }
             state.reload_config();
         }
-        // `unset KEY`: one setting back at its default.
+        // `unset KEY…`: settings back at their defaults, put in effect once for them all, as
+        // Settings' 還原預設值 puts a whole page back.
         unset if unset.starts_with("unset ") => {
-            if let Err(err) = crate::config::unset(&unset["unset ".len()..]) {
-                return Some(format!("{err}\n"));
-            }
+            let failed: Vec<String> = unset["unset ".len()..]
+                .split_whitespace()
+                .filter_map(|key| crate::config::unset(key).err())
+                .collect();
             state.reload_config();
+            if !failed.is_empty() {
+                return Some(failed.join("\n") + "\n");
+            }
         }
         // What the hover panel can leave out, and the panel for a kind's sample as a PNG.
         "hover fields" => return Some(crate::fileinfo::catalogue()),

@@ -30,7 +30,7 @@ struct Shortcuts {
 
 impl Shortcuts {
     fn read(config: &Config) -> Self {
-        let value = |key: &str| config.0.get(key).cloned();
+        let value = |key: &str| config.get(key).cloned();
         let custom: Custom = value("shortcuts")
             .and_then(|value| value.try_into().inspect_err(|err| eprintln!("shortcuts: {err}")).ok())
             .unwrap_or_default();

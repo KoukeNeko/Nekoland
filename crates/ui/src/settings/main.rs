@@ -67,7 +67,7 @@ use design::*;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
@@ -111,6 +111,9 @@ const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 /// What a program printed, or None when it could not be run or failed.
 fn output(program: &str, args: &[&str]) -> Option<String> {
+    if let ("gsettings", ["get", schema, key]) = (program, args) {
+        read_for_page(&format!("{schema} {key}"));
+    }
     if let ("gsettings", ["set" | "reset", schema, key, ..]) = (program, args) {
         WROTE.with_borrow_mut(|wrote| wrote.insert(format!("{schema} {key}")));
     }
@@ -271,19 +274,25 @@ impl Config {
         )
     }
 
+    /// A setting, which the page being made then counts as its own.
+    fn get(&self, key: &str) -> Option<&toml::Value> {
+        read_for_page(key);
+        self.0.get(key)
+    }
+
     fn flag(&self, key: &str) -> bool {
-        self.0.get(key).and_then(toml::Value::as_bool).unwrap_or_default()
+        self.get(key).and_then(toml::Value::as_bool).unwrap_or_default()
     }
 
     fn number(&self, key: &str, default: f64) -> f64 {
-        match self.0.get(key) {
+        match self.get(key) {
             Some(toml::Value::Integer(number)) => *number as f64,
             value => value.and_then(toml::Value::as_float).unwrap_or(default),
         }
     }
 
     fn word(&self, key: &str) -> &str {
-        self.0.get(key).and_then(toml::Value::as_str).unwrap_or_default()
+        self.get(key).and_then(toml::Value::as_str).unwrap_or_default()
     }
 
     /// Which of `names` the setting is, the first when it is none of them.
@@ -292,8 +301,7 @@ impl Config {
     }
 
     fn autostart(&self) -> Vec<String> {
-        self.0
-            .get("autostart")
+        self.get("autostart")
             .and_then(toml::Value::as_array)
             .map(|commands| {
                 commands
@@ -338,6 +346,9 @@ thread_local! {
     static UI_FONT: RefCell<String> = RefCell::new("Ubuntu Sans".into());
     /// The settings Settings changed itself, which its pages already show.
     static WROTE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// While a page is being made, the settings it shows: the compositor's by key, GNOME's as
+    /// `schema key`, which its 還原預設值 puts back.
+    static PAGE_READS: RefCell<Option<BTreeSet<String>>> = const { RefCell::new(None) };
     /// Every page one level down, with the row that opens it, for search to look in.
     static SUBPAGES: RefCell<Vec<(glib::WeakRef<adw::ActionRow>, adw::NavigationPage)>> = RefCell::default();
     /// Shows the page named in the open window; false for a name it has no page for.
@@ -647,7 +658,8 @@ fn look_provider() -> gtk::CssProvider {
 /// What builds each page by the name it has in the sidebar.
 fn page_maker(look: gtk::CssProvider, autostart: Rc<RefCell<Vec<String>>>) -> MakePage {
     Rc::new(move |name: &str, config: &Config| -> gtk::Widget {
-        match name {
+        PAGE_READS.set(Some(BTreeSet::new()));
+        let page: gtk::Widget = match name {
             "Wi-Fi" => wifi::wifi_page().upcast(),
             "藍牙" => bluetooth::bluetooth_page().upcast(),
             "網路" => network::network_page().upcast(),
@@ -679,8 +691,67 @@ fn page_maker(look: gtk::CssProvider, autostart: Rc<RefCell<Vec<String>>>) -> Ma
             "共享" => sharing_page().upcast(),
             "關於" => about_page().upcast(),
             _ => unreachable!("no page named {name}"),
+        };
+        let settings = PAGE_READS.take().unwrap_or_default();
+        if let Some(preferences) = page.downcast_ref::<adw::PreferencesPage>().filter(|_| !settings.is_empty()) {
+            preferences.add(&reset_group(name, settings));
         }
+        page
     })
+}
+
+/// Counts `setting` as one the page being made shows; nothing while none is.
+fn read_for_page(setting: &str) {
+    PAGE_READS.with_borrow_mut(|read| {
+        if let Some(read) = read {
+            read.insert(setting.to_string());
+        }
+    });
+}
+
+/// 還原預設值, at the foot of a page: every setting it showed put back as it was at first.
+fn reset_group(page: &str, settings: BTreeSet<String>) -> adw::PreferencesGroup {
+    let restore = group("");
+    let row = adw::ActionRow::builder()
+        .title("還原預設值")
+        .activatable(true)
+        .css_classes(["error"])
+        .build();
+    let page = page.to_string();
+    row.connect_activated(move |row| {
+        let settings = settings.clone();
+        alert::confirm(row, "還原預設值？", Some(&format!("「{page}」的設定會全部回到預設值。")), "還原", move || {
+            reset_settings(&settings);
+        });
+    });
+    restore.add(&row);
+    restore
+}
+
+/// Puts `settings` back at their defaults. Not through `unset` or `output`, which count a
+/// change as Settings' own: uncounted, `follow_changes` makes the pages again, showing them.
+fn reset_settings(settings: &BTreeSet<String>) {
+    let (gnome, compositor): (Vec<&String>, Vec<&String>) = settings.iter().partition(|setting| setting.contains(' '));
+    if !compositor.is_empty() {
+        let keys: Vec<&str> = compositor.iter().map(|key| key.as_str()).collect();
+        if let Some(reply) = ipc::msg(&format!("unset {}", keys.join(" "))).filter(|reply| !reply.trim().is_empty()) {
+            eprintln!("{}", reply.trim());
+        }
+    }
+    let source = gio::SettingsSchemaSource::default();
+    let mut desktop = false;
+    for (schema, key) in gnome.iter().filter_map(|setting| setting.split_once(' ')) {
+        // Read with `gsettings get`, so there; looked up again, as one missing would abort.
+        if source.as_ref().and_then(|source| source.lookup(schema, true)).is_some() {
+            gio::Settings::new(schema).reset(key);
+            desktop |= schema.starts_with("org.gnome.desktop.");
+        }
+    }
+    gio::Settings::sync();
+    // GNOME's desktop settings are what X11 programs are given, by the compositor.
+    if desktop {
+        output("nekoland", &["msg", "xsettings"]);
+    }
 }
 
 /// The pages in groups, each with its icon, in the order of `GROUP_NAMES`.
@@ -1298,7 +1369,7 @@ fn switch_row(config: &Config, title: &str, key: &'static str) -> adw::SwitchRow
 fn switch_row_or(config: &Config, title: &str, key: &'static str, default: bool) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(title)
-        .active(config.0.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
+        .active(config.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
         .build();
     row.connect_active_notify(move |row| set(&format!("{key} = {}", row.is_active())));
     row
@@ -1382,7 +1453,7 @@ const IDLE_AFTER: [i64; 8] = [0, 60, 120, 300, 600, 900, 1800, 3600];
 
 /// A row choosing how long the computer waits idle before what `key` is for.
 fn idle_row(config: &Config, title: &str, key: &'static str) -> adw::ComboRow {
-    let current = config.0.get(key).and_then(toml::Value::as_integer).unwrap_or(0);
+    let current = config.get(key).and_then(toml::Value::as_integer).unwrap_or(0);
     let row = adw::ComboRow::builder()
         .title(title)
         .model(&gtk::StringList::new(&["永不", "1 分鐘", "2 分鐘", "5 分鐘", "10 分鐘", "15 分鐘", "30 分鐘", "1 小時"]))
@@ -1404,7 +1475,7 @@ fn integer_choice_row(
     (values, labels): (&'static [i64], &[&str]),
     default: i64,
 ) -> adw::ComboRow {
-    let current = config.0.get(key).and_then(toml::Value::as_integer).unwrap_or(default);
+    let current = config.get(key).and_then(toml::Value::as_integer).unwrap_or(default);
     let row = adw::ComboRow::builder()
         .title(title)
         .model(&gtk::StringList::new(labels))
@@ -2063,7 +2134,7 @@ fn mouse_page(config: &Config) -> adw::PreferencesPage {
     // On unless turned off, as the compositor has it.
     let using = adw::SwitchRow::builder()
         .title("使用觸控板")
-        .active(config.0.get("touchpad").and_then(toml::Value::as_bool).unwrap_or(true))
+        .active(config.get("touchpad").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
     using.connect_active_notify(|row| set(&format!("touchpad = {}", row.is_active())));
     touchpad.add(&using);
@@ -3562,7 +3633,7 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
 /// Lists boolean per-application permissions stored under `key` (such as `clipboard_readers` or
 /// `agent_clients`) inside a subpage row under Settings › 隱私.
 fn permission_map_row(config: &Config, key: &'static str, title: &str, icon: &str) -> adw::ActionRow {
-    let entries = config.0.get(key).and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let entries = config.get(key).and_then(toml::Value::as_table).cloned().unwrap_or_default();
     let asked = if entries.is_empty() {
         "沒有應用程式".to_string()
     } else {
@@ -3869,7 +3940,7 @@ fn notifications_page(config: &Config) -> adw::PreferencesPage {
     page.add(&quiet);
 
     let notices = group("橫幅");
-    let current = config.0.get("notification_seconds").and_then(toml::Value::as_integer).unwrap_or(5);
+    let current = config.get("notification_seconds").and_then(toml::Value::as_integer).unwrap_or(5);
     let banner = adw::ComboRow::builder()
         .title("橫幅顯示時間")
         .model(&gtk::StringList::new(&["3 秒", "5 秒", "10 秒", "20 秒"]))

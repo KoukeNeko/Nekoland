@@ -79,9 +79,9 @@ impl Target {
     fn value(&self, config: &Config, (key, table): (&str, &str)) -> Option<toml::Value> {
         let own = match self {
             Target::All => None,
-            Target::Display(name) => config.0.get(table).and_then(toml::Value::as_table).and_then(|entries| entries.get(name)),
+            Target::Display(name) => config.get(table).and_then(toml::Value::as_table).and_then(|entries| entries.get(name)),
         };
-        own.or_else(|| config.0.get(key)).cloned()
+        own.or_else(|| config.get(key)).cloned()
     }
 }
 

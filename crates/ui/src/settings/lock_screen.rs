@@ -276,9 +276,9 @@ impl Stickers {
         let mut list = Vec::new();
         let first = config.word("lock_sticker");
         if !first.is_empty() {
-            list.push((first.to_string(), pair(config.0.get("lock_sticker_at"), [0.78, 0.3]), size(config.0.get("lock_sticker_size"))));
+            list.push((first.to_string(), pair(config.get("lock_sticker_at"), [0.78, 0.3]), size(config.get("lock_sticker_size"))));
         }
-        for entry in config.0.get("lock_stickers").and_then(toml::Value::as_array).into_iter().flatten() {
+        for entry in config.get("lock_stickers").and_then(toml::Value::as_array).into_iter().flatten() {
             if let Some(file) = entry.get("file").and_then(toml::Value::as_str) {
                 list.push((file.to_string(), pair(entry.get("at"), [0.78, 0.3]), size(entry.get("size"))));
             }
@@ -555,7 +555,7 @@ fn lock_when_group(config: &Config) -> adw::PreferencesGroup {
         when.add(&idle_row(config, "使用電池時，閒置後關閉螢幕", "screen_off_after_battery"));
         when.add(&idle_row(config, "使用電源轉接器時，閒置後關閉螢幕", "screen_off_after"));
     }
-    let locked_off = config.0.get("lock_screen_off_after").and_then(toml::Value::as_integer).unwrap_or(0);
+    let locked_off = config.get("lock_screen_off_after").and_then(toml::Value::as_integer).unwrap_or(0);
     let screen_off = adw::ComboRow::builder()
         .title("鎖定時關閉螢幕")
         .model(&gtk::StringList::new(&["與平時相同", "10 秒", "30 秒", "1 分鐘"]))
@@ -608,7 +608,7 @@ fn lock_choice(
 fn lock_switch(config: &Config, refresh: &Rc<dyn Fn()>, title: &str, key: &'static str, default: bool) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(title)
-        .active(config.0.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
+        .active(config.get(key).and_then(toml::Value::as_bool).unwrap_or(default))
         .build();
     row.connect_active_notify(glib::clone!(
         #[strong]
@@ -638,7 +638,7 @@ fn lock_clock_groups(config: &Config, refresh: &Rc<dyn Fn()>, buttons: &[gtk::To
     weight.set_visible(selected != 2);
     let blur = adw::SwitchRow::builder()
         .title("模糊桌布")
-        .active(config.0.get("lock_blur").and_then(toml::Value::as_bool).unwrap_or(true))
+        .active(config.get("lock_blur").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
     let font = lock_font_row(config, refresh);
     let size = lock_choice(config, refresh, "時鐘大小", "lock_clock_size", &LOCK_CLOCK_SIZES, &["小", "中", "大"], 1);
@@ -699,7 +699,9 @@ fn lock_font_row(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::ActionRow {
         .build();
     let family = Some(config.word("lock_clock_font"))
         .filter(|family| !family.is_empty())
-        .or_else(|| Some(config.word("font")).filter(|family| !family.is_empty()))
+        // Appearance's font, shown until one is chosen; read past `Config::get`, as it is not
+        // this page's to put back.
+        .or_else(|| config.0.get("font").and_then(toml::Value::as_str).filter(|family| !family.is_empty()))
         .unwrap_or("Ubuntu Sans");
     font_button.set_font_desc(&gtk::pango::FontDescription::from_string(family));
     font_button.connect_font_desc_notify(glib::clone!(
@@ -1099,7 +1101,7 @@ fn lock_locked_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::Preference
     ));
     let name = adw::SwitchRow::builder()
         .title("顯示使用者名稱與照片")
-        .active(config.0.get("lock_show_name").and_then(toml::Value::as_bool).unwrap_or(true))
+        .active(config.get("lock_show_name").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
     name.connect_active_notify(glib::clone!(
         #[strong]
@@ -1109,7 +1111,7 @@ fn lock_locked_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::Preference
     let message = lock_text_row(config, refresh, "鎖定時顯示的訊息", "lock_message");
     let power = adw::SwitchRow::builder()
         .title("顯示睡眠、重新開機和關機按鈕")
-        .active(config.0.get("lock_power_buttons").and_then(toml::Value::as_bool).unwrap_or(true))
+        .active(config.get("lock_power_buttons").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
     power.connect_active_notify(glib::clone!(
         #[strong]
@@ -1117,7 +1119,7 @@ fn lock_locked_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::Preference
         move |row| changed(&format!("lock_power_buttons = {}", row.is_active()), &refresh)
     ));
     // The sign at the top, as LockStar's lock icons; Settings' first switch showed the padlock.
-    let padlock = u32::from(config.0.get("lock_show_lock_icon").and_then(toml::Value::as_bool).unwrap_or(false));
+    let padlock = u32::from(config.get("lock_show_lock_icon").and_then(toml::Value::as_bool).unwrap_or(false));
     let icon = lock_choice(config, refresh, "鎖定圖示", "lock_lock_icon", &LOCK_ICONS, &["不顯示", "鎖頭", "盾牌", "鑰匙", "愛心", "貓掌", "圖片"], padlock);
     let icon_picture = lock_picture_row(config, "圖示圖片", "lock_lock_icon_file", refresh);
     let icon_colour = lock_colour_row(config, "圖示顏色", "lock_lock_icon_color", LOCK_CLOCK_COLOURS[0], refresh);
@@ -1198,7 +1200,7 @@ fn lock_background_group(config: &Config, refresh: &Rc<dyn Fn()>, blur: &adw::Sw
     let background = group("背景");
     let wallpaper = adw::SwitchRow::builder()
         .title("顯示桌布")
-        .active(config.0.get("lock_wallpaper").and_then(toml::Value::as_bool).unwrap_or(true))
+        .active(config.get("lock_wallpaper").and_then(toml::Value::as_bool).unwrap_or(true))
         .build();
     wallpaper.bind_property("active", blur, "sensitive").sync_create().build();
     for (row, key) in [(&wallpaper, "lock_wallpaper"), (blur, "lock_blur")] {
@@ -1522,7 +1524,7 @@ fn lock_unlock_group(config: &Config, refresh: &Rc<dyn Fn()>) -> adw::Preference
     unlock.add(&direction);
     unlock.add(&easing);
     unlock.add(&effect_colour);
-    let duration = config.0.get("lock_unlock_duration").and_then(toml::Value::as_integer).unwrap_or(560);
+    let duration = config.get("lock_unlock_duration").and_then(toml::Value::as_integer).unwrap_or(560);
     let speed = adw::ComboRow::builder()
         .title("速度")
         .model(&gtk::StringList::new(&["快", "標準", "慢"]))
@@ -1571,7 +1573,7 @@ pub(crate) fn lock_widgets_summary() -> String {
 
 pub(crate) fn lock_background_summary() -> String {
     let config = Config::load();
-    let on = |key: &str| config.0.get(key).and_then(toml::Value::as_bool);
+    let on = |key: &str| config.get(key).and_then(toml::Value::as_bool);
     match (on("lock_wallpaper").unwrap_or(true), on("lock_blur").unwrap_or(false)) {
         (false, _) => "不顯示桌布".into(),
         (true, true) => "桌布・模糊".into(),
