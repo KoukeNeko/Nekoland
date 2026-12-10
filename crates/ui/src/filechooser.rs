@@ -636,7 +636,11 @@ fn view_toggles(grid: bool) -> (gtk::ToggleButton, gtk::ToggleButton, gtk::Box) 
         .build();
     list_toggle.set_active(!grid);
     grid_toggle.set_active(grid);
-    let toggles = gtk::Box::builder().css_classes(["linked"]).build();
+    // Centred, or the bar stretches the buttons to the search field's height.
+    let toggles = gtk::Box::builder()
+        .css_classes(["linked"])
+        .valign(gtk::Align::Center)
+        .build();
     toggles.append(&list_toggle);
     toggles.append(&grid_toggle);
     (list_toggle, grid_toggle, toggles)
