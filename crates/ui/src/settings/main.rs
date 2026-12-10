@@ -572,7 +572,7 @@ fn build(app: &adw::Application) {
         })
         .collect();
     let pages: Vec<(&str, &str)> = groups.into_iter().flatten().collect();
-    add_sidebar_css();
+    add_display_css();
 
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
@@ -804,15 +804,18 @@ fn sidebar_groups() -> Vec<Vec<(&'static str, &'static str)>> {
     ]
 }
 
-/// The sidebar's own styles, for the whole display.
-fn add_sidebar_css() {
+/// Settings' own styles, for the whole display: the sidebar's, and the design language's tip,
+/// which the shortcuts page shows keys in as the design language page shows it.
+fn add_display_css() {
     // A page's name has its glyphs half a pixel under the middle of its line, where its
     // icon, placed on whole pixels, cannot follow but by a transform.
     // A look's tile has the same room on every side, as a row has: at its sides, its picture's
     // margins, which the text does not need.
     let sidebar_css = gtk::CssProvider::new();
     sidebar_css.load_from_string(
-        ".nk-sidebar-icon { -gtk-icon-transform: translateY(0.5px); } button.nk-look { padding: 12px 0; }",
+        ".nk-sidebar-icon { -gtk-icon-transform: translateY(0.5px); } button.nk-look { padding: 12px 0; } \
+         .nk-tip { padding: 4px 8px; border-radius: var(--nekoland-radius-control); \
+         background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); font-size: 12px; font-weight: 500; }",
     );
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(

@@ -124,33 +124,49 @@ fn app_name(app_id: &str) -> String {
     gio::DesktopAppInfo::new(&format!("{app_id}.desktop")).map_or_else(|| app_id.to_string(), |app| app.name().to_string())
 }
 
-/// What a row shows for its keys: an application action without keys of its own still has
-/// the keys applications take by themselves.
-fn keys_label(shortcuts: &Shortcuts, target: &Target) -> Option<String> {
+/// What a row shows for its keys, a label for each combination: an application action
+/// without keys of its own still has the keys applications take by themselves.
+fn key_labels(shortcuts: &Shortcuts, target: &Target) -> Vec<String> {
     let keys = shortcuts.keys(target);
     if keys.is_empty() {
         let Target::Action(action) = target else {
-            return None;
+            return Vec::new();
         };
         let native = shortcuts::native(action, "", &AppKeys::new());
         return match native.as_slice() {
-            [only] => Some(only.label()),
-            _ => None,
+            [only] => vec![only.label()],
+            _ => Vec::new(),
         };
     }
-    // One a line: several side by side would squeeze the title into a column.
-    Some(keys.iter().map(Combo::label).collect::<Vec<_>>().join("\n"))
+    keys.iter().map(Combo::label).collect()
+}
+
+/// Puts each combination of keys in a tip of its own, as the design language draws one, or
+/// says there is none.
+fn show_keys(keys: &gtk::Box, labels: &[String]) {
+    while let Some(shown) = keys.first_child() {
+        keys.remove(&shown);
+    }
+    if labels.is_empty() {
+        keys.append(&gtk::Label::builder().label("未設定").css_classes(["dim-label"]).halign(gtk::Align::End).build());
+    }
+    for label in labels {
+        keys.append(&gtk::Label::builder().label(label).css_classes(["nk-tip"]).halign(gtk::Align::End).build());
+    }
 }
 
 /// A row for `target`, its keys and the button that puts its own back.
-type Row = (Target, adw::ActionRow, gtk::Label, gtk::Button);
+type Row = (Target, adw::ActionRow, gtk::Box, gtk::Button);
 
 fn row(title: &str, target: Target) -> Row {
     let row = adw::ActionRow::builder().title(title).activatable(true).build();
-    let keys = gtk::Label::builder()
-        .css_classes(["dim-label"])
-        .xalign(1.0)
-        .justify(gtk::Justification::Right)
+    // One a line: several side by side would squeeze the title into a column.
+    let keys = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(8)
+        .margin_bottom(8)
+        .valign(gtk::Align::Center)
         .build();
     let reset = gtk::Button::builder()
         .icon_name("edit-undo-symbolic")
@@ -200,7 +216,7 @@ pub fn shortcuts_page(config: &Config) -> adw::PreferencesPage {
         move || {
             let shortcuts = state.borrow();
             for (target, _, keys, reset) in rows.iter() {
-                keys.set_label(&keys_label(&shortcuts, target).unwrap_or_else(|| "未設定".into()));
+                show_keys(keys, &key_labels(&shortcuts, target));
                 let custom = matches!(target, Target::Action(action) if shortcuts::is_custom(&shortcuts.custom, action.id));
                 reset.set_visible(custom);
             }

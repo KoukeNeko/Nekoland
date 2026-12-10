@@ -100,7 +100,7 @@ fn corners_css() -> String {
     format!(
         ".nk-card, .nk-stage, .nk-window, .nk-dialog {{ border-radius: {WINDOW}px; }}
 .nk-swatch, .nk-menu-item {{ border-radius: {INNER}px; }}
-.nk-design button.nk-large, .nk-tip {{ border-radius: {CONTROL}px; }}
+.nk-design button.nk-large {{ border-radius: {CONTROL}px; }}
 .nk-toast {{ padding: {TOAST_GAP}px {TOAST_GAP}px {TOAST_GAP}px 16px; border-radius: {toast}px; }}
 .nk-bar {{ border-radius: {WINDOW}px {WINDOW}px 0 0; }}
 .nk-menu {{ padding: {MENU_GAP}px; border-radius: {MENU}px; font-size: {POINTS}pt; font-weight: 500; }}
@@ -144,7 +144,6 @@ pub(crate) const DESIGN_CSS: &str = r#"
 .nk-badge { min-height: 20px; padding: 0 8px; border-radius: 99px; font-size: 12px; font-weight: 500; background-color: var(--nekoland-fill); color: var(--nekoland-ink-2); }
 .nk-badge.solid { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); }
 .nk-badge.danger { background-color: color-mix(in srgb, var(--nekoland-danger) 14%, transparent); color: var(--nekoland-danger); }
-.nk-tip { padding: 4px 8px; background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); font-size: 12px; font-weight: 500; }
 .nk-toast { background-color: var(--nekoland-ink); color: var(--nekoland-on-ink); box-shadow: 0 12px 30px -10px rgb(0 0 0 / 40%); }
 .nk-design .nk-toast button { min-height: 28px; background-color: color-mix(in srgb, var(--nekoland-on-ink) 14%, transparent); color: var(--nekoland-on-ink); }
 .nk-stage { background: linear-gradient(140deg, #f3b47a, #d4577b 42%, #4b3f8f 78%, #1f2a5c); }
