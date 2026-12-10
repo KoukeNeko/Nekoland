@@ -37,7 +37,7 @@ pub(super) fn overview_scene(
     // Everything under the dock and other floating layers, which their glass shows blurred.
     // With the applications shown, the windows are not.
     let apps = overview.apps.is_some();
-    let mut elements = hovered_outline(overview, apps, output_geometry.loc, scale);
+    let mut elements = Vec::new();
 
     // A window being dragged goes over everything else in the overview, without its name.
     let dragged = overview.dragged();
@@ -56,7 +56,8 @@ pub(super) fn overview_scene(
             .map(|(_, slot)| slot)
     };
 
-    // The icon straddles the window's bottom edge, with the name under it.
+    // The icon straddles the window's bottom edge, with the name under it, in front of the
+    // outline.
     for slot in resting().filter(|_| !apps) {
         if let Some(badge) = &slot.badge {
             let at = Point::from((
@@ -66,6 +67,7 @@ pub(super) fn overview_scene(
             elements.extend(picture(renderer, badge, at));
         }
     }
+    elements.extend(hovered_outline(overview, apps, output_geometry.loc, scale));
 
     // Under the applications too, whose glass shows them blurred where they are. Each
     // window keeps its own glass, as on the desktop, so a see-through sidebar stays blurred
