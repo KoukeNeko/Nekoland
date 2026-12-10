@@ -16,10 +16,8 @@ mod alert;
 #[path = "launcher/apps.rs"]
 mod apps;
 mod asker;
-mod ipc;
-#[allow(dead_code)]
-#[path = "tasks/proc.rs"]
-mod proc;
+use common::ipc;
+use common::proc;
 
 use exchange::Exchange;
 

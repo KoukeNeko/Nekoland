@@ -17,7 +17,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 mod alert;
-mod atomic_write;
+use common::atomic_write;
 // For the glass's look; the rest is the launcher's.
 #[allow(dead_code)]
 #[path = "launcher/apps.rs"]
@@ -26,16 +26,14 @@ mod apps;
 mod editor;
 #[path = "shot/img.rs"]
 mod img;
-mod ipc;
+use common::ipc;
 #[path = "shot/marks.rs"]
 mod marks;
 #[path = "shot/output.rs"]
 mod output;
 #[path = "shot/prefs.rs"]
 mod prefs;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 #[path = "shot/overlay.rs"]
 mod overlay;
 #[path = "shot/record.rs"]

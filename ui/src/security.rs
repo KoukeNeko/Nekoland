@@ -4,10 +4,8 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-mod ipc;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::ipc;
+use common::radius;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Security";
 

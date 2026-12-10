@@ -2,9 +2,8 @@
 
 slint::include_modules!();
 
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+#[cfg(test)]
+use common::radius;
 
 fn main() -> Result<(), slint::PlatformError> {
     let gallery = Gallery::new()?;

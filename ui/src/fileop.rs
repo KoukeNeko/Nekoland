@@ -14,7 +14,7 @@ use adw::prelude::*;
 use browse::{free_name, size_of, EDGE, GAP, PLACED};
 use gtk::{gio, glib};
 
-mod atomic_write;
+use common::atomic_write;
 mod browse;
 
 /// Work done sooner than this never shows a window.

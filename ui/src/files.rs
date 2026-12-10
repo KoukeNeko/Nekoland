@@ -28,9 +28,9 @@ macro_rules! on {
 }
 
 mod alert;
-mod atomic_write;
+use common::atomic_write;
 mod program;
-mod rest;
+use common::rest;
 mod secrets;
 mod split;
 mod browse;
@@ -63,9 +63,7 @@ mod tags;
 mod thumbs;
 #[path = "files/undo.rs"]
 mod undo;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 
 use browse::{home, info_file, GAP};
 use pane::{Pane, View, Where};

@@ -30,8 +30,8 @@ mod kinds;
 mod rates;
 #[path = "launcher/store.rs"]
 mod store;
-mod atomic_write;
-mod ipc;
+use common::atomic_write;
+use common::ipc;
 
 use std::{
     cell::RefCell,

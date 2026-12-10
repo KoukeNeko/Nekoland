@@ -18,15 +18,13 @@ use gtk::{gdk, gio, glib};
 mod alert;
 #[path = "tasks/details.rs"]
 mod details;
-#[path = "tasks/gpu.rs"]
-mod gpu;
-mod ipc;
+use common::gpu;
+use common::ipc;
 mod program;
-mod rest;
+use common::rest;
 #[path = "tasks/perf.rs"]
 mod perf;
-#[path = "tasks/proc.rs"]
-mod proc;
+use common::proc;
 #[path = "tasks/services.rs"]
 mod services;
 #[path = "tasks/startup.rs"]

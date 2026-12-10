@@ -11,11 +11,9 @@ use gtk::{gdk, gio, glib};
 
 #[path = "terminal/agent.rs"]
 mod agent;
-mod atomic_write;
-mod ipc;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::atomic_write;
+use common::ipc;
+use common::radius;
 #[path = "terminal/api.rs"]
 mod api;
 #[path = "terminal/carry.rs"]
@@ -54,9 +52,7 @@ mod page;
 mod pane;
 #[path = "terminal/preview.rs"]
 mod preview;
-#[allow(dead_code)]
-#[path = "tasks/proc.rs"]
-mod proc;
+use common::proc;
 #[path = "terminal/profile_settings.rs"]
 mod profile_settings;
 #[path = "terminal/profiles.rs"]

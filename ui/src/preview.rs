@@ -19,7 +19,7 @@ use gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
 use gtk::{gdk, gio, glib, pango};
 
 mod alert;
-mod atomic_write;
+use common::atomic_write;
 #[path = "preview/annots.rs"]
 mod annots;
 mod browse;
@@ -50,9 +50,7 @@ mod settings;
 mod shapes;
 #[path = "preview/view.rs"]
 mod view;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 
 use browse::{modified_label, EDGE, GAP};
 use prefs::{Layout, Prefs};

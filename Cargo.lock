@@ -3304,6 +3304,7 @@ dependencies = [
  "gio",
  "libc",
  "nekoland-calendar-data",
+ "nekoland-common",
  "nekoland-shortcuts",
  "pango",
  "pangocairo",
@@ -3328,6 +3329,16 @@ name = "nekoland-calendar-data"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "nekoland-common"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -3377,6 +3388,7 @@ dependencies = [
  "libadwaita",
  "libc",
  "nekoland-calendar-data",
+ "nekoland-common",
  "nekoland-shortcuts",
  "num-bigint",
  "ort",

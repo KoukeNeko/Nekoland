@@ -4,14 +4,11 @@
 //! out as the screen locks.
 
 use super::sdk::{self, Controller, Rgb, Sdk};
+use crate::atomic_write;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
-
-// Settings and the compositor both hold this file, so it brings the writer along.
-#[path = "../../atomic_write.rs"]
-mod atomic_write;
 
 /// The profile the server is told to load as it starts, which every change is kept in.
 pub const KEPT: &str = "Nekoland";

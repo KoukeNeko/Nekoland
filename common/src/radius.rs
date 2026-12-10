@@ -1,7 +1,7 @@
 // Nekoland's corners, in points. The small pieces inside anything, a menu's rows, what is lit,
 // a segment, all have one radius; whatever holds them is rounder by the gap between them, so
 // that corners one inside another share a centre. The gaps are here too, so that the two
-// cannot part. The programs include this file as it is (ui/src/main.rs), and GTK's look,
+// cannot part. The programs take them from here, and GTK's look,
 // shell/gtk/nekoland.css, says the same as --nekoland-radius-*. An icon's own shape is the
 // icon's, not one of these.
 
@@ -35,7 +35,6 @@ pub const fn around(inner: i32, gap: i32) -> i32 {
 }
 
 /// Each corner as GTK's look names it.
-#[allow(dead_code)]
 pub const NAMED: [(&str, i32); 6] = [
     ("inner", INNER),
     ("control", CONTROL),
@@ -52,7 +51,7 @@ mod radius_tests {
     /// GTK's look says the same as this file.
     #[test]
     fn gtk_says_the_same() {
-        let css = include_str!("../shell/gtk/nekoland.css");
+        let css = include_str!("../../shell/gtk/nekoland.css");
         for (name, value) in NAMED {
             assert!(css.contains(&format!("--nekoland-radius-{name}: {value}px;")), "nekoland.css: {name}");
         }

@@ -365,6 +365,9 @@ impl Tile {
     }
 }
 
+/// A kept folder's list, made on a thread: `None` until it is done.
+type Listing = Arc<Mutex<Option<Vec<Entry>>>>;
+
 /// What the Dock's menu for an application does.
 #[derive(Clone, PartialEq)]
 pub enum DockCommand {
@@ -715,6 +718,8 @@ pub struct Dock {
     pub(crate) file_icons: Kept<(PathBuf, (bool, i32)), Option<ImageSurface>, 400>,
     /// The pictures being read for them on a thread, as a large photo would hold the screen.
     file_icon_reads: Vec<(PathBuf, (bool, i32), stacks::Reading)>,
+    /// The kept folder whose list is being made on a thread, and the list once made.
+    listing: Option<(usize, Listing)>,
     /// What a file manager is dragging, once it has said: the paths of the files.
     dnd: Option<Arc<Mutex<Option<Vec<PathBuf>>>>>,
     /// Where the pointer last moved to.
@@ -1621,6 +1626,7 @@ impl Nekoland {
     /// its way, and what opens over it.
     pub fn refresh_dock(&mut self) {
         self.take_read_file_icons();
+        self.open_listed_stack();
         let now = Instant::now();
         let dt = self
             .dock
@@ -3823,8 +3829,22 @@ impl Nekoland {
         };
         let (opened, rect) = match view {
             View::List => {
-                let entries = Self::list_entries(&items, &folder, &name, stack.sort);
-                self.open_tile_menu(tile, entries);
+                // Each item's icon is asked of GIO and each subfolder read: on a thread, as a
+                // network folder that stopped answering would hold the screen.
+                let listing = Listing::default();
+                let into = listing.clone();
+                let sort = stack.sort;
+                let spawned = std::thread::Builder::new().name("nekoland-list".into()).spawn(move || {
+                    let entries = Self::list_entries(&items, &folder, &name, sort);
+                    if let Ok(mut listed) = into.lock() {
+                        *listed = Some(entries);
+                    }
+                    text::redraw_soon();
+                });
+                match spawned {
+                    Ok(_) => self.dock.listing = Some((index, listing)),
+                    Err(err) => tracing::warn!("a folder is not listed: {err}"),
+                }
                 return;
             }
             View::Fan => {
@@ -3873,6 +3893,26 @@ impl Nekoland {
             picture: None,
             drawn: None,
         });
+    }
+
+    /// Opens the list a thread has made of a kept folder over its icon, if it is still there.
+    fn open_listed_stack(&mut self) {
+        let Some((index, listing)) = &self.dock.listing else {
+            return;
+        };
+        let Some(entries) = listing.lock().ok().and_then(|mut listed| listed.take()) else {
+            return;
+        };
+        let index = *index;
+        self.dock.listing = None;
+        let tile = self
+            .dock
+            .tiles
+            .iter()
+            .position(|tile| matches!(tile, Tile::Stack { index: at, .. } if *at == index));
+        if let Some(tile) = tile {
+            self.open_tile_menu(tile, entries);
+        }
     }
 
     /// A folder's items as menu entries with their icons, a subfolder's as its submenu.

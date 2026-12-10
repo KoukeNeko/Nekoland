@@ -20,12 +20,10 @@ use std::{
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-mod atomic_write;
+use common::atomic_write;
 #[path = "koukedrop/engine.rs"]
 mod engine;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 #[path = "koukedrop/view.rs"]
 mod view;
 

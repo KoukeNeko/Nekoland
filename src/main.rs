@@ -1,7 +1,6 @@
 #![allow(irrefutable_let_patterns)]
 
-#[path = "../ui/src/rest.rs"]
-mod rest;
+use common::rest;
 mod appgrid;
 mod arrange;
 mod agenda;
@@ -10,10 +9,7 @@ mod clockmenu;
 mod config;
 mod control;
 mod corners;
-/// The corners of what Nekoland draws.
-mod radius;
-/// The measures of a menu.
-mod menu_size;
+use common::{menu_size, radius};
 mod cursor;
 mod dbus;
 mod desktop;

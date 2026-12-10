@@ -12,9 +12,7 @@
 
 #[path = "calendar/grid.rs"]
 mod grid;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 
 use std::{cell::{Cell, RefCell}, rc::Rc};
 

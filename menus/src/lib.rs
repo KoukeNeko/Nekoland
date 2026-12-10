@@ -22,12 +22,13 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+// Loaded into every program, so it depends on nothing: the two files of measures are its own.
 #[allow(dead_code)]
 #[path = "../../src/menu_size.rs"]
 mod menu_size;
 mod opened;
 #[allow(dead_code)]
-#[path = "../../src/radius.rs"]
+#[path = "../../common/src/radius.rs"]
 mod radius;
 mod segments;
 

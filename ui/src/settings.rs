@@ -5,16 +5,16 @@
 
 mod alert;
 mod apt;
-mod atomic_write;
+use common::atomic_write;
 mod program;
-mod rest;
+use common::rest;
 mod backup;
 mod bluetooth;
 mod display;
 mod edid;
 mod focus;
 mod imagegen;
-mod ipc;
+use common::ipc;
 mod keys;
 mod network;
 mod printers;
@@ -61,12 +61,8 @@ mod stats;
 mod lighting;
 #[path = "settings/battery.rs"]
 mod battery;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
-#[allow(dead_code)]
-#[path = "../../src/menu_size.rs"]
-mod menu_size;
+use common::radius;
+use common::menu_size;
 // Market's: what is installed and how it is removed.
 #[allow(dead_code)]
 #[path = "store/sources.rs"]

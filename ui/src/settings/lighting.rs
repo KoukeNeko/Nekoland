@@ -13,13 +13,7 @@ use super::*;
 use std::io;
 use std::time::{Duration, Instant};
 
-#[path = "lighting/sdk.rs"]
-mod sdk;
-
-// The rules and the drawing from the desktop's readings are the compositor's to run.
-#[allow(dead_code)]
-#[path = "lighting/engine.rs"]
-mod engine;
+use common::lighting::{engine, sdk};
 
 use engine::{Inputs, Lights, Place, Rule, EFFECTS, KEPT};
 use sdk::{Controller, Mode, Rgb, Sdk};

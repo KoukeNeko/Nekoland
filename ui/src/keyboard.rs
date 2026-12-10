@@ -7,10 +7,8 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-mod ipc;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::ipc;
+use common::radius;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Keyboard";
 /// How wide a key of one unit is, and the gap between keys.

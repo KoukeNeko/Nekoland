@@ -19,10 +19,8 @@ mod alert;
 #[path = "launcher/apps.rs"]
 mod apps;
 mod asker;
-mod ipc;
-#[allow(dead_code)]
-#[path = "tasks/proc.rs"]
-mod proc;
+use common::ipc;
+use common::proc;
 
 const PATH: &str = "/io/github/koukeneko/Nekoland/PolkitAgent";
 /// polkit's helper, started by systemd for each connection, as libpolkit-agent reaches it.

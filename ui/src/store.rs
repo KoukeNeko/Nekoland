@@ -13,7 +13,7 @@ mod choice;
 #[path = "store/deb.rs"]
 mod deb;
 mod focus;
-mod ipc;
+use common::ipc;
 #[path = "store/pling.rs"]
 mod pling;
 mod program;
@@ -26,9 +26,7 @@ mod split;
 #[allow(dead_code)]
 #[path = "launcher/apps.rs"]
 mod apps;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 mod themes;
 mod web;
 

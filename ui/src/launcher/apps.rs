@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use gtk::{gio, prelude::*};
 
 // Not every program that lists apps talks to the compositor otherwise.
-#[path = "../ipc.rs"]
-mod ipc;
+use common::ipc;
 
 pub const ICON_THEMES: [&str; 4] = ["Nekoland", "Yaru", "Adwaita", "hicolor"];
 /// What an application without an icon of its own shows.

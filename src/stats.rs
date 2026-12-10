@@ -40,12 +40,8 @@ use crate::{
     Nekoland,
 };
 
-#[allow(dead_code)]
-#[path = "../ui/src/tasks/proc.rs"]
-mod proc;
-#[allow(dead_code)]
-#[path = "../ui/src/tasks/gpu.rs"]
-mod gpu;
+use common::proc;
+use common::gpu;
 pub use gpu::Gpu;
 
 type Rgb = (f64, f64, f64);

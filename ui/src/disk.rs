@@ -16,7 +16,7 @@ use gtk::{gdk, gio, glib, pango};
 use serde::{Deserialize, Serialize};
 
 mod alert;
-mod atomic_write;
+use common::atomic_write;
 mod split;
 #[path = "disk/chart.rs"]
 mod chart;

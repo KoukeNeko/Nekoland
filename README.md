@@ -850,7 +850,7 @@ turns it on: it puts the file in `~/.config/gtk-4.0/nekoland/` and imports it fr
 `~/.config/gtk-4.0/gtk.css`, keeping what else that file has, and keeps it up to date with Settings.
 It sets their text in Ubuntu Sans and Noto Sans CJK TC, as Nekoland's own is set.
 
-Corners come from one place, `src/radius.rs`, which the compositor and the programs share
+Corners come from one place, `common/src/radius.rs`, which the compositor and the programs share
 and `shell/gtk/nekoland.css` repeats as `--nekoland-radius-*` (a test keeps them alike).
 What sits inside something else, a menu's rows, what is lit, a segment, has one radius,
 6; whatever holds rounded pieces is rounder by the gap between them, so their corners

@@ -5,12 +5,8 @@
 //! and the lights go out as the screen locks or the computer sleeps, dim at night, and switch
 //! profiles by rule. All the talk with the server is on a thread of its own.
 
-#[allow(dead_code)]
-#[path = "../ui/src/settings/lighting/sdk.rs"]
-mod sdk;
-#[allow(dead_code)]
-#[path = "../ui/src/settings/lighting/engine.rs"]
-pub mod engine;
+pub use common::lighting::engine;
+use common::lighting::sdk;
 
 use crate::state::Nekoland;
 use engine::{Edges, Inputs, Lights, Look, Moment, EFFECTS};

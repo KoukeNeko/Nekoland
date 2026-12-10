@@ -11,6 +11,7 @@ gdk-pixbuf = "0.20"
 gio = "0.20"
 libc = "0.2"
 nekoland-calendar-data = { path = "calendar-data" }
+nekoland-common = { path = "common" }
 nekoland-shortcuts = { path = "shortcuts" }
 pango = { version = "0.20", features = ["v1_44"] }
 pangocairo = "0.20"
@@ -46,7 +47,7 @@ features = [
 ]
 
 [workspace]
-members = ["ui", "menus", "lock", "calendar-data", "shortcuts"]
+members = ["ui", "menus", "lock", "calendar-data", "common", "shortcuts"]
 # quickshare is built by install.sh alone: rquickshare's library needs protoc and BlueZ's headers.
 exclude = ["third_party", "quickshare"]
 

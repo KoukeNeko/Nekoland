@@ -19,7 +19,7 @@ use browse::{
 use gtk::{gdk, gio, glib};
 
 mod alert;
-mod atomic_write;
+use common::atomic_write;
 mod browse;
 #[allow(dead_code)]
 #[path = "files/mount.rs"]
@@ -32,9 +32,7 @@ mod split;
 #[allow(dead_code)]
 #[path = "files/tags.rs"]
 mod tags;
-#[allow(dead_code)]
-#[path = "../../src/radius.rs"]
-mod radius;
+use common::radius;
 #[allow(dead_code)]
 #[path = "files/thumbs.rs"]
 mod thumbs;

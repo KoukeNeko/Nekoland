@@ -1,9 +1,6 @@
 //! Files a program keeps its own settings and state in: written whole or not at all, and one
 //! that cannot be read set aside rather than written over.
 
-// Each program uses part of this.
-#![allow(dead_code)]
-
 use std::{ffi::OsString, path::Path};
 
 /// `path` with `suffix` after its name.
