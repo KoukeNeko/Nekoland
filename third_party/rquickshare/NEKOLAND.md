@@ -14,7 +14,9 @@ phones nearby, so it needs no special Wi-Fi card.
 - Left out: the Tauri app, the TypeScript builds of the bindings (`dist`, `esm`, npm files) and
   `Cross.toml`. `bindings/` stays: `build.rs` lists it.
 - Changed: `src/hdl/inbound.rs` keeps only the last part of the name a sender gives each file,
-  so that a name such as `../x` or `/etc/x` cannot write outside the download folder.
+  so that a name such as `../x` or `/etc/x` cannot write outside the download folder, and
+  creates each file only where none is, so that one that took the name between the asking and
+  the accepting is not written over.
 
 Building it needs `protoc` (protobuf-compiler) for its `.proto` files and D-Bus headers for BlueZ.
 Two of its dependencies come from git (Martichou's `mdns-sd` and `sys_metrics`), pinned by

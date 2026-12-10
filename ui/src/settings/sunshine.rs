@@ -154,6 +154,9 @@ pub(crate) fn firewall_ports(conf: &str) -> Vec<String> {
     let base = conf_entries(conf)
         .into_iter()
         .find_map(|(key, value)| (key == "port").then(|| value.parse::<u32>().ok()).flatten())
+        // The file is the person's and the rules are root's: a port that would open one of
+        // the system's, below 1024, or one past the last, is not taken from it.
+        .filter(|base| (1029..=65514).contains(base))
         .unwrap_or(DEFAULT_PORT);
     vec![
         format!("{},{},{}/tcp", base - 5, base, base + 21),
@@ -1121,6 +1124,8 @@ mod tests {
     fn sunshines_ports_follow_its_port_setting() {
         assert_eq!(firewall_ports(""), ["47984,47989,48010/tcp", "47998:48000,48002,48010/udp"]);
         assert_eq!(firewall_ports("port = 50000\n"), ["49995,50000,50021/tcp", "50009:50011,50013,50021/udp"]);
+        assert_eq!(firewall_ports("port = 27\n"), firewall_ports(""));
+        assert_eq!(firewall_ports("port = 65530\n"), firewall_ports(""));
     }
 
     #[test]

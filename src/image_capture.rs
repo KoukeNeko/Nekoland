@@ -114,6 +114,11 @@ impl Nekoland {
     /// `screencopy::finish`; called as the displays are drawn.
     #[must_use]
     pub fn capture_windows(&mut self, renderer: &mut GlesRenderer) -> Vec<screencopy::Reading> {
+        // Behind the lock a window is shown to nobody, whoever shared it before: its frames
+        // wait for the unlock, as a display's show only the lock.
+        if self.is_locked() {
+            return Vec::new();
+        }
         let mut readings = Vec::new();
         let frames: Vec<WindowFrame> = std::mem::take(&mut self.window_captures);
         let scale = self.display_scale();

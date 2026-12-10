@@ -56,6 +56,9 @@ use crate::{
 const ART: i32 = 40;
 /// What a bookmark dragged out of Files' sidebar offers: its folder, as a `text/uri-list`.
 const BOOKMARK: &str = "application/x-nekoland-bookmark";
+/// The most read of the list of files a program drags or pastes: it writes as much as it
+/// likes, and a megabyte names thousands of files.
+pub const URI_LIST_LIMIT: u64 = 1 << 20;
 /// How small and big `dock_size` makes the art.
 pub const MIN_ART: i32 = 24;
 pub const MAX_ART: i32 = 96;
@@ -4415,7 +4418,7 @@ impl Nekoland {
         std::thread::spawn(move || {
             let mut paths = if let Some(read) = uris {
                 let mut text = String::new();
-                if let Err(err) = std::fs::File::from(read).read_to_string(&mut text) {
+                if let Err(err) = std::fs::File::from(read).take(URI_LIST_LIMIT).read_to_string(&mut text) {
                     tracing::warn!("reading a drag's files: {err}");
                 }
                 uri_paths(&text)

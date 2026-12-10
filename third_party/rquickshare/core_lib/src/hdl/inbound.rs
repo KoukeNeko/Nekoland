@@ -1011,7 +1011,9 @@ impl InboundRequest {
         for id in ids {
             let mfi = self.state.transferred_files.get_mut(&id).unwrap();
 
-            let file = File::create(&mfi.file_url)?;
+            // Nekoland: the name was free when the transfer was asked about; a file that took
+            // it since is not written over.
+            let file = File::options().write(true).create_new(true).open(&mfi.file_url)?;
             info!("Created file: {:?}", &file);
             mfi.file = Some(file);
         }

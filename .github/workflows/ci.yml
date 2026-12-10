@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  # Tested before it is merged; only a push to main publishes.
+  pull_request:
 
 permissions:
   contents: read
@@ -31,7 +33,8 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      # Actions are named by commit, as a tag can be moved to another.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install packages
         # install.sh's build packages, read from it so that the two cannot drift apart;
@@ -61,6 +64,9 @@ jobs:
           python3 shell/test_conform_electron.py
           python3 shell/koukedrop-engine.py --self-test
           cargo test --locked --manifest-path quickshare/Cargo.toml
+          # owly's own tests, which Nekoland's changes to it have to keep passing; not its
+          # conformance tests, which ask a running owlyd.
+          cargo test --locked --manifest-path third_party/owly/Cargo.toml --workspace --lib --bins
           (cd third_party/plaitway && go test ./...)
 
       - name: Build as install.sh does
@@ -86,7 +92,7 @@ jobs:
           tar -czf "$name" -C package release COMMIT
           sha256sum "$name" > "$name.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-${{ matrix.system }}-${{ matrix.runner }}
           path: nekoland-*.tar.gz*
@@ -95,6 +101,7 @@ jobs:
   publish:
     # One release, replaced by each build of main, for install.sh to download from.
     needs: test
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -103,7 +110,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
 

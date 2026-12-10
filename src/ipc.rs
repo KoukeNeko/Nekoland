@@ -179,6 +179,12 @@ fn display_named(state: &crate::Nekoland, name: &str) -> Option<Output> {
     state.connected_outputs.iter().chain(state.space.outputs()).find(|output| output.name() == name).cloned()
 }
 
+/// Whether a message acts on the session a lock keeps: a shortcut's action, a setting changed,
+/// the session ended.
+fn behind_lock(message: &str) -> bool {
+    message == "quit" || ["action", "set", "unset"].iter().any(|command| argument(message, command).is_some())
+}
+
 /// Does what a message asks; a question gets its answer back.
 fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
     // Where the pointer is, `X Y` in points, for a wallpaper under the windows to follow it.
@@ -186,6 +192,10 @@ fn run(state: &mut crate::Nekoland, message: &str) -> Option<String> {
     if message == "cursor" {
         let location = state.seat.get_pointer()?.current_location();
         return Some(format!("{:.0} {:.0}\n", location.x, location.y));
+    }
+    // Locked, what the keys cannot do there is not done for a message either.
+    if state.is_locked() && behind_lock(message) {
+        return Some("locked\n".to_string());
     }
     if let Some(redraw) = &state.redraw {
         redraw.ping();

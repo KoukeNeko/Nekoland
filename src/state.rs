@@ -542,17 +542,26 @@ impl Nekoland {
     pub fn prepare_frame(&mut self) {
         self.frames.0 += 1;
         self.frame_started = std::time::Instant::now();
-        self.tick_overview();
-        self.tick_motion();
-        self.refresh_corners();
-        self.refresh_menu_bar();
-        self.dock_ids();
-        self.refresh_dock();
-        self.refresh_desktop();
-        self.refresh_hover();
-        self.refresh_apps();
-        self.refresh_notices();
-        self.refresh_fps();
+        // What Nekoland draws of its own does not take the windows with it: a part that
+        // panics is left as it was for this frame, and the panic is in the log.
+        // shortcut: a part that panics every frame says so every frame, and is not started
+        // anew; count them and restart the part if one is ever seen to.
+        let parts: [fn(&mut Self); 11] = [
+            Self::tick_overview,
+            Self::tick_motion,
+            Self::refresh_corners,
+            Self::refresh_menu_bar,
+            Self::dock_ids,
+            Self::refresh_dock,
+            Self::refresh_desktop,
+            Self::refresh_hover,
+            Self::refresh_apps,
+            Self::refresh_notices,
+            Self::refresh_fps,
+        ];
+        for part in parts {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| part(self)));
+        }
     }
 
     /// What every backend does once an output has been drawn: tell its surfaces that a

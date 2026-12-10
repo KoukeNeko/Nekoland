@@ -13,7 +13,6 @@ const PAM_AUTH_ERR: c_int = 7;
 /// The password has aged out: it is still the right one, and changing it is for later.
 const PAM_NEW_AUTHTOK_REQD: c_int = 12;
 const PAM_PROMPT_ECHO_OFF: c_int = 1;
-const PAM_PROMPT_ECHO_ON: c_int = 2;
 const PAM_REFRESH_CRED: c_int = 0x0010;
 
 #[repr(C)]
@@ -76,7 +75,9 @@ extern "C" fn converse(
         }
         for i in 0..count {
             let message = &**messages.add(i);
-            if matches!(message.style, PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON) {
+            // Only what is asked for unseen: a prompt that shows its answer, as for a name or
+            // a second step's code, is not for the password.
+            if message.style == PAM_PROMPT_ECHO_OFF {
                 (*answers.add(i)).text = libc::strdup(password.as_ptr());
             }
         }

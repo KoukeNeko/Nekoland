@@ -623,16 +623,30 @@ fn file_fields(
 }
 
 fn owner(uid: u32, gid: u32) -> String {
-    // SAFETY: getpwuid and getgrgid return static records or null; their names are copied
-    // out before anything else could call them on this thread.
+    // The calls that fill a buffer of the caller's: several files are read at once, each on
+    // its thread, and getpwuid and getgrgid keep one record for the whole process.
+    let mut buffer = [0; 4096];
+    // SAFETY: a name is read only after the call filled the record and said it found one, and
+    // points into `buffer`, which outlives the copy made of it.
     let name = |pointer: *const libc::c_char| unsafe {
         std::ffi::CStr::from_ptr(pointer).to_string_lossy().into_owned()
     };
-    let user =
-        unsafe { libc::getpwuid(uid).as_ref() }.map_or_else(|| uid.to_string(), |record| name(record.pw_name));
-    let group =
-        unsafe { libc::getgrgid(gid).as_ref() }.map_or_else(|| gid.to_string(), |record| name(record.gr_name));
-    format!("{user}:{group}")
+    // SAFETY: the record and the buffer are this call's own, of the sizes given, and a zeroed
+    // record is one to write over.
+    let user = unsafe {
+        let mut record: libc::passwd = std::mem::zeroed();
+        let mut found = std::ptr::null_mut();
+        let failed = libc::getpwuid_r(uid, &raw mut record, buffer.as_mut_ptr(), buffer.len(), &raw mut found);
+        (failed == 0 && !found.is_null()).then(|| name(record.pw_name))
+    };
+    // SAFETY: as above.
+    let group = unsafe {
+        let mut record: libc::group = std::mem::zeroed();
+        let mut found = std::ptr::null_mut();
+        let failed = libc::getgrgid_r(gid, &raw mut record, buffer.as_mut_ptr(), buffer.len(), &raw mut found);
+        (failed == 0 && !found.is_null()).then(|| name(record.gr_name))
+    };
+    format!("{}:{}", user.unwrap_or_else(|| uid.to_string()), group.unwrap_or_else(|| gid.to_string()))
 }
 
 /// Where the file was downloaded from, as browsers note it.

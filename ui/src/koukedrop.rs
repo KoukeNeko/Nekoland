@@ -131,9 +131,20 @@ fn radio_summary(radios: &HashMap<Protocol, String>) -> &'static str {
 }
 
 /// What a request to send says, as the Mac words it: who, and what.
+/// How much of a link the question about it shows.
+const LINK_SHOWN: usize = 120;
+
+/// Whether a link shared is one a browser opens. Any other, as `file:` or `smb:` or a
+/// program's own, would start whatever handles it for a stranger nearby.
+fn is_web_link(url: &str) -> bool {
+    let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
+    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+}
+
 fn ask_body(sender: &str, files: &[String], url: Option<&str>, text: Option<&str>, pin: Option<&str>) -> String {
     let what = match (url, text, files) {
-        (Some(_), _, _) => "一個連結".to_owned(),
+        // Shown, so that accepting it is accepting that address.
+        (Some(url), _, _) => format!("一個連結：{}", url.chars().take(LINK_SHOWN).collect::<String>()),
         (None, Some(_), []) => "一段文字".to_owned(),
         (_, _, [one]) => format!("「{one}」"),
         (_, _, many) => format!(" {} 個項目", many.len()),
@@ -449,6 +460,15 @@ impl Shared {
                 self.keep_alive();
             }
             Event::Ask { ask, sender, model: _, files, url, text, icon, pin } => {
+                // Found by no one, it is asked by no one: what reaches the port all the same,
+                // as from someone on the network who looked for it, is declined unasked. The
+                // simulation's asks come from no network.
+                if !self.discoverable() && !self.config.borrow().simulate {
+                    if let Some(engine) = self.engine(protocol) {
+                        engine.answer(&ask, false);
+                    }
+                    return;
+                }
                 let body = ask_body(&sender, &files, url.as_deref(), text.as_deref(), pin.as_deref());
                 let notification = self.notify(0, &body, &["decline", "拒絕", "accept", "接受"], icon.as_deref(), true);
                 if let Some(notification) = notification {
@@ -513,13 +533,13 @@ impl Shared {
             return;
         };
         self.close_notification(asking.notification);
-        let body = if let Some(url) = url {
+        let body = if let Some(url) = url.filter(|url| is_web_link(url)) {
             // A link opens at once, as the Mac opens one in its browser.
             if let Err(err) = gio::AppInfo::launch_default_for_uri(url, gio::AppLaunchContext::NONE) {
                 eprintln!("nekoland-koukedrop: {url}: {err}");
             }
             format!("已打開「{}」分享的連結。", asking.sender)
-        } else if let Some(text) = text {
+        } else if let Some(text) = url.or(text) {
             copy_text(text);
             format!("已將「{}」分享的文字拷貝到剪貼簿。", asking.sender)
         } else {
@@ -806,7 +826,9 @@ mod tests {
         assert_eq!(ask_body("Mika 的 iPhone", &one, None, None, None), "「Mika 的 iPhone」想要分享「IMG_0412.png」。");
         let three = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
         assert_eq!(ask_body("Aki", &three, None, None, None), "「Aki」想要分享 3 個項目。");
-        assert_eq!(ask_body("Aki", &[], Some("https://x"), None, None), "「Aki」想要分享一個連結。");
+        assert_eq!(ask_body("Aki", &[], Some("https://x"), None, None), "「Aki」想要分享一個連結：https://x。");
+        assert!(is_web_link("https://example.com/a") && is_web_link("HTTP://example.com"));
+        assert!(!is_web_link("file:///etc/passwd") && !is_web_link("smb://host/share") && !is_web_link("example.com"));
         assert_eq!(
             ask_body("Aki", &one, None, None, Some("4827")),
             "「Aki」想要分享「IMG_0412.png」。\n請確認對方畫面上的 PIN 碼是 4827。"

@@ -1285,7 +1285,7 @@ impl Nekoland {
             // The program writes it when it reads its socket, after this frame's events go out.
             std::thread::spawn(move || {
                 let mut text = String::new();
-                if let Err(err) = std::fs::File::from(read).read_to_string(&mut text) {
+                if let Err(err) = std::fs::File::from(read).take(crate::dock::URI_LIST_LIMIT).read_to_string(&mut text) {
                     tracing::warn!("reading pasted files: {err}");
                 }
                 let paths = uri_paths(&text);

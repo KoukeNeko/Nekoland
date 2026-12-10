@@ -103,11 +103,12 @@ redundant_locals = "warn"
 [lints]
 workspace = true
 
-# Smithay 0.7.0 with its DRM compositor's damage clips turned with the output: upstream
-# reports a rotated output's damage unturned, and displays that update only what is
-# damaged, as virtual machines' and panels with self refresh, then show part of the frame.
-# It also stops making a cursor buffer each frame for a cursor that cannot be copied into
-# one, as at a fractional scale: on NVIDIA that was a GPU allocation and framebuffer a frame.
-# Drop this once a release fixes it.
+# Smithay as of upstream's commit 0d3d212, later than 0.7.0, with Nekoland's changes to it:
+# third_party/smithay/NEKOLAND.md lists them and says how to move to a newer Smithay. Among
+# them, its DRM compositor's damage clips are turned with the output: upstream reports a
+# rotated output's damage unturned, and displays that update only what is damaged, as virtual
+# machines' and panels with self refresh, then show part of the frame. It also stops making a
+# cursor buffer each frame for a cursor that cannot be copied into one, as at a fractional
+# scale: on NVIDIA that was a GPU allocation and framebuffer a frame.
 [patch.crates-io]
 smithay = { path = "third_party/smithay" }
