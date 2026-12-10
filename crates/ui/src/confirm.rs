@@ -9,14 +9,15 @@ slint::include_modules!();
 // For its look; the rest is the launcher's.
 use nekoland_ui::launcher::apps;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
+fn describe_confirmation(
+    arguments: &[String],
+) -> Result<(String, String, String, Vec<String>), Box<dyn std::error::Error>> {
     let which = arguments.first().map(String::as_str).unwrap_or_default();
     let fixed = |question: &str, consequence: &str, action: &str, command: &[&str]| {
         let command = command.iter().map(ToString::to_string).collect();
         (question.to_string(), consequence.to_string(), action.to_string(), command)
     };
-    let (question, consequence, action, command): (String, String, String, Vec<String>) = match which {
+    let spec = match which {
         "restart" => fixed("要立即重新開機嗎？", "未儲存的變更可能會遺失。", "重新開機", &["systemctl", "reboot"]),
         "shutdown" => fixed("要立即關機嗎？", "未儲存的變更可能會遺失。", "關機", &["systemctl", "poweroff"]),
         "logout" => fixed(
@@ -50,13 +51,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "允許".to_string(),
             Vec::new(),
         ),
+        "agent" if arguments.len() == 2 => (
+            format!("要允許「{}」在背景操作視窗嗎？", arguments[1]),
+            "它可以擷取視窗畫面、讀取無障礙樹，並在背景操作視窗而不會搶走你的滑鼠與鍵盤焦點。之後可以在「設定」的「隱私」中更改。".to_string(),
+            "允許".to_string(),
+            Vec::new(),
+        ),
         other => {
             return Err(format!(
-                "expected restart, shutdown, logout, empty-trash, clipboard or global-shortcuts, not {other:?}"
+                "expected restart, shutdown, logout, empty-trash, clipboard, global-shortcuts or agent, not {other:?}"
             )
             .into())
         }
     };
+    Ok(spec)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let (question, consequence, action, command) = describe_confirmation(&arguments)?;
 
     let dialog = Confirm::new()?;
     slint::set_xdg_app_id("nekoland-confirm")?;

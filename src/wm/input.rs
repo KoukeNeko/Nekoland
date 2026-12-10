@@ -325,6 +325,7 @@ impl Nekoland {
             self.compositor_motion(pos);
         }
         let under = self.surface_under(pos);
+        self.agent_clear_hover_for(under.as_ref().map(|(surface, _)| surface));
         self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
         pointer.motion(
             self,
@@ -366,6 +367,7 @@ impl Nekoland {
             self.compositor_motion(pos);
         }
         let under = self.surface_under(pos);
+        self.agent_clear_hover_for(under.as_ref().map(|(surface, _)| surface));
         self.focus_under_pointer(under.as_ref().map(|(surface, _)| surface));
 
         pointer.motion(

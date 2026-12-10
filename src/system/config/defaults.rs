@@ -154,6 +154,8 @@ impl Default for Config {
             desktop_free: false,
             clipboard_history: -1,
             clipboard_readers: Default::default(),
+            agent_clients: Default::default(),
+            agent_visual_overlay: true,
             hover_info: true,
             // FinderHover's own, after the pointer stops.
             hover_delay: 0.1,

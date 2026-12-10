@@ -1062,6 +1062,62 @@ impl X11Surface {
 
         None
     }
+
+    /// Sets X11 input focus (and sends `WM_TAKE_FOCUS` when requested by `WM_PROTOCOLS`)
+    /// without altering the Wayland seat's focus or text-input state.
+    // Nekoland:
+    pub fn set_x11_input_focus(&self) -> bool {
+        let (set_input_focus, send_take_focus) = match self.input_model() {
+            WmInputModel::None => return false,
+            WmInputModel::Passive => (true, false),
+            WmInputModel::LocallyActive => (true, true),
+            WmInputModel::GloballyActive => (false, true),
+        };
+
+        if let Some(conn) = self.conn.upgrade() {
+            if set_input_focus {
+                if let Err(err) = conn.set_input_focus(InputFocus::NONE, self.window, x11rb::CURRENT_TIME) {
+                    warn!("Unable to set focus for X11Surface ({:?}): {}", self.window, err);
+                }
+            }
+
+            if send_take_focus {
+                let event = ClientMessageEvent::new(
+                    32,
+                    self.window,
+                    self.atoms.WM_PROTOCOLS,
+                    [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0],
+                );
+                if let Err(err) = conn.send_event(false, self.window, EventMask::NO_EVENT, event) {
+                    warn!(
+                        "Unable to send take focus event for X11Surface ({:?}): {}",
+                        self.window, err
+                    );
+                }
+            }
+
+            let _ = conn.flush();
+        }
+
+        true
+    }
+
+    /// Clears X11 input focus to `NONE` without altering the Wayland seat's focus.
+    // Nekoland:
+    pub fn clear_x11_input_focus(&self) -> bool {
+        if self.input_model() == WmInputModel::None {
+            return false;
+        }
+
+        if let Some(conn) = self.conn.upgrade() {
+            if let Err(err) = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME) {
+                warn!("Unable to unfocus X11Surface ({:?}): {}", self.window, err);
+            }
+            let _ = conn.flush();
+        }
+
+        true
+    }
 }
 
 /// Trait for objects, that represent an x11 window in some shape or form
@@ -1100,37 +1156,8 @@ impl IsAlive for X11Surface {
 
 impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
     fn enter(&self, seat: &Seat<D>, data: &mut D, keys: Vec<KeysymHandle<'_>>, serial: Serial) {
-        let (set_input_focus, send_take_focus) = match self.input_model() {
-            WmInputModel::None => return,
-            WmInputModel::Passive => (true, false),
-            WmInputModel::LocallyActive => (true, true),
-            WmInputModel::GloballyActive => (false, true),
-        };
-
-        if let Some(conn) = self.conn.upgrade() {
-            if set_input_focus {
-                if let Err(err) = conn.set_input_focus(InputFocus::NONE, self.window, x11rb::CURRENT_TIME) {
-                    warn!("Unable to set focus for X11Surface ({:?}): {}", self.window, err);
-                }
-            }
-
-            if send_take_focus {
-                let event = ClientMessageEvent::new(
-                    32,
-                    self.window,
-                    self.atoms.WM_PROTOCOLS,
-                    [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0],
-                );
-                if let Err(err) = conn.send_event(false, self.window, EventMask::NO_EVENT, event) {
-                    warn!(
-                        "Unable to send take focus event for X11Surface ({:?}): {}",
-                        self.window, err
-                    );
-                }
-                let _ = conn.flush();
-            }
-
-            let _ = conn.flush();
+        if !self.set_x11_input_focus() {
+            return;
         }
 
         let mut state = self.state.lock().unwrap();
@@ -1147,13 +1174,8 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
     }
 
     fn leave(&self, seat: &Seat<D>, data: &mut D, serial: Serial) {
-        if self.input_model() == WmInputModel::None {
+        if !self.clear_x11_input_focus() {
             return;
-        } else if let Some(conn) = self.conn.upgrade() {
-            if let Err(err) = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME) {
-                warn!("Unable to unfocus X11Surface ({:?}): {}", self.window, err);
-            }
-            let _ = conn.flush();
         }
 
         let mut state = self.state.lock().unwrap();

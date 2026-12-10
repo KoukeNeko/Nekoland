@@ -121,6 +121,13 @@ impl ForeignToplevelState {
             .find(|entry| entry.window == *window)
             .map(|entry| entry.listed.identifier())
     }
+
+    /// Looks up any live managed window by its `ext-foreign-toplevel-list` identifier.
+    pub fn window_by_id(&self, identifier: &str) -> Option<&Window> {
+        (self.entries.iter())
+            .find(|entry| entry.listed.identifier() == identifier && entry.window.alive())
+            .map(|entry| &entry.window)
+    }
 }
 
 fn new_handle(

@@ -377,6 +377,7 @@ fn redraw(
     }
     let readings = state.capture_windows(backend.renderer());
     crate::screencopy::finish(backend.renderer(), readings);
+    state.capture_agent_windows(backend.renderer());
 
     state.finish_frame(output, shown.as_ref());
     if submitted {

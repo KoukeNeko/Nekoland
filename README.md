@@ -14,7 +14,7 @@ for another computer to use over RDP.
 | Folder | What it holds |
 |---|---|
 | `src/` | The compositor: `backend`, `render`, `wm`, `protocols`, `system`, and `shell`, the desktop it draws itself |
-| `crates/` | The other programs and what they share: `ui` (Settings, Files, the launcher and the rest), `lock`, `menus`, `common`, `shortcuts`, `calendar-data`, `quickshare` |
+| `crates/` | The other programs and what they share: `ui` (Settings, Files, the launcher and the rest), `agent` (`nekoland-agent`, background window automation CLI and stdio MCP server), `lock`, `menus`, `common`, `shortcuts`, `calendar-data`, `quickshare` |
 | `data/` | What `install.sh` puts on the system as it is: `applications`, `services`, `system` (PAM, polkit, portals, greetd), `themes`, `config`, `programs` |
 | `scripts/` | What builds the parts Cargo does not, and sets up the login window |
 | `protocols/` | Wayland protocols that come with no crate |
@@ -223,6 +223,8 @@ wallpaper and an input method. Every key is optional:
 | `window_gap` | Points left between windows put side by side, and around them, up to 64; none unless set |
 | `animations` | Whether windows, desktops and menus move to where they go, as under Motion below, rather than jump there; on unless set |
 | `hot_corner_top_left`, `hot_corner_top_right`, `hot_corner_bottom_left`, `hot_corner_bottom_right` | What pointing into that corner of a display does: `none` (the default), `overview`, `apps` or `lock` |
+| `agent_clients` | Per-caller authorization table for background agent clients allowed or denied after the first-time `nekoland-confirm agent` prompt, also toggled under Settings › 隱私 |
+| `agent_visual_overlay` | Whether a window being driven in the background shows the Agent highlight border, click ripple, and cursor badge; on unless set |
 
 The Settings application changes most of these while Nekoland runs (see below);
 `nekoland msg reload` reads a file changed by hand.
@@ -731,6 +733,7 @@ colour:
 - orange for a microphone
 - purple for the screen shared
 - blue for the keyboard and mouse, read from `/dev/input` or driven through `/dev/uinput`
+- teal for an authorized background agent driving windows
 
 The capsule stretches as uses come and go. When something starts being used, the island
 grows out for a moment to say who uses what, as the iPhone's does, then goes back. That
@@ -739,8 +742,8 @@ moment takes no clicks.
 Pressed, the capsule grows into a list of the programs using them, with a little spring,
 and shrinks back once closed. Each row has the program's icon, its name and what it uses:
 
-- A program's row goes to its window.
-- Its round button opens the privacy settings, or for the screen, stops the sharing.
+- A program's row goes to its window (or, for a background agent, the window it is driving).
+- Its round button opens the privacy settings, or for screen sharing and background agents, stops them at once.
 
 Who records is asked of `pactl`, and whose camera or screen share PipeWire carries is asked
 of `pw-dump`. The rest is read from the files the user's processes hold open.
@@ -748,6 +751,27 @@ of `pw-dump`. The rest is read from the files the user's processes hold open.
 Programs in a sandbox such as Flatpak's connect through `security-context-v1` and are
 kept from what reaches other programs: input methods, virtual keyboards, the clipboard
 manager protocol, other programs' windows, screen capture and the lock.
+
+## Background Agent Automation
+
+Nekoland lets AI agents and automation tools inspect and drive windows in the background
+without moving the human cursor, raising windows, switching desktops, or stealing keyboard
+focus:
+
+- **Compositor socket (`$NEKOLAND_AGENT_SOCKET`):** Listens on `$XDG_RUNTIME_DIR/nekoland-agent-<display>.sock` (`0600`) for line-delimited JSON requests (`list_windows`, offscreen per-window PNG `screenshot`, client-scoped `pointer_*`, `key_press`, `type_text`, and `pause`/`resume`/`stop`/`status`). Every request is refused while the screen is locked.
+- **Permission & visibility:** The first request from an unrecognized peer (`SO_PEERCRED`) prompts `nekoland-confirm agent <name>` and stores the answer in `agent_clients`, editable under Settings › 隱私 › 背景操作 (Agent). Driven windows draw an independent teal cursor badge, click ripple, and highlight border in the target window's scene layer (`agent_visual_overlay`), naturally occluded by foreground windows, and appear in the Privacy Island with one-click Stop.
+- **`nekoland-agent` CLI & stdio MCP server (`crates/agent/`):** Pairs AT-SPI2 semantic tree inspection/actions (`e1..eN` element refs) with compositor background input fallback and bounded `human_busy` retries. Register it as an MCP server in Claude Code or Codex:
+
+```json
+{
+  "mcpServers": {
+    "nekoland": {
+      "command": "nekoland-agent",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 ## KoukeDrop
 
@@ -1139,6 +1163,8 @@ sunset and sunrise where the time zone is, `stream-mode WIDTHxHEIGHT@HZ` the siz
 Sunshine client streams at, until `stream-mode` alone ends it, `stats-names` the GPUs' and
 the sensors' names that the system readings' settings take, a kind and a tab before each,
 `stats-panel stats:sensors` opens the panel of a reading in the bar, as pressing it does,
+`agent-pause`, `agent-resume`, `agent-stop` and `agent-status` pause, resume, stop or report
+background agent sessions,
 and `'set KEY = VALUE'` changes one setting in the file, keeping the rest of it, and puts
 it in effect, or says why not; `'unset KEY'` puts one back at its default.
 

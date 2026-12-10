@@ -53,6 +53,7 @@ fn kinds(uses: InUse) -> impl Iterator<Item = (&'static str, &'static str, (f64,
         (uses.microphone, "麥克風", "audio-input-microphone-symbolic", privacy::MICROPHONE),
         (uses.screen, "螢幕", "video-display-symbolic", privacy::SCREEN),
         (uses.input, "鍵盤與滑鼠", "input-keyboard-symbolic", privacy::INPUT),
+        (uses.agent, "背景操作", "system-run-symbolic", privacy::AGENT),
     ]
     .into_iter()
     .filter(|(on, ..)| *on)
@@ -64,6 +65,7 @@ fn doing(uses: InUse) -> String {
     let names: Vec<&str> = kinds(uses).map(|(name, ..)| name).collect();
     match names.split_last() {
         Some((&"螢幕", [])) => "正在分享螢幕".into(),
+        Some((&"背景操作", [])) => "正在背景操作視窗".into(),
         Some((last, [])) => format!("正在使用{last}"),
         Some((last, rest)) => format!("正在使用{}和{last}", rest.join("、")),
         None => String::new(),
@@ -166,7 +168,11 @@ fn spring(t: f64) -> f64 {
 
 /// Whether `a` uses any of what `b` does.
 fn shares(a: InUse, b: InUse) -> bool {
-    (a.microphone && b.microphone) || (a.camera && b.camera) || (a.screen && b.screen) || (a.input && b.input)
+    (a.microphone && b.microphone)
+        || (a.camera && b.camera)
+        || (a.screen && b.screen)
+        || (a.input && b.input)
+        || (a.agent && b.agent)
 }
 
 fn mix(from: i32, to: i32, grown: f64) -> i32 {
@@ -300,7 +306,11 @@ impl Panel {
             cr.arc(bx + side / 2.0, by + side / 2.0, side / 2.0, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, alpha);
             let _ = cr.fill();
-            let symbol = if user.uses.screen { "media-playback-stop-symbolic" } else { "emblem-system-symbolic" };
+            let symbol = if user.uses.screen || user.uses.agent {
+                "media-playback-stop-symbolic"
+            } else {
+                "emblem-system-symbolic"
+            };
             draw_icon(&cr, symbol, bx + (side - SYMBOL) / 2.0, by + side / 2.0, colors.ink);
         }
         let _ = cr.pop_group_to_source();
@@ -334,6 +344,9 @@ impl Nekoland {
                 add(User { pid: Some(*pid), name: name.clone(), ids: vec![name.clone()], uses });
             }
         }
+        for user in self.agent.island_users() {
+            add(user);
+        }
         let covered = rows.iter().fold(InUse::default(), |all, row| all.or(row.uses));
         let unknown = self.menu_bar.island_uses();
         let unknown = InUse {
@@ -341,6 +354,7 @@ impl Nekoland {
             camera: unknown.camera && !covered.camera,
             screen: unknown.screen && !covered.screen,
             input: unknown.input && !covered.input,
+            agent: unknown.agent && !covered.agent,
         };
         if unknown.any() {
             rows.push(User { pid: None, name: "不明的程式".into(), ids: Vec::new(), uses: unknown });
@@ -394,6 +408,7 @@ impl Nekoland {
             camera: uses.camera && !seen.camera,
             screen: uses.screen && !seen.screen,
             input: uses.input && !seen.input,
+            agent: uses.agent && !seen.agent,
         };
         if new.any() && self.menu_bar.island().is_none() {
             let rows: Vec<User> = self.island_rows().into_iter().filter(|row| shares(row.uses, new)).collect();
@@ -513,11 +528,28 @@ impl Nekoland {
         };
         self.close_menu();
         match part {
-            Part::Button(_) if user.uses.screen => config::spawn("nekoland-screenshare stop"),
-            Part::Button(_) => self.run_menu_command(MenuCommand::SettingsPage("隱私")),
+            Part::Button(_) => {
+                if user.uses.agent {
+                    self.stop_agent();
+                }
+                if user.uses.screen {
+                    config::spawn("nekoland-screenshare stop");
+                }
+                if !user.uses.agent && !user.uses.screen {
+                    self.run_menu_command(MenuCommand::SettingsPage("隱私"));
+                }
+            }
             Part::Row(_) => {
-                let window = self.all_windows().find(|window| user.pid.is_some() && self.window_pid(window) == user.pid);
-                if let Some(window) = window.cloned() {
+                let window = self
+                    .agent
+                    .target_window_for_pid(user.pid, &user.name)
+                    .cloned()
+                    .or_else(|| {
+                        self.all_windows()
+                            .find(|window| user.pid.is_some() && self.window_pid(window) == user.pid)
+                            .cloned()
+                    });
+                if let Some(window) = window {
                     self.focus_window(&window);
                 }
             }
@@ -531,11 +563,23 @@ mod tests {
 
     #[test]
     fn a_row_says_what_its_program_uses() {
-        let uses = |microphone, camera, screen, input| InUse { microphone, camera, screen, input };
-        assert_eq!(doing(uses(true, false, false, false)), "正在使用麥克風");
-        assert_eq!(doing(uses(true, true, false, false)), "正在使用相機和麥克風");
-        assert_eq!(doing(uses(true, true, false, true)), "正在使用相機、麥克風和鍵盤與滑鼠");
-        assert_eq!(doing(uses(false, false, true, false)), "正在分享螢幕");
+        let uses = |microphone, camera, screen, input, agent| InUse {
+            microphone,
+            camera,
+            screen,
+            input,
+            agent,
+        };
+        assert_eq!(doing(uses(true, false, false, false, false)), "正在使用麥克風");
+        assert_eq!(doing(uses(true, true, false, false, false)), "正在使用相機和麥克風");
+        assert_eq!(doing(uses(true, true, false, true, false)), "正在使用相機、麥克風和鍵盤與滑鼠");
+        assert_eq!(doing(uses(false, false, true, false, false)), "正在分享螢幕");
+        assert_eq!(doing(uses(false, false, false, false, true)), "正在背景操作視窗");
+        assert_eq!(kinds(uses(false, false, false, false, true)).count(), 1);
+        assert!(shares(
+            uses(false, false, false, false, true),
+            uses(true, false, false, false, true)
+        ));
         assert_eq!(doing(InUse::default()), "");
     }
 

@@ -174,6 +174,7 @@ pub fn init_headless(
         }
         let readings = state.capture_windows(&mut renderer);
         crate::screencopy::finish(&mut renderer, readings);
+        state.capture_agent_windows(&mut renderer);
         drop(renderer);
         // Nothing is shown here, so whatever is mapped counts as shown.
         state.finish_frame(&output, None);

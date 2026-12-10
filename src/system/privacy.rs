@@ -21,6 +21,7 @@ pub const SCREEN: (f64, f64, f64) = (0.69, 0.32, 0.87);
 pub const CAMERA: (f64, f64, f64) = (0.20, 0.78, 0.35);
 pub const MICROPHONE: (f64, f64, f64) = (1.0, 0.58, 0.0);
 pub const INPUT: (f64, f64, f64) = (0.04, 0.52, 1.0);
+pub const AGENT: (f64, f64, f64) = (0.18, 0.78, 0.85);
 /// Those whose devices programs use through them: who for is asked of the servers.
 const SERVERS: [&str; 4] = ["pipewire", "wireplumber", "pipewire-pulse", "pulseaudio"];
 
@@ -31,11 +32,13 @@ pub struct InUse {
     pub screen: bool,
     /// A keyboard or mouse read (/dev/input) or driven (/dev/uinput).
     pub input: bool,
+    /// An authorized background agent driving windows without stealing focus.
+    pub agent: bool,
 }
 
 impl InUse {
     pub fn any(self) -> bool {
-        self.microphone || self.camera || self.screen || self.input
+        self.microphone || self.camera || self.screen || self.input || self.agent
     }
 
     pub fn or(self, other: InUse) -> InUse {
@@ -44,6 +47,7 @@ impl InUse {
             camera: self.camera || other.camera,
             screen: self.screen || other.screen,
             input: self.input || other.input,
+            agent: self.agent || other.agent,
         }
     }
 }
@@ -224,7 +228,7 @@ impl Nekoland {
         }
     }
 
-    /// Lets the menu bar know when the screen starts or stops being shared.
+    /// Lets the menu bar know when the screen starts or stops being shared, or a background agent works.
     pub fn refresh_sharing(&mut self) {
         let sharing = self.screen_shared_at.is_some_and(|at| at.elapsed() < SHARING_LINGER);
         if sharing != self.menu_bar.in_use.screen {
@@ -233,6 +237,11 @@ impl Nekoland {
             if !sharing {
                 self.menu_bar.screen_client = None;
             }
+            self.menu_bar.items_revision += 1;
+        }
+        let agent_busy = self.agent.is_busy() && !self.is_locked();
+        if agent_busy != self.menu_bar.in_use.agent {
+            self.menu_bar.in_use.agent = agent_busy;
             self.menu_bar.items_revision += 1;
         }
     }
@@ -294,5 +303,21 @@ mod tests {
         assert_eq!((users[1].name.as_str(), users[1].pid, users[1].uses.screen), ("OBS", Some(77), true));
         assert_eq!(users[1].ids, ["obs", "OBS"]);
         assert!(video_users("not json", true).is_empty());
+    }
+
+    #[test]
+    fn agent_use_is_included_in_any_and_or() {
+        let agent_only = InUse {
+            agent: true,
+            ..InUse::default()
+        };
+        assert!(agent_only.any());
+        assert!(!InUse::default().any());
+        let combined = InUse {
+            screen: true,
+            ..InUse::default()
+        }
+        .or(agent_only);
+        assert!(combined.screen && combined.agent);
     }
 }

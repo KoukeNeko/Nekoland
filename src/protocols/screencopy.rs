@@ -538,6 +538,28 @@ fn read<E: RenderElement<GlesRenderer>>(
     Ok(mapping)
 }
 
+/// Renders `elements` offscreen and reads them back as top-down `ARGB8888` bytes.
+pub(crate) fn capture_offscreen_argb<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    scale: f64,
+    elements: &[E],
+    clear: [f32; 4],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mapping = read(renderer, (size, scale, Transform::Normal), elements, clear)?;
+    let flipped = !mapping.flipped();
+    let pixels = renderer.map_texture(&mapping)?;
+    let row = (size.w * BYTES_PER_PIXEL) as usize;
+    let total_rows = size.h as usize;
+    let mut out = vec![0u8; row * total_rows];
+    for y in 0..total_rows {
+        let from = if flipped { total_rows - 1 - y } else { y } * row;
+        let at = y * row;
+        out[at..at + row].copy_from_slice(&pixels[from..from + row]);
+    }
+    Ok(out)
+}
+
 /// Copies `region` of the picture `mapping` holds, of a display `size` large, into `buffer`,
 /// which `fits` it; waits for the GPU if it is not done reading it back.
 fn write(

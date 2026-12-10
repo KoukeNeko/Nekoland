@@ -51,6 +51,8 @@ pub(super) fn windows_on_glass(
             .flatten();
         let mut elements =
             posed_elements(renderer, window, *pose, output_loc, scale, false, rounding.as_ref());
+        // Agent cursor and border go directly above this window so foreground human windows occlude it.
+        elements.splice(0..0, state.agent_window_elements(renderer, window, *pose, output_loc, scale));
         // In front of the window, which a bar over a title bar of the program's own covers.
         elements.splice(0..0, crate::frame::title_element(state, renderer, window, *pose, output_loc, scale));
         // Where the compositor draws the window's frame: around the window and the bar over it.

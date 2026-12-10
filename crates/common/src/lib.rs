@@ -1,6 +1,9 @@
 //! What the compositor and Nekoland's own programs share, each built once here where every
 //! program included the file as its own.
 
+/// Shared wire types between the compositor and `nekoland-agent`.
+#[cfg(feature = "full")]
+pub mod agent;
 /// Files a program keeps its own settings and state in.
 #[cfg(feature = "full")]
 pub mod atomic_write;

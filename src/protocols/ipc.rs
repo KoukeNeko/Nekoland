@@ -132,7 +132,7 @@ fn write_reply_with_timeout<D: 'static>(
     Ok(())
 }
 
-fn write_reply<D: 'static>(
+pub(crate) fn write_reply<D: 'static>(
     handle: &LoopHandle<'static, D>,
     stream: UnixStream,
     reply: Vec<u8>,
@@ -667,6 +667,13 @@ fn run_commands(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         }
         "workspace-next" => state.switch_workspace_by(1),
         "workspace-previous" => state.switch_workspace_by(-1),
+        "agent-pause" => state.pause_agent(),
+        "agent-resume" => state.resume_agent(),
+        "agent-stop" => state.stop_agent(),
+        "agent-status" => {
+            let status = state.agent_status();
+            return Some(serde_json::to_string(&status).unwrap_or_default() + "\n");
+        }
         "quit" => {
             // Said, so that a session that ended without it was ended from outside.
             tracing::info!("quitting: asked by `nekoland msg quit`");

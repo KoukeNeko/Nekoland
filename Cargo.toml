@@ -49,7 +49,7 @@ features = [
 ]
 
 [workspace]
-members = ["crates/ui", "crates/menus", "crates/lock", "crates/calendar-data", "crates/common", "crates/shortcuts"]
+members = ["crates/ui", "crates/menus", "crates/lock", "crates/calendar-data", "crates/common", "crates/shortcuts", "crates/agent"]
 # quickshare is built by install.sh alone: rquickshare's library needs protoc and BlueZ's headers.
 exclude = ["third_party", "crates/quickshare"]
 

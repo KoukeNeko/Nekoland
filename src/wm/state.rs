@@ -215,6 +215,7 @@ pub struct Nekoland {
     pub cursor_shape_state: CursorShapeManagerState,
     pub protocols: Protocols,
     pub foreign_toplevels: ForeignToplevelState,
+    pub agent: crate::agent::AgentState,
     pub dmabuf_state: DmabufState,
     /// Hands a client's GPU buffer to the renderer; set by a backend that takes them.
     pub dmabuf_import: Option<DmabufImport>,
@@ -392,6 +393,7 @@ impl Nekoland {
             cursor_shape_state,
             protocols,
             foreign_toplevels,
+            agent: Default::default(),
             dmabuf_state: DmabufState::new(),
             dmabuf_import: None,
             syncobj_state: None,
@@ -567,6 +569,7 @@ impl Nekoland {
             ("refresh_apps", Self::refresh_apps),
             ("refresh_notices", Self::refresh_notices),
             ("refresh_fps", Self::refresh_fps),
+            ("tick_agent", Self::tick_agent),
         ];
         let now = self.frame_started;
         for (idx, (name, part)) in parts.into_iter().enumerate() {
@@ -591,9 +594,21 @@ impl Nekoland {
         let hidden = Some(HIDDEN_FRAME_INTERVAL);
         // The live wallpaper under the lock shows through its blur alone, which is drawn apart.
         let layers_shown = shown.filter(|_| self.lock.is_none());
-        self.space
-            .elements()
-            .for_each(|window| window.send_frame(output, time, hidden, |surface, data| shown_on(surface, data, output, shown)));
+        self.space.elements().for_each(|window| {
+            let active = self.lock.is_none() && self.agent.is_window_active(window);
+            window.send_frame(
+                output,
+                time,
+                if active { throttle } else { hidden },
+                |surface, data| {
+                    if active {
+                        Some(output.clone())
+                    } else {
+                        shown_on(surface, data, output, shown)
+                    }
+                },
+            );
+        });
         layer_map_for_output(output).layers().for_each(|layer| {
             layer.send_frame(output, time, hidden, |surface, data| shown_on(surface, data, output, layers_shown))
         });
@@ -604,7 +619,11 @@ impl Nekoland {
             .iter()
             .map(|(window, _)| window)
             .chain(self.workspaces.parked_windows())
-            .for_each(|window| window.send_frame(output, time, Some(HIDDEN_FRAME_INTERVAL), |_, _| None));
+            .for_each(|window| {
+                let active = self.lock.is_none() && self.agent.is_window_active(window);
+                let interval = if active { throttle } else { Some(HIDDEN_FRAME_INTERVAL) };
+                window.send_frame(output, time, interval, |_, _| active.then(|| output.clone()));
+            });
         layer_map_for_output(output).cleanup();
         if let Some(surface) = self.lock_surface(output) {
             send_frames_surface_tree(surface.wl_surface(), output, time, throttle, |_, _| Some(output.clone()));
@@ -736,6 +755,7 @@ impl Nekoland {
             keyboard.change_repeat_info(rate, delay);
             let names = self.config.keyboard();
             if names != old_keyboard {
+                self.agent.invalidate_keymap();
                 if let Err(err) = keyboard.set_xkb_config(self, crate::config::xkb(&names)) {
                     tracing::warn!("keyboard layout {:?}: {err}", self.config.keyboard_layout);
                 }
@@ -813,7 +833,7 @@ impl Nekoland {
     }
 }
 
-const SHELL_PARTS: usize = 11;
+const SHELL_PARTS: usize = 12;
 const MAX_PANICS_BEFORE_BACKOFF: u32 = 3;
 const PANIC_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5);
 

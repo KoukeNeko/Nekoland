@@ -3531,28 +3531,12 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
         row.add_prefix(&gtk::Image::from_icon_name(icon));
         permissions.add(&row);
     }
-    // Programs that read the clipboard in the background, by the name the compositor asked
-    // about them by.
-    let readers = config.0.get("clipboard_readers").and_then(toml::Value::as_table).cloned().unwrap_or_default();
-    let asked = if readers.is_empty() { "沒有應用程式".to_string() } else { format!("{} 個應用程式", readers.len()) };
-    let rows = group("");
-    if readers.is_empty() {
-        rows.add(&adw::ActionRow::builder().title("沒有應用程式").css_classes(["dim-label"]).build());
-    }
-    let kept = Rc::new(RefCell::new(readers.clone()));
-    for (name, allowed) in readers {
-        let row = adw::SwitchRow::builder().title(name.as_str()).active(allowed.as_bool().unwrap_or(false)).build();
-        let kept = kept.clone();
-        row.connect_active_notify(move |row| {
-            kept.borrow_mut().insert(name.clone(), row.is_active().into());
-            set(&format!("clipboard_readers = {}", toml::Value::Table(kept.borrow().clone())));
-        });
-        rows.add(&row);
-    }
-    let row = subpage_row("剪貼簿", move || asked.clone(), page_of_groups(&[rows]));
-    row.add_prefix(&gtk::Image::from_icon_name("edit-paste-symbolic"));
-    permissions.add(&row);
+    permissions.add(&permission_map_row(config, "clipboard_readers", "剪貼簿", "edit-paste-symbolic"));
+    permissions.add(&permission_map_row(config, "agent_clients", "背景操作 (Agent)", "system-run-symbolic"));
     page.add(&permissions);
+    let agent = group("背景操作");
+    agent.add(&switch_row_or(config, "顯示背景操作游標與邊框提示", "agent_visual_overlay", true));
+    page.add(&agent);
     let history = group("");
     history.add(&integer_choice_row(
         config,
@@ -3573,6 +3557,37 @@ fn privacy_page(config: &Config) -> adw::PreferencesPage {
     spotlight.add(&excluded_row());
     page.add(&spotlight);
     page
+}
+
+/// Lists boolean per-application permissions stored under `key` (such as `clipboard_readers` or
+/// `agent_clients`) inside a subpage row under Settings › 隱私.
+fn permission_map_row(config: &Config, key: &'static str, title: &str, icon: &str) -> adw::ActionRow {
+    let entries = config.0.get(key).and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let asked = if entries.is_empty() {
+        "沒有應用程式".to_string()
+    } else {
+        format!("{} 個應用程式", entries.len())
+    };
+    let rows = group("");
+    if entries.is_empty() {
+        rows.add(&adw::ActionRow::builder().title("沒有應用程式").css_classes(["dim-label"]).build());
+    }
+    let kept = Rc::new(RefCell::new(entries.clone()));
+    for (name, allowed) in entries {
+        let row = adw::SwitchRow::builder()
+            .title(name.as_str())
+            .active(allowed.as_bool().unwrap_or(false))
+            .build();
+        let kept = kept.clone();
+        row.connect_active_notify(move |row| {
+            kept.borrow_mut().insert(name.clone(), row.is_active().into());
+            set(&format!("{key} = {}", toml::Value::Table(kept.borrow().clone())));
+        });
+        rows.add(&row);
+    }
+    let row = subpage_row(title, move || asked.clone(), page_of_groups(&[rows]));
+    row.add_prefix(&gtk::Image::from_icon_name(icon));
+    row
 }
 
 /// Spotlight's Search Privacy: folders the launcher leaves out of what it finds, kept as

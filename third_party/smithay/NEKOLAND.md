@@ -32,6 +32,7 @@ third_party/smithay` gives the change itself.
 | `f6d4653` | `backend/renderer/gles/mod.rs` | Nothing drawn that nobody sees. |
 | `0acd690` | `backend/renderer/gles/` (three files), `backend/winit/mod.rs` | Less memory held where the GPU cannot be used: shader variants linked when first drawn with, no depth or stencil buffer. |
 | `0cd18e5` | `backend/input/mod.rs`, `backend/libinput/mod.rs` | What touchpad gestures need of libinput's events. |
+| pending | `xwayland/xwm/surface.rs` | `X11Surface::set_x11_input_focus` and `clear_x11_input_focus` for background key delivery without moving the Wayland seat focus. |
 
 Four of the changes are marked `// Nekoland:` in the source; the others are not.
 

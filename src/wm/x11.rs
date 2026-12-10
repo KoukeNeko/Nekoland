@@ -169,6 +169,14 @@ impl Nekoland {
         crate::xsettings::set_scale(scale);
     }
 
+    /// Scale factor XWayland clients draw and read pointer coordinates at.
+    pub(crate) fn xwayland_client_scale(&self) -> f64 {
+        self.xwayland_client
+            .as_ref()
+            .and_then(|client| client.get_data::<XWaylandClientData>())
+            .map_or(1.0, |data| data.compositor_state.client_scale())
+    }
+
     /// The grab a button held down on this program's own window began, which its request to
     /// move or resize it needs: without one, a program could take the pointer whenever it
     /// liked.

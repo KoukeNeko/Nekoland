@@ -97,7 +97,9 @@ impl Nekoland {
             .cloned();
         self.close_launcher_unless(keep.as_ref());
         for window in self.space.elements() {
-            window.set_activated(Some(key_focus_of(window)) == focus);
+            window.set_activated(
+                Some(key_focus_of(window)) == focus || self.agent.is_target_activated(window),
+            );
             if let Some(toplevel) = window.toplevel() {
                 toplevel.send_pending_configure();
             }

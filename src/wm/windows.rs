@@ -607,6 +607,7 @@ impl Nekoland {
     /// Takes a window off the desktop, and passes the keyboard on if it had it.
     pub fn forget_window(&mut self, window: &Window) {
         let had_focus = self.focused_window().as_ref() == Some(window);
+        self.agent.forget_window(window);
         self.motion_close(window);
         self.minimized.retain(|(minimized, _)| minimized != window);
         self.workspaces.forget(window);

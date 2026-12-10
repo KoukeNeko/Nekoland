@@ -89,6 +89,7 @@ pub(super) fn render(
             judge_glass_speed(glass, slow_glass_frames, glass_too_slow, started.elapsed());
         }
         readings.extend(state.capture_windows(renderer));
+        state.capture_agent_windows(renderer);
         (queued, shown)
     };
     let output = output.clone();

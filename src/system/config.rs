@@ -212,6 +212,12 @@ pub struct Config {
     /// Programs, by the name of their executable, that asked to read the clipboard in the
     /// background as a clipboard manager does, and whether they may.
     pub clipboard_readers: std::collections::BTreeMap<String, bool>,
+    /// Programs, by the name of their executable, that asked to control windows in the
+    /// background as an AI agent, and whether they may.
+    pub agent_clients: std::collections::BTreeMap<String, bool>,
+    /// Whether the target window shows an independent Agent cursor and highlight ring while an
+    /// agent operates in the background.
+    pub agent_visual_overlay: bool,
     /// Whether resting the pointer on a file on the desktop or in a Dock folder shows a
     /// panel of what it is and holds, after how many seconds, and in which style.
     pub hover_info: bool,

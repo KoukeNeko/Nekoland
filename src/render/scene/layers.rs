@@ -300,6 +300,9 @@ pub(super) fn floating_window_elements(
     scale: f64,
 ) -> Vec<SceneElement> {
     let mut elements = Vec::new();
+    if let Some(pose) = state.window_pose(window) {
+        elements.extend(state.agent_window_elements(renderer, window, pose, output_loc, scale));
+    }
     // Before the window, which a bar over a title bar of the program's own covers.
     if let Some(pose) = state.window_pose(window).filter(crate::motion::Pose::is_still) {
         elements.extend(crate::frame::title_element(state, renderer, window, pose, output_loc, scale));

@@ -10,7 +10,7 @@ mod system;
 mod wm;
 
 pub(crate) use backend::{cursor, evdev, headless, icc, lighting, night, udev, uevent, winit};
-pub(crate) use protocols::{handlers, image_capture, ipc, lock, login, screencopy};
+pub(crate) use protocols::{agent, handlers, image_capture, ipc, lock, login, screencopy};
 pub(crate) use render::{fps, frame, glass, identify, kept, motion, rounded, sprite, text};
 pub(crate) use shell::{
     agenda, appgrid, clockbar, clockmenu, control, desktop, dock, fileinfo, hover, island,
@@ -177,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
 
-    watch_and_serve(&event_loop, &data)?;
+    watch_and_serve(&event_loop, &mut data)?;
 
     if greeter {
         data.lock_screen();
@@ -277,10 +277,14 @@ fn listen_to_dbus(
 /// idle timer, the lights, handing memory back, and the applications' folders.
 fn watch_and_serve(
     event_loop: &EventLoop<'static, Nekoland>,
-    data: &Nekoland,
+    data: &mut Nekoland,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = ipc::listen(&event_loop.handle(), &data.socket_name) {
         tracing::warn!("no control socket: {err}");
+    }
+    let socket_name = data.socket_name.clone();
+    if let Err(err) = agent::listen(&event_loop.handle(), &socket_name, data) {
+        tracing::warn!("no background agent socket: {err}");
     }
     lock::watch_idle(&event_loop.handle());
     lighting::watch(&event_loop.handle());
@@ -333,7 +337,7 @@ fn portal_restart(remote: bool) -> String {
     // what the content index's unit waits for, as it is told in GNOME.
     let environment = format!(
         "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
-         {SESSION_TYPE} XDG_SESSION_CLASS LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
+         {SESSION_TYPE} XDG_SESSION_CLASS LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET NEKOLAND_AGENT_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
          || echo 'D-Bus services will not find this display' >&2"
     );
     // The portal, and units such as the person's own, start in a graphical session
