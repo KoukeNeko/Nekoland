@@ -89,6 +89,19 @@ impl ResizeSurfaceGrab {
             last_window_size: initial_rect.size,
         }
     }
+
+    /// Where the window is at the size last given it: its top or left edge, held, stays
+    /// under the pointer as the far side moves.
+    fn resized_rect(&self) -> Rectangle<i32, Logical> {
+        let mut location = self.initial_rect.loc;
+        if self.edges.intersects(ResizeEdge::LEFT) {
+            location.x += self.initial_rect.size.w - self.last_window_size.w;
+        }
+        if self.edges.intersects(ResizeEdge::TOP) {
+            location.y += self.initial_rect.size.h - self.last_window_size.h;
+        }
+        Rectangle::new(location, self.last_window_size)
+    }
 }
 
 impl PointerGrab<Nekoland> for ResizeSurfaceGrab {
@@ -146,16 +159,9 @@ impl PointerGrab<Nekoland> for ResizeSurfaceGrab {
                 xdg.send_pending_configure();
             }
             WindowSurface::X11(surface) => {
-                // Its top or left edge, held, stays under the pointer as the far side moves.
-                let mut location = self.initial_rect.loc;
-                if self.edges.intersects(ResizeEdge::LEFT) {
-                    location.x += self.initial_rect.size.w - self.last_window_size.w;
-                }
-                if self.edges.intersects(ResizeEdge::TOP) {
-                    location.y += self.initial_rect.size.h - self.last_window_size.h;
-                }
-                let _ = surface.configure(Rectangle::new(location, self.last_window_size));
-                data.space.map_element(self.window.clone(), location, false);
+                let rect = self.resized_rect();
+                let _ = surface.configure(rect);
+                data.space.map_element(self.window.clone(), rect.loc, false);
             }
         }
     }
@@ -185,6 +191,8 @@ impl PointerGrab<Nekoland> for ResizeSurfaceGrab {
         if !handle.current_pressed().contains(&BTN_LEFT) {
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
+            // Snapped, it stays snapped at its new size, as Windows' does.
+            data.resized_in_part(&self.window, self.initial_rect, self.resized_rect());
 
             if let Some(xdg) = self.window.toplevel() {
                 xdg.with_pending_state(|state| {

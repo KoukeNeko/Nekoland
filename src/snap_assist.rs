@@ -93,6 +93,12 @@ pub(crate) fn rest_of_layout(command: &str, layout: Option<&[&'static str]>) -> 
         .collect()
 }
 
+/// Whether `left`, what the windows beside `part` leave of it, is at least half of it.
+fn is_left_empty(part: Part, left: Part) -> bool {
+    let area = |[left, top, right, bottom]: Part| (right - left) * (bottom - top);
+    area(left) >= area(part) / 2.0 - 1e-9
+}
+
 impl Nekoland {
     /// Offers the other windows for what is left of the layout `window` was just put in a
     /// part of by `command`: that of `layout` when Snap Layouts named it, else the one it is
@@ -106,9 +112,13 @@ impl Nekoland {
             .into_iter()
             .filter_map(|command| match arrange::arrangement(command)? {
                 // What the windows beside it leave of it, the one just placed among them.
-                Arrangement::Part(part) => Some((command, self.fit_part(&output, part, None))),
+                Arrangement::Part(part) => Some((command, part, self.fit_part(&output, part, None))),
                 _ => None,
             })
+            // Less than half of it left, another window fills it, as Windows takes two
+            // windows side by side to: the strip between them is not offered.
+            .filter(|(_, part, left)| is_left_empty(*part, *left))
+            .map(|(command, _, left)| (command, left))
             .collect();
         // The parts of the layout other windows already fill, even in part, are left as they
         // are, and so are those windows.
@@ -148,6 +158,17 @@ impl Nekoland {
             opened: Instant::now(),
             closing: None,
         });
+    }
+
+    /// Takes `window` off the panel just offered, and the panel away if it was the only one:
+    /// the window that came out of a part is not offered that part back.
+    pub(crate) fn snap_assist_without(&mut self, window: &Window) {
+        if let Some(assist) = self.snap_assist.as_mut() {
+            assist.candidates.retain(|candidate| &candidate.window != window);
+            if assist.candidates.is_empty() {
+                self.snap_assist = None;
+            }
+        }
     }
 
     /// The panel, while it is open rather than fading out.
@@ -519,6 +540,16 @@ fn draw_cell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_left_beside_a_window_is_not_offered() {
+        let right = [0.5, 0.0, 1.0, 1.0];
+        // A window from 0.6 on leaves a tenth of the display: filled.
+        assert!(!is_left_empty(right, [0.5, 0.0, 0.6, 1.0]));
+        // One in the top right quarter leaves the bottom one.
+        assert!(is_left_empty(right, [0.5, 0.5, 1.0, 1.0]));
+        assert!(is_left_empty(right, right));
+    }
 
     #[test]
     fn what_is_left_is_the_rest_of_the_layout_a_part_is_of() {

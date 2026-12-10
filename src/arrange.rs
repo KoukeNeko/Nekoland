@@ -146,6 +146,27 @@ pub fn part_rect(area: Rectangle<i32, Logical>, part: Part, gap: i32) -> Rectang
     )
 }
 
+/// The part of `area` that `rect` is, `part_rect` the other way: a side within `gap` of the
+/// area's is at it.
+pub fn part_of(area: Rectangle<i32, Logical>, rect: Rectangle<i32, Logical>, gap: i32) -> Part {
+    let share = |from: i32, length: i32, half: i32| {
+        if from <= gap {
+            0.0
+        } else if from >= length - gap {
+            1.0
+        } else {
+            f64::from(from + half) / f64::from(length.max(1))
+        }
+    };
+    let (x, y) = (rect.loc.x - area.loc.x, rect.loc.y - area.loc.y);
+    [
+        share(x, area.size.w, -(gap / 2)),
+        share(y, area.size.h, -(gap / 2)),
+        share(x + rect.size.w, area.size.w, gap / 2),
+        share(y + rect.size.h, area.size.h, gap / 2),
+    ]
+}
+
 /// Whether two parts share some of the area.
 pub fn overlaps(a: Part, b: Part) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
@@ -176,10 +197,33 @@ pub fn fit_beside(part: Part, others: &[Part]) -> Part {
         }
     }
     if right - left < 0.1 || bottom - top < 0.1 {
-        part
-    } else {
-        [left, top, right, bottom]
+        return part;
     }
+    // As Windows sizes a snapped window to the room there is, an edge at the middle goes on
+    // to the window beyond it; across first, then down, the same way turned over.
+    let turned = |[l, t, r, b]: Part| [t, l, b, r];
+    let across = grown_across([left, top, right, bottom], others);
+    let others_turned: Vec<Part> = others.iter().copied().map(turned).collect();
+    turned(grown_across(turned(across), &others_turned))
+}
+
+/// `part` with a side at the middle of the area taken as far as the nearest of `others`
+/// beyond it that reaches across its whole height, when nothing lies between them. Only the
+/// middle: a third beside a third leaves the one between them.
+fn grown_across(part: Part, others: &[Part]) -> Part {
+    let [mut left, top, mut right, bottom] = part;
+    let at_middle = |edge: f64| (edge - 0.5).abs() < SAME_EDGE;
+    let beside = others.iter().filter(|other| other[1] <= top && other[3] >= bottom);
+    let is_clear = |from: f64, to: f64| !others.iter().any(|&other| overlaps([from, top, to, bottom], other));
+    if at_middle(right) {
+        let nearest = beside.clone().map(|other| other[0]).filter(|&l| l > right).min_by(f64::total_cmp);
+        right = nearest.filter(|&l| is_clear(right, l)).unwrap_or(right);
+    }
+    if at_middle(left) {
+        let nearest = beside.map(|other| other[2]).filter(|&r| r < left).max_by(f64::total_cmp);
+        left = nearest.filter(|&r| is_clear(r, left)).unwrap_or(left);
+    }
+    [left, top, right, bottom]
 }
 
 /// The area windows are arranged in, less `gap` on every side.
@@ -666,12 +710,36 @@ mod tests {
     }
 
     #[test]
+    fn the_part_a_rectangle_is_gives_the_rectangle_back() {
+        for gap in [0, 8, 13] {
+            for part in [
+                [0.0, 0.0, 0.5, 1.0],
+                [0.5, 0.0, 1.0, 0.5],
+                [1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0],
+                [0.0, 0.37, 0.61, 1.0],
+            ] {
+                let rect = part_rect(area(), part, gap);
+                assert_eq!(part_rect(area(), part_of(area(), rect, gap), gap), rect);
+            }
+        }
+    }
+
+    #[test]
     fn a_part_fills_the_gap_the_windows_beside_it_leave() {
         let left = [0.0, 0.0, 0.5, 1.0];
         // A right half made wider by the bar between them: the left one ends at it.
         assert_eq!(fit_beside(left, &[[0.46, 0.0, 1.0, 1.0]]), [0.0, 0.0, 0.46, 1.0]);
-        // A narrower one leaves the half as it is; it does not grow to meet it.
-        assert_eq!(fit_beside(left, &[[0.6, 0.0, 1.0, 1.0]]), left);
+        // A narrower one: the half grows to meet it, as Windows' does, and a quarter too.
+        assert_eq!(fit_beside(left, &[[0.6, 0.0, 1.0, 1.0]]), [0.0, 0.0, 0.6, 1.0]);
+        assert_eq!(fit_beside([0.5, 0.0, 1.0, 1.0], &[[0.0, 0.0, 0.4, 1.0]]), [0.4, 0.0, 1.0, 1.0]);
+        assert_eq!(fit_beside([0.0, 0.0, 0.5, 0.5], &[[0.6, 0.0, 1.0, 1.0]]), [0.0, 0.0, 0.6, 0.5]);
+        // Down as across: a top half meets a shorter bottom one.
+        assert_eq!(fit_beside([0.0, 0.0, 1.0, 0.5], &[[0.0, 0.7, 1.0, 1.0]]), [0.0, 0.0, 1.0, 0.7]);
+        // Not past a window between them, nor a third into the one beside it.
+        let between = [[0.5, 0.0, 0.6, 0.5], [0.7, 0.0, 1.0, 1.0]];
+        assert_eq!(fit_beside(left, &between), left);
+        let first_third = [0.0, 0.0, 1.0 / 3.0, 1.0];
+        assert_eq!(fit_beside(first_third, &[[2.0 / 3.0, 0.0, 1.0, 1.0]]), first_third);
         // A window in the top right quarter leaves the right half its bottom.
         assert_eq!(
             fit_beside([0.5, 0.0, 1.0, 1.0], &[[0.5, 0.0, 1.0, 0.5]]),

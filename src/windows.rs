@@ -927,6 +927,29 @@ impl Nekoland {
         self.put_in_part(window, area, &command, part, step);
     }
 
+    /// A window resized by an edge from `was` to `now`, its own rectangles: one in a part
+    /// stays in it, the part now what it covers, so that it is still snapped, as on Windows,
+    /// and the next window snapped beside it meets it there.
+    // shortcut: takes the size asked for as drawn; a program that draws another (a terminal's
+    // whole cells) by its left or top edge comes out of its part. Read the commit if it matters.
+    pub(crate) fn resized_in_part(
+        &self,
+        window: &Window,
+        was: Rectangle<i32, Logical>,
+        now: Rectangle<i32, Logical>,
+    ) {
+        let (was, now) = (self.with_title(window, was), self.with_title(window, now));
+        let area = self.output_of(window).and_then(|output| self.usable_area_on(&output));
+        let Some(area) = area else {
+            return;
+        };
+        let gap = self.window_gap();
+        if let Some(arranged) = data(window).arranged.borrow_mut().as_mut().filter(|arranged| arranged.at == was.loc) {
+            arranged.at = now.loc;
+            arranged.part = arrange::part_of(area, now, gap);
+        }
+    }
+
     /// The part of the usable area a window was put in, while it is still there.
     pub(crate) fn arranged_part(&self, window: &Window) -> Option<Part> {
         let at = self.frame(window)?.loc;
@@ -1054,6 +1077,7 @@ impl Nekoland {
         mark(window, None, false);
         if let Some((output, part)) = vacated {
             self.offer_vacated(&output, part);
+            self.snap_assist_without(window);
         }
     }
 
@@ -1182,6 +1206,7 @@ impl Nekoland {
             self.arrange_window(window, target.command, false);
         } else if let Some((output, part)) = vacated {
             self.offer_vacated(&output, part);
+            self.snap_assist_without(window);
         }
     }
 
