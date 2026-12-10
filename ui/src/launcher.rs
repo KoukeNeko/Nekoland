@@ -1795,6 +1795,25 @@ impl State {
         }
     }
 
+    /// Tab on a row that can be searched within, as Spotlight's Tab after an app's name: a
+    /// list of the launcher's own, or a kind, opened to type into; false when Tab is to move.
+    fn scope(&mut self, index: usize) -> bool {
+        match self.found.get(index).map(|found| &found.target) {
+            Some(Target::Command(command)) => match command.does {
+                Does::Open(view) => {
+                    self.open_view(view);
+                    true
+                }
+                _ => false,
+            },
+            Some(Target::Narrow(_)) => {
+                self.act(0);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// ↑ in the empty field brings back the last search, as Spotlight's, and ↑ again on the
     /// first of what it found the one before; false when ↑ is to move instead.
     fn recall(&mut self) -> bool {
@@ -2027,6 +2046,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let recalling = state.clone();
     launcher.on_recall(move || recalling.borrow_mut().recall());
+    let scoping = state.clone();
+    launcher.on_scope(move |index| usize::try_from(index).is_ok_and(|index| scoping.borrow_mut().scope(index)));
     on!(on_back, |state| state.back());
     on!(on_save_form, |state| state.save_form());
     on!(on_refresh, |state| {

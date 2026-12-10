@@ -371,7 +371,10 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   清除 in Settings' 隱私 page, forgets them; folders added there under 不搜尋的位置, as
   Spotlight's Search Privacy, are left out of what is found. `kind:pdf report` or `/pdf report` keeps only
   that kind (apps, commands, files, folders, pdf, images, documents, music, movies, or
-  their Chinese names), and `/` alone lists them. Files are found by what they say too,
+  their Chinese names), and `/` alone lists them. Tab on what can be searched within, as
+  Spotlight's Tab after an app's name, opens it to type into: 剪貼簿 then Tab searches the
+  clipboard's history, a kind from `/` narrows to it; elsewhere Tab moves down the list as
+  before. Files are found by what they say too,
   from the index LocalSearch keeps of the home folder (Nautilus's, started with the
   session): under 檔案內容, with the words around what was typed, and within a kind, as
   `/pdf invoice`. Spotlight's field keywords narrow it as well: `name:`, `contains:`,

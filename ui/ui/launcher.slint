@@ -197,6 +197,8 @@ export component Launcher inherits Window {
     callback search-web();
     // ↑ at the empty field brings back what was searched for; false when ↑ is to move.
     callback recall() -> bool;
+    // Tab on a row that can be searched within opens it to type into; false when Tab moves.
+    callback scope(int) -> bool;
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -318,7 +320,14 @@ export component Launcher inherits Window {
             }
             return accept;
         }
-        if event.text == Key.Tab { root.move(0, event.modifiers.shift ? -1 : 1); return accept; }
+        if event.text == Key.Tab {
+            if !event.modifiers.shift && root.items.length > 0 && root.scope(root.current) {
+                field.set-selection-offsets(2147483647, 2147483647);
+                return accept;
+            }
+            root.move(0, event.modifiers.shift ? -1 : 1);
+            return accept;
+        }
         if event.text == Key.RightArrow && root.items.length > 0 && root.items[root.current].kind == "cell" {
             root.move(1, 0);
             return accept;
