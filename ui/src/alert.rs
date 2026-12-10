@@ -2,9 +2,6 @@
 //! ask the same way: a notice, a confirmation before what cannot be undone, and a prompt
 //! for one line of text.
 
-// Each program uses part of this.
-#![allow(dead_code)]
-
 use adw::prelude::*;
 use gtk::{gio, glib};
 

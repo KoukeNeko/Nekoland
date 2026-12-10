@@ -5,9 +5,6 @@
 //! window instead; here the smallest and largest width they may take are both set to the one
 //! asked for, and the edge is found where the sidebar ends.
 
-// Each program uses part of this.
-#![allow(dead_code)]
-
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;

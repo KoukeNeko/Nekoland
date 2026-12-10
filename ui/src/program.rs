@@ -15,7 +15,6 @@ pub fn path(name: &str) -> PathBuf {
 
 /// `sudo -A --`, to be given what it runs as root: Nekoland's askpass asks for the password,
 /// saying `reason`. What it says is in the C locale's words, which are what is looked for in it.
-#[allow(dead_code)] // Files has this module and runs nothing as root.
 pub fn sudo(reason: &str) -> std::process::Command {
     let mut command = std::process::Command::new("sudo");
     command

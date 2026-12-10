@@ -4,31 +4,27 @@
 //! install it from; icon and cursor themes from Pling, tried on before they are applied; and
 //! `.deb` package files it is given to open.
 
-mod alert;
-mod apt;
+use nekoland_ui::alert;
 #[path = "store/browsers.rs"]
 mod browsers;
 #[path = "store/choice.rs"]
 mod choice;
 #[path = "store/deb.rs"]
 mod deb;
-mod focus;
+use nekoland_ui::focus;
 use common::ipc;
 #[path = "store/pling.rs"]
 mod pling;
-mod program;
-mod removal;
-mod selfupdate;
-#[path = "store/sources.rs"]
-mod sources;
-mod split;
+use nekoland_ui::program;
+use nekoland_ui::removal;
+use nekoland_ui::selfupdate;
+use nekoland_ui::store::sources;
+use nekoland_ui::split;
 // Where the Dock finds an app's icon.
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
+use nekoland_ui::launcher::apps;
 use common::radius;
-mod themes;
-mod web;
+use nekoland_ui::themes;
+use nekoland_ui::web;
 
 use std::{
     cell::{Cell, RefCell},

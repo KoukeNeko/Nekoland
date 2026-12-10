@@ -16,9 +16,9 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-mod alert;
-mod program;
-mod split;
+use nekoland_ui::alert;
+use nekoland_ui::program;
+use nekoland_ui::split;
 #[path = "disks/map.rs"]
 mod map;
 #[path = "disks/model.rs"]

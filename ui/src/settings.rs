@@ -3,28 +3,28 @@
 //! for and changes through `nekoland msg`, so the compositor alone reads and writes its file
 //! and puts each change in effect; the rest is the system's, through its own tools.
 
-mod alert;
-mod apt;
+use nekoland_ui::alert;
+use nekoland_ui::apt;
 use common::atomic_write;
-mod program;
+use nekoland_ui::program;
 use common::rest;
 mod backup;
 mod bluetooth;
 mod display;
-mod edid;
-mod focus;
+use nekoland_ui::edid;
+use nekoland_ui::focus;
 mod imagegen;
 use common::ipc;
 mod keys;
 mod network;
 mod printers;
 mod region;
-mod secrets;
-mod selfupdate;
-mod split;
-mod themes;
+use nekoland_ui::secrets;
+use nekoland_ui::selfupdate;
+use nekoland_ui::split;
+use nekoland_ui::themes;
 mod users;
-mod web;
+use nekoland_ui::web;
 mod wifi;
 mod windows;
 #[path = "settings/lock_screen.rs"]
@@ -64,18 +64,12 @@ mod battery;
 use common::radius;
 use common::menu_size;
 // Market's: what is installed and how it is removed.
-#[allow(dead_code)]
-#[path = "store/sources.rs"]
-mod sources;
-mod removal;
+use nekoland_ui::store::sources;
+use nekoland_ui::removal;
 // Where the Dock finds an app's icon.
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
+use nekoland_ui::launcher::apps;
 // 截圖's preferences, of which Settings changes where pictures are saved.
-#[allow(dead_code)]
-#[path = "shot/prefs.rs"]
-mod shot_prefs;
+use nekoland_ui::shot::prefs as shot_prefs;
 
 use lock_screen::*;
 use stats::*;

@@ -27,16 +27,15 @@ macro_rules! on {
     }};
 }
 
-mod alert;
+use nekoland_ui::alert;
 use common::atomic_write;
-mod program;
+use nekoland_ui::program;
 use common::rest;
-mod secrets;
-mod split;
-mod browse;
-mod focus;
-#[path = "files/mount.rs"]
-mod mount;
+use nekoland_ui::secrets;
+use nekoland_ui::split;
+use nekoland_ui::browse;
+use nekoland_ui::focus;
+use nekoland_ui::files::mount;
 #[path = "files/hamasen.rs"]
 mod hamasen;
 #[path = "files/info.rs"]
@@ -51,16 +50,13 @@ mod preview;
 mod quicklook;
 #[path = "files/rename.rs"]
 mod rename;
-#[path = "files/search.rs"]
-mod search;
+use nekoland_ui::files::search;
 #[path = "files/server.rs"]
 mod server;
 #[path = "files/sidebar.rs"]
 mod sidebar;
-#[path = "files/tags.rs"]
-mod tags;
-#[path = "files/thumbs.rs"]
-mod thumbs;
+use nekoland_ui::files::tags;
+use nekoland_ui::files::thumbs;
 #[path = "files/undo.rs"]
 mod undo;
 use common::radius;

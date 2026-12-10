@@ -15,9 +15,9 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use serde::{Deserialize, Serialize};
 
-mod alert;
+use nekoland_ui::alert;
 use common::atomic_write;
-mod split;
+use nekoland_ui::split;
 #[path = "disk/chart.rs"]
 mod chart;
 #[path = "disk/scan.rs"]

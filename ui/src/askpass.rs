@@ -11,7 +11,7 @@ use std::{
 use adw::prelude::*;
 use gtk::glib;
 
-mod alert;
+use nekoland_ui::alert;
 
 fn main() -> glib::ExitCode {
     let given = Rc::new(Cell::new(false));

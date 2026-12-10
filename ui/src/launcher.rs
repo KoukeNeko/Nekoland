@@ -10,8 +10,7 @@
 //! to the clipboard's history.
 
 // The crate's other programs have modules of these names beside this file.
-#[path = "launcher/apps.rs"]
-mod apps;
+use nekoland_ui::launcher::apps;
 #[path = "launcher/calc.rs"]
 mod calc;
 #[path = "launcher/clock.rs"]

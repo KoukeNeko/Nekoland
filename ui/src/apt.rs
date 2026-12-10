@@ -22,7 +22,6 @@ pub const APT_GET: [&str; 12] = [
 
 /// APT_GET without the status lines, the last two of its words, for Settings, which waits for
 /// apt-get to end rather than showing its progress.
-#[allow(dead_code)] // Market reads the status lines.
 pub fn quiet_apt_get() -> &'static [&'static str] {
     let all: &'static [&'static str; 12] = &APT_GET;
     &all[..all.len() - 2]

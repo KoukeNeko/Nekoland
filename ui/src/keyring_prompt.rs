@@ -11,13 +11,9 @@ use std::{
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-mod alert;
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
-mod asker;
+use nekoland_ui::alert;
+use nekoland_ui::asker;
 use common::ipc;
-use common::proc;
 
 use exchange::Exchange;
 

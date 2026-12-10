@@ -14,13 +14,8 @@ use std::{
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-mod alert;
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
-mod asker;
-use common::ipc;
-use common::proc;
+use nekoland_ui::alert;
+use nekoland_ui::asker;
 
 const PATH: &str = "/io/github/koukeneko/Nekoland/PolkitAgent";
 /// polkit's helper, started by systemd for each connection, as libpolkit-agent reaches it.

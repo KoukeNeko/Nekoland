@@ -18,24 +18,14 @@ use browse::{
 };
 use gtk::{gdk, gio, glib};
 
-mod alert;
-use common::atomic_write;
-mod browse;
-#[allow(dead_code)]
-#[path = "files/mount.rs"]
-mod mount;
-#[allow(dead_code)]
-#[path = "files/search.rs"]
-mod search;
-mod secrets;
-mod split;
-#[allow(dead_code)]
-#[path = "files/tags.rs"]
-mod tags;
+use nekoland_ui::alert;
+use nekoland_ui::browse;
+use nekoland_ui::files::mount;
+use nekoland_ui::files::search;
+use nekoland_ui::split;
+use nekoland_ui::files::tags;
 use common::radius;
-#[allow(dead_code)]
-#[path = "files/thumbs.rs"]
-mod thumbs;
+use nekoland_ui::files::thumbs;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.FileChooser";
 const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.nekoland";

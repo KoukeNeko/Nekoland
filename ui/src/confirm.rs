@@ -5,9 +5,7 @@
 slint::include_modules!();
 
 // For its look; the rest is the launcher's.
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
+use nekoland_ui::launcher::apps;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();

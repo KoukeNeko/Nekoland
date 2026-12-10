@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::alert;
-use crate::sources::{self, App, Kind, Offer, Plan};
+use crate::store::sources::{self, App, Kind, Offer, Plan};
 
 /// The program an installed offer gave the system, to open it with.
 pub fn launcher(app: &App, offer: &Offer) -> Option<gio::AppInfo> {

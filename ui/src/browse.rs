@@ -2,9 +2,6 @@
 //! window that copies and moves. One padding for all of them, the sidebar's places, and
 //! how a date or a free name is said.
 
-// Each of those programs uses part of this.
-#![allow(dead_code)]
-
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -88,7 +85,7 @@ pub fn bookmarks_text(path: &Path) -> std::io::Result<String> {
 }
 
 pub fn save_bookmarks(path: &Path, text: &str) -> std::io::Result<()> {
-    crate::atomic_write::write_atomic(path, text)
+    common::atomic_write::write_atomic(path, text)
 }
 
 /// Where the servers GVfs has no backend for are mounted, each a FUSE folder rclone serves.

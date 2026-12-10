@@ -16,12 +16,10 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-mod alert;
+use nekoland_ui::alert;
 use common::atomic_write;
 // For the glass's look; the rest is the launcher's.
-#[allow(dead_code)]
-#[path = "launcher/apps.rs"]
-mod apps;
+use nekoland_ui::launcher::apps;
 #[path = "shot/editor.rs"]
 mod editor;
 #[path = "shot/img.rs"]
@@ -31,8 +29,7 @@ use common::ipc;
 mod marks;
 #[path = "shot/output.rs"]
 mod output;
-#[path = "shot/prefs.rs"]
-mod prefs;
+use nekoland_ui::shot::prefs;
 use common::radius;
 #[path = "shot/overlay.rs"]
 mod overlay;

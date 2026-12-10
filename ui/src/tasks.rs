@@ -15,12 +15,12 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-mod alert;
+use nekoland_ui::alert;
 #[path = "tasks/details.rs"]
 mod details;
 use common::gpu;
 use common::ipc;
-mod program;
+use nekoland_ui::program;
 use common::rest;
 #[path = "tasks/perf.rs"]
 mod perf;

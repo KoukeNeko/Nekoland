@@ -9,7 +9,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
-mod edid;
+use nekoland_ui::edid;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.ScreenShare";
 const WIDTH: i32 = 720;

@@ -1,8 +1,5 @@
 //! The icon and cursor themes installed where GTK and the compositor look for them.
 
-// Settings uses only the names.
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 use gtk::glib;

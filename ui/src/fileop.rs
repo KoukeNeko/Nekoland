@@ -14,8 +14,7 @@ use adw::prelude::*;
 use browse::{free_name, size_of, EDGE, GAP, PLACED};
 use gtk::{gio, glib};
 
-use common::atomic_write;
-mod browse;
+use nekoland_ui::browse;
 
 /// Work done sooner than this never shows a window.
 const SHOW_AFTER: Duration = Duration::from_millis(500);

@@ -18,12 +18,12 @@ use adw::prelude::*;
 use gtk::gdk_pixbuf::{Pixbuf, PixbufRotation};
 use gtk::{gdk, gio, glib, pango};
 
-mod alert;
+use nekoland_ui::alert;
 use common::atomic_write;
 #[path = "preview/annots.rs"]
 mod annots;
-mod browse;
-mod split;
+use nekoland_ui::browse;
+use nekoland_ui::split;
 #[path = "preview/document.rs"]
 mod document;
 #[path = "preview/edit.rs"]

@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::{apps, ipc, proc};
+use crate::launcher::apps;
+use common::{ipc, proc};
 
 pub const CSS: &str = ".shake { animation: shake 360ms cubic-bezier(.2, .8, .2, 1); }
 @keyframes shake {

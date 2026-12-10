@@ -1,9 +1,6 @@
 //! Passwords in the keyring: the Secret Service's items, found by the attributes another
 //! program's libsecret schema gives them, so either program reads what the other kept. Spoken
 //! over D-Bus, as libsecret does, with the plain session it uses.
-// Files and Settings each use part of it.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 
 use gtk::prelude::*;

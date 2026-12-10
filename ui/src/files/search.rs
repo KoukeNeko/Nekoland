@@ -16,7 +16,7 @@ use std::{
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
-use crate::tags;
+use super::tags;
 
 /// More than this many found and the walk stops.
 const LIMIT: usize = 2000;

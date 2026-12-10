@@ -1,8 +1,5 @@
 //! The web browser links open in, for Nekoland's programs that show or set it.
 
-// Each program uses part of this.
-#![allow(dead_code)]
-
 use std::time::Duration;
 
 use gtk::{gio, glib, prelude::*};
