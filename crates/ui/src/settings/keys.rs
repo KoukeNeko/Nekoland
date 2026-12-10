@@ -124,9 +124,9 @@ fn app_name(app_id: &str) -> String {
     gio::DesktopAppInfo::new(&format!("{app_id}.desktop")).map_or_else(|| app_id.to_string(), |app| app.name().to_string())
 }
 
-/// What a row shows for its keys, a label for each combination: an application action
+/// What a row shows for its keys, the names of each combination's: an application action
 /// without keys of its own still has the keys applications take by themselves.
-fn key_labels(shortcuts: &Shortcuts, target: &Target) -> Vec<String> {
+fn key_names(shortcuts: &Shortcuts, target: &Target) -> Vec<Vec<String>> {
     let keys = shortcuts.keys(target);
     if keys.is_empty() {
         let Target::Action(action) = target else {
@@ -134,24 +134,31 @@ fn key_labels(shortcuts: &Shortcuts, target: &Target) -> Vec<String> {
         };
         let native = shortcuts::native(action, "", &AppKeys::new());
         return match native.as_slice() {
-            [only] => vec![only.label()],
+            [only] => vec![only.key_names()],
             _ => Vec::new(),
         };
     }
-    keys.iter().map(Combo::label).collect()
+    keys.iter().map(Combo::key_names).collect()
 }
 
-/// Puts each combination of keys in a tip of its own, as the design language draws one, or
-/// says there is none.
-fn show_keys(keys: &gtk::Box, labels: &[String]) {
+/// Puts each key in a tip of its own, as the design language draws one, a combination to a
+/// line, or says there is none.
+fn show_keys(keys: &gtk::Box, combos: &[Vec<String>]) {
     while let Some(shown) = keys.first_child() {
         keys.remove(&shown);
     }
-    if labels.is_empty() {
+    if combos.is_empty() {
         keys.append(&gtk::Label::builder().label("未設定").css_classes(["dim-label"]).halign(gtk::Align::End).build());
     }
-    for label in labels {
-        keys.append(&gtk::Label::builder().label(label).css_classes(["nk-tip"]).halign(gtk::Align::End).build());
+    for names in combos {
+        let combo = gtk::Box::builder().spacing(4).halign(gtk::Align::End).build();
+        for (index, name) in names.iter().enumerate() {
+            if index > 0 {
+                combo.append(&gtk::Label::builder().label("+").css_classes(["dim-label"]).build());
+            }
+            combo.append(&gtk::Label::builder().label(name).css_classes(["nk-tip"]).build());
+        }
+        keys.append(&combo);
     }
 }
 
@@ -216,7 +223,7 @@ pub fn shortcuts_page(config: &Config) -> adw::PreferencesPage {
         move || {
             let shortcuts = state.borrow();
             for (target, _, keys, reset) in rows.iter() {
-                show_keys(keys, &key_labels(&shortcuts, target));
+                show_keys(keys, &key_names(&shortcuts, target));
                 let custom = matches!(target, Target::Action(action) if shortcuts::is_custom(&shortcuts.custom, action.id));
                 reset.set_visible(custom);
             }

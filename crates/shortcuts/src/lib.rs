@@ -185,21 +185,25 @@ impl Combo {
 
     /// How it is shown: `Super Shift 3`.
     pub fn label(&self) -> String {
+        self.key_names().join(" ")
+    }
+
+    /// Its keys one by one, as `label` names them: `Super`, `Shift`, `3`.
+    pub fn key_names(&self) -> Vec<String> {
         if self.key == SUPER_ALONE {
-            return "Super".into();
+            return vec!["Super".into()];
         }
-        let key = self.key_label();
-        let mut words: Vec<&str> = [
+        let mut names: Vec<String> = [
             (self.logo, "Super"),
             (self.ctrl, "Ctrl"),
             (self.alt, "Alt"),
             (self.shift, "Shift"),
         ]
         .into_iter()
-        .filter_map(|(on, word)| on.then_some(word))
+        .filter_map(|(on, name)| on.then(|| name.to_string()))
         .collect();
-        words.push(&key);
-        words.join(" ")
+        names.push(self.key_label());
+        names
     }
 
     /// How a menu shows it, as GTK's menus show theirs: `Shift+Super+3`.
@@ -770,6 +774,7 @@ mod tests {
         assert_eq!(combo("Shift+Super+3").label(), "Super Shift 3");
         assert_eq!(combo("Ctrl+Super+Left").label(), "Super Ctrl ←");
         assert_eq!(combo("Super").label(), "Super");
+        assert_eq!(combo("Super+Print").key_names(), ["Super", "Print Screen"]);
         assert_eq!(combo("Shift+Super+3").menu_label(), "Shift+Super+3");
         assert_eq!(combo("Shift+Ctrl+z").menu_label(), "Shift+Ctrl+Z");
     }
