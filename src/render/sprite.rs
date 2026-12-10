@@ -270,3 +270,45 @@ impl RenderElement<GlesRenderer> for SpriteElement {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sprite_respects_device_scale_for_logical_size() {
+        let plain = ImageSurface::create(cairo::Format::ARgb32, 40, 20).expect("plain surface");
+        let sprite = Sprite::new(plain).expect("plain sprite");
+        assert_eq!(sprite.size(), Size::from((40, 20)));
+
+        let hidpi = ImageSurface::create(cairo::Format::ARgb32, 40, 20).expect("hidpi surface");
+        hidpi.set_device_scale(2.0, 2.0);
+        let sprite = Sprite::new(hidpi).expect("hidpi sprite");
+        assert_eq!(sprite.size(), Size::from((20, 10)));
+    }
+
+    #[test]
+    fn placed_transforms_rect_clip_and_alpha() {
+        let surface = ImageSurface::create(cairo::Format::ARgb32, 16, 16).expect("surface");
+        let sprite = Sprite::new(surface).expect("sprite");
+        let id = Id::new();
+        let placed = Placed {
+            sprite: &sprite,
+            id: &id,
+            rect: Rectangle::new((10.0, 20.0).into(), (40.0, 30.0).into()),
+            alpha: 0.8,
+            turn: 0.0,
+            clip: None,
+        }
+        .clipped(Rectangle::new((15.0, 25.0).into(), (20.0, 10.0).into()))
+        .scaled_about((10.0, 20.0).into(), 2.0)
+        .faded(0.5);
+
+        assert_eq!(placed.rect, Rectangle::new((10.0, 20.0).into(), (80.0, 60.0).into()));
+        assert_eq!(
+            placed.clip,
+            Some(Rectangle::new((20.0, 30.0).into(), (40.0, 20.0).into()))
+        );
+        assert!((placed.alpha - 0.4).abs() < 1e-6);
+    }
+}

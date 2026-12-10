@@ -512,3 +512,36 @@ fn cover_screen(window: &Window) {
         let _ = window.request_inner_size(size);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chosen_scale_prefers_display_then_global_then_host() {
+        let mut config = crate::config::Config::default();
+        assert!((chosen_scale(&config, 1.25) - 1.25).abs() < 1e-9);
+
+        config.scale = Some(1.5);
+        assert!((chosen_scale(&config, 1.25) - 1.5).abs() < 1e-9);
+
+        config.display_scales.insert(OUTPUT_NAME.into(), 2.0);
+        assert!((chosen_scale(&config, 1.25) - 2.0).abs() < 1e-9);
+
+        // Out-of-range scales are rejected and fall back to host scale.
+        config.display_scales.insert(OUTPUT_NAME.into(), 0.25);
+        assert!((chosen_scale(&config, 1.25) - 1.25).abs() < 1e-9);
+
+        config.display_scales.remove(OUTPUT_NAME);
+        config.scale = Some(f64::NAN);
+        assert!((chosen_scale(&config, 1.25) - 1.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn frame_time_converts_millihertz_and_clamps_invalid_rates() {
+        assert_eq!(frame_time(60_000), Duration::from_micros(16_666));
+        assert_eq!(frame_time(120_000), Duration::from_micros(8_333));
+        assert_eq!(frame_time(0), Duration::from_micros(1_000_000_000));
+        assert_eq!(frame_time(-50), Duration::from_micros(1_000_000_000));
+    }
+}

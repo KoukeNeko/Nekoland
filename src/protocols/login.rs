@@ -21,22 +21,31 @@ pub fn can_switch_user() -> bool {
     std::path::Path::new(SWITCH_CONFIG).exists()
 }
 
+/// Formats `登出「Name」⋯` from the passwd GECOS full name, else login name, else generic.
+fn format_log_out_label(gecos: Option<&str>, user: Option<&str>) -> String {
+    let name = gecos
+        .and_then(|gecos| gecos.split(',').next())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(user);
+    name.map_or_else(|| "登出⋯".to_string(), |name| format!("登出「{name}」⋯"))
+}
+
 /// 登出「Name」⋯, as macOS names whom it logs out.
 pub fn log_out_label() -> String {
     // SAFETY: getpwuid's record is read before anything else could call it again.
-    let name = unsafe {
+    let (gecos, user) = unsafe {
         let entry = libc::getpwuid(libc::getuid());
         let field = |field: *const libc::c_char| {
             (!field.is_null()).then(|| std::ffi::CStr::from_ptr(field).to_string_lossy().into_owned())
         };
         if entry.is_null() {
-            None
+            (None, None)
         } else {
-            let full = field((*entry).pw_gecos).and_then(|gecos| gecos.split(',').next().map(|name| name.trim().to_string()));
-            full.filter(|name| !name.is_empty()).or_else(|| field((*entry).pw_name))
+            (field((*entry).pw_gecos), field((*entry).pw_name))
         }
     };
-    name.map_or_else(|| "登出⋯".to_string(), |name| format!("登出「{name}」⋯"))
+    format_log_out_label(gecos.as_deref(), user.as_deref())
 }
 
 impl Nekoland {
@@ -99,4 +108,24 @@ fn switch_to_login_window() -> zbus::Result<()> {
     tracing::info!("starting a login window: {unit}");
     let _: OwnedObjectPath = systemd.call("StartUnit", &(unit.as_str(), "replace"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_log_out_label_prefers_first_gecos_field_then_user_then_fallback() {
+        assert_eq!(format_log_out_label(Some("Neko,Room 1,,"), Some("neko")), "登出「Neko」⋯");
+        assert_eq!(format_log_out_label(Some(" , , "), Some("neko")), "登出「neko」⋯");
+        assert_eq!(format_log_out_label(None, Some("neko")), "登出「neko」⋯");
+        assert_eq!(format_log_out_label(None, None), "登出⋯");
+    }
+
+    #[test]
+    fn log_out_label_uses_expected_chrome() {
+        let label = log_out_label();
+        assert!(label.starts_with("登出"));
+        assert!(label.ends_with('⋯'));
+    }
 }

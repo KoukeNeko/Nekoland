@@ -308,3 +308,24 @@ fn icon_picture(icon: Option<&cairo::ImageSurface>, label: &str, colors: &crate:
     drop(cr);
     text::picture(surface)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_picture_renders_fallback_initial_and_scaled_surface() {
+        let light = colors(false);
+        let dark = colors(true);
+
+        let fallback = icon_picture(None, "Nekoland", &light).expect("fallback initial icon");
+        assert_eq!(fallback.size, smithay::utils::Size::from((ICON, ICON)));
+
+        let empty = icon_picture(None, "", &dark).expect("empty label initial icon");
+        assert_eq!(empty.size, smithay::utils::Size::from((ICON, ICON)));
+
+        let custom = cairo::ImageSurface::create(cairo::Format::ARgb32, 32, 64).expect("custom surface");
+        let scaled = icon_picture(Some(&custom), "App", &light).expect("scaled custom icon");
+        assert_eq!(scaled.size, smithay::utils::Size::from((ICON, ICON)));
+    }
+}

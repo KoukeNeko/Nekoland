@@ -403,3 +403,59 @@ pub fn handle_commit(space: &mut Space<Window>, surface: &WlSurface) -> Option<(
 
     Some(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_edge_conversions_and_truncation_match_bitflags() {
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::None), ResizeEdge::empty());
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::Top), ResizeEdge::TOP);
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::Bottom), ResizeEdge::BOTTOM);
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::Left), ResizeEdge::LEFT);
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::Right), ResizeEdge::RIGHT);
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::TopLeft), ResizeEdge::TOP_LEFT);
+        assert_eq!(ResizeEdge::from(xdg_toplevel::ResizeEdge::BottomRight), ResizeEdge::BOTTOM_RIGHT);
+        assert_eq!(ResizeEdge::from_bits_truncate(0b1111_0101), ResizeEdge::TOP_LEFT);
+
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::Top), ResizeEdge::TOP);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::Bottom), ResizeEdge::BOTTOM);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::Left), ResizeEdge::LEFT);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::Right), ResizeEdge::RIGHT);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::TopLeft), ResizeEdge::TOP_LEFT);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::BottomLeft), ResizeEdge::BOTTOM_LEFT);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::TopRight), ResizeEdge::TOP_RIGHT);
+        assert_eq!(ResizeEdge::from(xwm::ResizeEdge::BottomRight), ResizeEdge::BOTTOM_RIGHT);
+    }
+
+    #[test]
+    fn resize_surface_state_commit_transitions() {
+        let rect = Rectangle::new((10, 20).into(), (640, 480).into());
+
+        let mut idle = ResizeSurfaceState::Idle;
+        assert_eq!(idle.commit(), None);
+        assert_eq!(idle, ResizeSurfaceState::Idle);
+
+        let mut resizing = ResizeSurfaceState::Resizing {
+            edges: ResizeEdge::TOP_LEFT,
+            initial_rect: rect,
+        };
+        assert_eq!(resizing.commit(), Some((ResizeEdge::TOP_LEFT, rect)));
+        assert_eq!(
+            resizing,
+            ResizeSurfaceState::Resizing {
+                edges: ResizeEdge::TOP_LEFT,
+                initial_rect: rect,
+            }
+        );
+
+        let mut waiting = ResizeSurfaceState::WaitingForLastCommit {
+            edges: ResizeEdge::BOTTOM_RIGHT,
+            initial_rect: rect,
+        };
+        assert_eq!(waiting.commit(), Some((ResizeEdge::BOTTOM_RIGHT, rect)));
+        assert_eq!(waiting, ResizeSurfaceState::Idle);
+        assert_eq!(waiting.commit(), None);
+    }
+}

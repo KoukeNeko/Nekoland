@@ -1944,3 +1944,28 @@ fn layer_elements_where(
         .map(SceneElement::Surface)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_sides_insets_four_strips_within_outer_rect() {
+        let outer = Rectangle::new((10, 20).into(), (100, 60).into());
+        assert_eq!(
+            outline_sides(outer, 4),
+            [
+                Rectangle::new((10, 20).into(), (100, 4).into()),
+                Rectangle::new((10, 76).into(), (100, 4).into()),
+                Rectangle::new((10, 20).into(), (4, 60).into()),
+                Rectangle::new((106, 20).into(), (4, 60).into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn zoomed_empty_scene_returns_empty() {
+        assert!(zoomed(Vec::new(), Point::from((0, 0)), 1.0).is_empty());
+        assert!(zoomed(Vec::new(), Point::from((100, 100)), 2.5).is_empty());
+    }
+}

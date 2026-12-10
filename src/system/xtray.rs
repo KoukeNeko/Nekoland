@@ -156,12 +156,17 @@ pub fn popup_shown(window: u32, area: Rectangle<i32, Logical>) {
         return;
     };
     // A menu may be moved a little to fit on the display.
-    let near = area.to_f64();
-    let near = Rectangle::new(near.loc - Point::from((2.0, 2.0)), near.size + (4.0, 4.0).into());
-    if when.elapsed() < MENU_WITHIN && near.contains(at) {
+    if when.elapsed() < MENU_WITHIN && popup_near(area, at) {
         *clicked = None;
         *tray.menu.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(window);
     }
+}
+
+/// Whether a newly mapped X11 popup at `area` is within the tolerance around an icon click at `at`.
+fn popup_near(area: Rectangle<i32, Logical>, at: Point<f64, Logical>) -> bool {
+    let near = area.to_f64();
+    let near = Rectangle::new(near.loc - Point::from((2.0, 2.0)), near.size + (4.0, 4.0).into());
+    near.contains(at)
 }
 
 /// X window `window` went away.
@@ -470,4 +475,26 @@ fn read_icon(tray: &Tray, icon: u32) -> Option<StatusItem> {
         passive: false,
         menu: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_icon_matches_only_xembed_prefix() {
+        assert!(is_icon("xembed:12345"));
+        assert!(!is_icon("sni:12345"));
+        assert!(!is_icon(""));
+    }
+
+    #[test]
+    fn popup_near_accepts_inside_or_within_two_point_margin() {
+        let area = Rectangle::new((100, 30).into(), (200, 150).into());
+        assert!(popup_near(area, Point::from((150.0, 80.0))));
+        assert!(popup_near(area, Point::from((98.5, 29.0))));
+        assert!(popup_near(area, Point::from((301.0, 181.0))));
+        assert!(!popup_near(area, Point::from((97.5, 80.0))));
+        assert!(!popup_near(area, Point::from((150.0, 183.0))));
+    }
 }

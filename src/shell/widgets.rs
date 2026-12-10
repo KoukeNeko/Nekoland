@@ -252,3 +252,47 @@ fn draw_board(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draw_board_renders_light_empty_and_dark_populated_widgets() {
+        let today = Date::new(2026, 4, 15).expect("valid date");
+
+        let empty_surface = text::canvas(WIDTH, 200).expect("empty canvas");
+        {
+            let cr = cairo::Context::new(&empty_surface).expect("empty cairo context");
+            draw_board(&cr, false, today, &[], None, None, (56, 120, 120));
+        }
+        assert!(text::picture(empty_surface).is_some());
+
+        let populated_surface = text::canvas(WIDTH, 320).expect("populated canvas");
+        {
+            let cr = cairo::Context::new(&populated_surface).expect("populated cairo context");
+            let events = vec![("09:30".into(), "Standup".into())];
+            let player = Player {
+                bus: "org.mpris.MediaPlayer2.test".into(),
+                app: "Music".into(),
+                title: "Song Title".into(),
+                artist: String::new(),
+                art: None,
+                playing: true,
+                album: String::new(),
+                length: None,
+                trackid: None,
+            };
+            let battery = Battery {
+                percent: 82,
+                charging: true,
+                plugged_full: false,
+                adapter: true,
+                minutes: Some(35),
+            };
+            draw_board(&cr, true, today, &events, Some(&player), Some(battery), (56, 120, 210));
+        }
+        let picture = text::picture(populated_surface).expect("populated widgets picture");
+        assert_eq!(picture.size.w, WIDTH);
+    }
+}

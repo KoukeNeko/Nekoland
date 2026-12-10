@@ -416,3 +416,78 @@ fn handle_picture(upright: bool) -> Option<Picture> {
     drop(cr);
     text::picture(surface)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::output::{PhysicalProperties, Subpixel};
+
+    fn test_output(name: &str) -> Output {
+        Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: String::new(),
+                model: String::new(),
+                serial_number: String::new(),
+            },
+        )
+    }
+
+    fn test_divider(output: Output, upright: bool, at: f64, from: f64, to: f64) -> Divider {
+        Divider {
+            output,
+            area: Rectangle::new((0, 0).into(), (1000, 800).into()),
+            seam: Seam {
+                upright,
+                at,
+                from,
+                to,
+                before: vec![0],
+                after: vec![1],
+            },
+            windows: Vec::new(),
+            parts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn divider_band_computes_vertical_and_horizontal_grab_regions() {
+        let output = test_output("DP-1");
+        let vertical = test_divider(output.clone(), true, 0.5, 0.0, 1.0);
+        assert_eq!(
+            vertical.band(12),
+            Rectangle::new((494, 12).into(), (12, 776).into())
+        );
+
+        // Small gaps widen up to HOLD*2, while interior ends inset by gap / 2.
+        let horizontal = test_divider(output, false, 0.5, 0.25, 0.75);
+        assert_eq!(
+            horizontal.band(4),
+            Rectangle::new((252, 400 - HOLD).into(), (496, 2 * HOLD).into())
+        );
+    }
+
+    #[test]
+    fn divider_identity_matches_output_and_seam() {
+        let out_a = test_output("DP-1");
+        let out_b = test_output("HDMI-A-1");
+        let first = test_divider(out_a.clone(), true, 0.5, 0.0, 1.0);
+        let same = test_divider(out_a.clone(), true, 0.5, 0.0, 1.0);
+        let shifted = test_divider(out_a, true, 0.6, 0.0, 1.0);
+        let other_output = test_divider(out_b, true, 0.5, 0.0, 1.0);
+
+        assert!(first.is_same_bar(&same));
+        assert!(!first.is_same_bar(&shifted));
+        assert!(!first.is_same_bar(&other_output));
+    }
+
+    #[test]
+    fn handle_picture_matches_orientation_dimensions() {
+        let upright = handle_picture(true).expect("upright handle picture");
+        let across = handle_picture(false).expect("horizontal handle picture");
+        assert_eq!(upright.size, Size::from((HANDLE_THICKNESS, HANDLE_LENGTH)));
+        assert_eq!(across.size, Size::from((HANDLE_LENGTH, HANDLE_THICKNESS)));
+    }
+}

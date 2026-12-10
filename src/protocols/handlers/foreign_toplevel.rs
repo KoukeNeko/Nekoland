@@ -328,3 +328,29 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, Window> for Nekoland {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn description_states_encodes_active_protocol_flags() {
+        use zwlr_foreign_toplevel_handle_v1::State;
+
+        assert!(Description::default().states().is_empty());
+
+        let description = Description {
+            title: "Editor".into(),
+            app_id: "org.example.Editor".into(),
+            maximized: true,
+            minimized: false,
+            activated: true,
+            fullscreen: true,
+        };
+        let expected: Vec<u8> = [State::Maximized, State::Activated, State::Fullscreen]
+            .into_iter()
+            .flat_map(|state| (state as u32).to_ne_bytes())
+            .collect();
+        assert_eq!(description.states(), expected);
+    }
+}

@@ -80,3 +80,16 @@ fn draw_number(number: usize, dark: bool) -> Option<Picture> {
     }
     text::picture(surface)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draw_number_renders_expected_square_in_both_themes() {
+        let light = draw_number(1, false).expect("light identify number");
+        let dark = draw_number(12, true).expect("dark identify number");
+        assert_eq!(light.size, smithay::utils::Size::from((SIZE, SIZE)));
+        assert_eq!(dark.size, smithay::utils::Size::from((SIZE, SIZE)));
+    }
+}
