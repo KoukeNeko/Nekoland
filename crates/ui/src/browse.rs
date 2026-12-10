@@ -403,9 +403,10 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
             first.push(folder(icon, label, path));
         }
     }
-    let full = trash()
-        .query_info("trash::item-count", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
-        .is_ok_and(|info| info.attribute_uint32("trash::item-count") > 0);
+    // The home trash alone, as the Dock reads it: gvfsd-trash's count waits on every mount's
+    // trash, on the window's thread, for minutes while a network mount is slow to answer.
+    let full = std::fs::read_dir(glib::user_data_dir().join("Trash/files"))
+        .is_ok_and(|mut entries| entries.next().is_some());
     let trash_icon = if full { "user-trash-full-symbolic" } else { "user-trash-symbolic" };
     first.push(place(themed(trash_icon), "垃圾桶", Location::Folder(trash())));
     let all: Vec<gio::Mount> = gio::VolumeMonitor::get()
