@@ -442,7 +442,9 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         "網路",
         Location::Folder(gio::File::for_uri("network:///")),
     ));
-    let bookmarks = bookmark_places(&all);
+    let mut bookmarks = bookmark_places(&all);
+    // GTK bookmarks the home folders the first section lists already, as Nautilus leaves out.
+    bookmarks.retain(|bookmark| !first.iter().any(|place| place.location == bookmark.location));
     vec![
         (None, first),
         (Some("書籤"), bookmarks),
