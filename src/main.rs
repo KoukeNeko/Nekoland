@@ -1,80 +1,27 @@
 #![allow(irrefutable_let_patterns)]
 
-use common::rest;
-mod appgrid;
-mod arrange;
-mod agenda;
-mod clockbar;
-mod clockmenu;
-mod config;
-mod control;
-mod corners;
-use common::{menu_size, radius};
-mod cursor;
-mod dbus;
-mod desktop;
-mod dock;
-mod evdev;
-mod fileinfo;
-mod focus;
-mod frame;
-mod gestures;
-mod glass;
-mod handlers;
-mod headless;
-mod hover;
-mod icc;
-mod ime;
-mod island;
+use common::{menu_size, rest, radius};
 
-mod grabs;
-mod input;
-mod ipc;
-mod kept;
-mod lighting;
-mod lock;
-mod login;
-mod lyric_sources;
-mod lyrics;
-mod qrc;
-mod media;
-mod menubar;
-mod motion;
-mod nautilus;
-mod fps;
-mod identify;
-mod night;
-mod notices;
-mod notification_center;
-mod overview;
-mod power;
-mod privacy;
+mod backend;
+mod protocols;
 mod render;
-mod rounded;
-mod image_capture;
-mod screencopy;
-mod snap_assist;
-mod snap_layouts;
-mod sound;
-mod split;
-mod sprite;
-mod switcher;
-mod vpn;
-mod widgets;
-mod stacks;
-mod state;
-mod stats;
+mod shell;
 mod system;
-mod text;
-mod touchpad;
-mod udev;
-mod uevent;
-mod windows;
-mod winit;
-mod workspaces;
-mod x11;
-mod xsettings;
-mod xtray;
+mod wm;
+
+pub(crate) use backend::{cursor, evdev, headless, icc, lighting, night, udev, uevent, winit};
+pub(crate) use protocols::{handlers, image_capture, ipc, lock, login, screencopy};
+pub(crate) use render::{fps, frame, glass, identify, kept, motion, rounded, sprite, text};
+pub(crate) use shell::{
+    agenda, appgrid, clockbar, clockmenu, control, desktop, dock, fileinfo, hover, island,
+    lyric_sources, lyrics, media, menubar, notices, notification_center, overview, stacks, stats,
+    switcher, widgets,
+};
+pub(crate) use system::{config, dbus, ime, nautilus, power, privacy, qrc, sound, vpn, xtray};
+pub(crate) use wm::{
+    arrange, focus, gestures, grabs, input, snap_assist, snap_layouts, split, state, touchpad,
+    windows, workspaces, x11, xsettings,
+};
 
 use smithay::reexports::{
     calloop::EventLoop,
