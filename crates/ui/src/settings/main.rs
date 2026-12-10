@@ -510,8 +510,9 @@ fn open_subpage_holding(widget: &gtk::Widget) {
 }
 
 /// Pages that are a row of another, by their old names or their own, as programs open them.
-const MOVED_PAGES: [(&str, &str); 9] = [
+const MOVED_PAGES: [(&str, &str); 10] = [
     ("設計語言", "關於"),
+    ("鍵盤快速鍵", "鍵盤"),
     ("桌面", "桌布"),
     ("視窗", "桌面與 Dock"),
     ("字型", "外觀"),

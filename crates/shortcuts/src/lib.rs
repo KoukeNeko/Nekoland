@@ -4,7 +4,10 @@
 //! or an application one it asks the window in front to do, as copying, by pressing the keys
 //! that application does it with. The actions take the keys a Linux desktop has for them,
 //! and the screenshots Super with the keys the Mac has; the configuration can give any
-//! action other keys, and an application other keys for its actions.
+//! action other keys, and an application other keys for its actions. Beside them are the
+//! shortcuts applications asked for through the GlobalShortcuts portal and were allowed,
+//! which work whichever window is in front, as GNOME keeps its own and its applications' in
+//! one place that its shell alone acts on.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -19,6 +22,26 @@ pub type AppKeys = BTreeMap<String, BTreeMap<String, String>>;
 
 /// What a combination is when it is Super pressed and let go by itself.
 pub const SUPER_ALONE: &str = "Super";
+
+/// A shortcut an application asked for through the GlobalShortcuts portal and was allowed:
+/// what it says it does, and its keys, which Settings can change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Granted {
+    pub description: String,
+    /// Empty for none, as when the keys it asked for were another's.
+    pub keys: Vec<String>,
+}
+
+impl Granted {
+    pub fn combos(&self) -> Vec<Combo> {
+        self.keys.iter().filter_map(|text| Combo::parse(text)).collect()
+    }
+}
+
+/// The shortcuts applications were allowed, by application ID and then by each one's own ID
+/// for it, as `global_shortcuts` has them.
+pub type Grants = BTreeMap<String, BTreeMap<String, Granted>>;
 
 /// Modifiers and a key, the key named as XKB names its symbol: `a`, `3`, `Return`, `Left`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -210,6 +233,14 @@ impl Combo {
                     _ => self.key.clone(),
                 }
             })
+    }
+
+    /// Whether it can be a shortcut: with Ctrl, Alt or Super, or a key that types nothing.
+    /// Super alone is not, though Nekoland's own actions may have it.
+    pub fn may_be_shortcut(&self) -> bool {
+        let alone = self.key.strip_prefix('F').is_some_and(|number| number.parse::<u8>().is_ok())
+            || ["Print", "Pause", "Insert"].contains(&self.key.as_str());
+        self.ctrl || self.alt || self.logo || alone
     }
 
     fn without_shift(&self) -> Combo {
@@ -652,6 +683,26 @@ pub fn find(bindings: &[(&'static Action, Vec<Combo>)], combo: &Combo) -> Option
         .map(|action| (action, true))
 }
 
+/// Whether applications do one of the application actions with `combo` by themselves, as
+/// Ctrl+C: no application is given it for a shortcut of its own that works everywhere.
+pub fn is_usual_app_key(combo: &Combo) -> bool {
+    ACTIONS
+        .iter()
+        .filter_map(|action| action.native)
+        .any(|(usual, _)| usual.split_whitespace().filter_map(Combo::parse).any(|keys| keys == *combo))
+}
+
+/// The application shortcut among `grants` that has `combo`, other than `except`: the
+/// application's ID and the shortcut's.
+pub fn granted_holder<'a>(grants: &'a Grants, combo: &Combo, except: Option<(&str, &str)>) -> Option<(&'a str, &'a str)> {
+    grants.iter().find_map(|(app, shortcuts)| {
+        shortcuts
+            .iter()
+            .find(|(id, granted)| except != Some((app.as_str(), id.as_str())) && granted.combos().contains(combo))
+            .map(|(id, _)| (app.as_str(), id.as_str()))
+    })
+}
+
 /// Terminals, by what their application IDs have in them, where Ctrl with a letter goes
 /// to the program running in them.
 // shortcut: known by name; read their desktop entry's TerminalEmulator category once one
@@ -790,6 +841,28 @@ mod tests {
         for (action, bound) in bindings(&custom) {
             assert_eq!(keys(&custom, action.id), bound, "{}", action.id);
         }
+    }
+
+    #[test]
+    fn an_application_gets_no_key_of_its_own_that_types_or_that_applications_have() {
+        assert!(combo("Ctrl+Alt+R").may_be_shortcut());
+        assert!(combo("F9").may_be_shortcut());
+        assert!(!combo("Shift+a").may_be_shortcut());
+        assert!(!combo("Super").may_be_shortcut());
+        assert!(is_usual_app_key(&combo("Ctrl+C")));
+        assert!(!is_usual_app_key(&combo("Ctrl+Alt+R")));
+        let grants: Grants = [(
+            "org.example.App".to_string(),
+            [(
+                "mute".to_string(),
+                Granted { description: "靜音".into(), keys: vec!["Ctrl+Alt+M".into()] },
+            )]
+            .into(),
+        )]
+        .into();
+        let mute = combo("ctrl+alt+m");
+        assert_eq!(granted_holder(&grants, &mute, None), Some(("org.example.App", "mute")));
+        assert_eq!(granted_holder(&grants, &mute, Some(("org.example.App", "mute"))), None);
     }
 
     #[test]

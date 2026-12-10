@@ -486,6 +486,10 @@ pub struct Config {
     /// The keys an application does actions with where they are not the usual ones, by
     /// application ID: `{ emacs = { copy = "Alt+W" } }`; an empty string for none.
     pub app_shortcuts: shortcuts::AppKeys,
+    /// The shortcuts applications were allowed through the GlobalShortcuts portal, by
+    /// application ID: `{ "org.example.App" = { mute = { description = "靜音", keys =
+    /// ["Ctrl+Alt+M"] } } }`.
+    pub global_shortcuts: shortcuts::Grants,
     /// Whether the displays' colours are inverted, through their gamma ramps, so that it takes
     /// a display whose gamma can be set.
     pub invert_colors: bool,

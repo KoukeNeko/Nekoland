@@ -223,7 +223,7 @@ impl Nekoland {
                     Some(raw) if modified.key_char().is_some() => raw,
                     _ => modified,
                 };
-                let handled = self.key_pressed(modifiers, sym, keysym.modified_sym().key_char());
+                let handled = self.key_pressed(modifiers, sym, keysym.modified_sym().key_char(), code);
                 if handled {
                     self.suppressed_keys.insert(code);
                 } else if self.config.slow_keys_ms > 0 && modifier.is_none() {
@@ -245,6 +245,7 @@ impl Nekoland {
                     keyboard.input_forward(self, code, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
                     return FilterResult::Forward;
                 }
+                self.release_global_shortcuts(code);
                 self.key_released(keysym.modified_sym());
                 self.switcher_modifiers(modifiers.ctrl, modifiers.alt, modifiers.logo);
                 self.suppressed_keys.remove(&code)
@@ -671,8 +672,8 @@ impl Nekoland {
         }
     }
 
-    /// Runs the shortcut a key press stands for. Returns whether there was one.
-    fn key_pressed(&mut self, modifiers: &ModifiersState, sym: Keysym, typed: Option<char>) -> bool {
+    /// Runs the shortcut a key press, of the key `code`, stands for. Returns whether there was one.
+    fn key_pressed(&mut self, modifiers: &ModifiersState, sym: Keysym, typed: Option<char>, code: Keycode) -> bool {
         self.super_tap = matches!(sym, Keysym::Super_L | Keysym::Super_R);
         self.peeking = false;
         if matches!(sym, Keysym::Alt_L | Keysym::Alt_R) {
@@ -753,12 +754,13 @@ impl Nekoland {
             self.loop_signal.stop();
             return true;
         }
-        self.bound_shortcut(modifiers, sym) || self.media_key(sym)
+        self.bound_shortcut(modifiers, sym, code) || self.media_key(sym)
     }
 
-    /// Runs the action the shortcuts bind to `sym` with `modifiers`, unless the window that
-    /// has the keyboard keeps it. Returns whether one ran.
-    fn bound_shortcut(&mut self, modifiers: &ModifiersState, sym: Keysym) -> bool {
+    /// Runs the action the shortcuts bind to `sym` with `modifiers`, or sets off the programs'
+    /// shortcuts it is, unless the window that has the keyboard keeps it. Returns whether one
+    /// ran.
+    fn bound_shortcut(&mut self, modifiers: &ModifiersState, sym: Keysym, code: Keycode) -> bool {
         let ModifiersState {
             ctrl,
             alt,
@@ -790,7 +792,7 @@ impl Nekoland {
             self.run_action(action, extended);
             return true;
         }
-        false
+        !inhibited && self.press_global_shortcuts(&combo, code)
     }
 
     /// Does what a media, brightness or other special key does by itself, or switches the

@@ -236,6 +236,7 @@ impl Nekoland {
         match source {
             Source::System => vec![
                 Entry::item("系統設定⋯", Command::Settings),
+                Entry::submenu("鍵盤快速鍵", self.shortcut_map()),
                 Entry::separator(),
                 // From an xrdp session, asleep would end the session; see Nekoland::sleep.
                 Entry::item("睡眠", Command::Sleep).enabled(!self.remote),
@@ -309,6 +310,43 @@ impl Nekoland {
             | Source::Recording
             | Source::Stats(_) => Vec::new(),
         }
+    }
+
+    /// The System menu's map of the keyboard shortcuts: Nekoland's actions that have keys,
+    /// in the groups Settings lists them in, then the programs' own, each entry doing what
+    /// its keys do.
+    pub(super) fn shortcut_map(&mut self) -> Vec<Entry> {
+        let labels = |keys: &[shortcuts::Combo]| keys.iter().map(shortcuts::Combo::menu_label).collect::<Vec<_>>().join(", ");
+        let mut entries: Vec<Entry> = shortcuts::Group::ALL
+            .iter()
+            .filter_map(|group| {
+                let rows: Vec<Entry> = self
+                    .shortcut_bindings
+                    .iter()
+                    .filter(|(action, keys)| action.group == *group && !keys.is_empty())
+                    .map(|(action, keys)| Entry::item(action.title, Command::Shortcut(action.id)).shortcut(&labels(keys)))
+                    .collect();
+                (!rows.is_empty()).then(|| Entry::submenu(group.title(), rows))
+            })
+            .collect();
+        let programs = self.global_shortcut_map();
+        if !programs.is_empty() {
+            entries.push(Entry::separator());
+        }
+        for (app_id, name, rows) in programs {
+            // A program not running has no one to tell.
+            let listened = self.global_shortcuts_listened(&app_id);
+            let rows = rows
+                .into_iter()
+                .map(|(id, description, keys)| {
+                    Entry::item(description, Command::GlobalShortcut(app_id.clone(), id)).shortcut(&keys).enabled(listened)
+                })
+                .collect();
+            entries.push(Entry::submenu(name, rows));
+        }
+        entries.push(Entry::separator());
+        entries.push(Entry::item("編輯快速鍵⋯", Command::SettingsPage("鍵盤快速鍵")));
+        entries
     }
 
     /// The application's menu, named `name`, with the actions it exports.
@@ -588,6 +626,12 @@ impl Nekoland {
                     self.app_action(action, false);
                 }
             }
+            Command::Shortcut(id) => {
+                if let Some(action) = shortcuts::action(id) {
+                    self.run_action(action, false);
+                }
+            }
+            Command::GlobalShortcut(app_id, id) => self.run_global_shortcut(&app_id, &id),
             Command::Hide => {
                 if let Some((app_id, _)) = app {
                     for window in self.app_windows(&app_id) {
@@ -707,6 +751,8 @@ impl Nekoland {
             | Command::Action(_)
             | Command::Invoke(_)
             | Command::AppAction(_)
+            | Command::Shortcut(_)
+            | Command::GlobalShortcut(..)
             | Command::Hide
             | Command::HideOthers
             | Command::ShowAll

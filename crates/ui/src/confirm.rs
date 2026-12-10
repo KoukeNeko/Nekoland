@@ -1,6 +1,8 @@
 //! `nekoland-confirm restart|shutdown|logout|empty-trash`: asks before the commands that
-//! end the session or lose files for good, then carries out the one asked about; and
-//! `clipboard`, whether a program may read the clipboard.
+//! end the session or lose files for good, then carries out the one asked about;
+//! `clipboard`, whether a program may read the clipboard; and `global-shortcuts`, whether a
+//! program may have the shortcuts it asked the portal for. It ends in failure unless the
+//! answer was yes and what that does was done.
 
 slint::include_modules!();
 
@@ -37,8 +39,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "允許".to_string(),
             vec!["nekoland".into(), "msg".into(), format!("set {}", arguments[2])],
         ),
+        // `global-shortcuts NAME SHORTCUTS`: what each shortcut does and its keys, a line each;
+        // the compositor keeps them once it is told yes, by how this ends.
+        "global-shortcuts" if arguments.len() == 3 => (
+            format!("要允許「{}」使用全域快速鍵嗎？", arguments[1]),
+            format!(
+                "{}\n\n無論哪個視窗在前面，按下這些按鍵都會交給它。之後可以在「設定」的「鍵盤快速鍵」中更改。",
+                arguments[2]
+            ),
+            "允許".to_string(),
+            Vec::new(),
+        ),
         other => {
-            return Err(format!("expected restart, shutdown, logout, empty-trash or clipboard, not {other:?}").into())
+            return Err(format!(
+                "expected restart, shutdown, logout, empty-trash, clipboard or global-shortcuts, not {other:?}"
+            )
+            .into())
         }
     };
 
@@ -54,11 +70,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let refused = format!("無法{action}");
     let weak = dialog.as_weak();
     let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answered = done.clone();
     dialog.on_confirmed(move || {
         if running.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let (command, refused, weak, running) = (command.clone(), refused.clone(), weak.clone(), running.clone());
+        // Nothing to carry out: the yes is the answer.
+        if command.is_empty() {
+            answered.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = slint::quit_event_loop();
+            return;
+        }
+        let (command, refused, weak, running, answered) =
+            (command.clone(), refused.clone(), weak.clone(), running.clone(), answered.clone());
         // Waited for away from the dialog, so that emptying a large trash leaves it drawn.
         std::thread::spawn(move || {
             let failure = match std::process::Command::new(&command[0]).args(&command[1..]).output() {
@@ -68,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let _ = slint::invoke_from_event_loop(move || match failure {
                 None => {
+                    answered.store(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = slint::quit_event_loop();
                 }
                 // Said where it was asked, as systemd refuses while updates are installed.
@@ -83,6 +109,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
     dialog.run()?;
+    if !done.load(std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(1);
+    }
     Ok(())
 }
 

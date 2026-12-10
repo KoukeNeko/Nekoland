@@ -173,6 +173,11 @@ pub enum Command {
     /// Starts a program, by the command line it is started with.
     Spawn(String),
     ShowDesktop,
+    /// One of Nekoland's actions, as its keys would do it, by its ID in the shortcuts.
+    Shortcut(&'static str),
+    /// A program's shortcut, as its keys would set it off: the program's application ID and
+    /// its own ID for the shortcut.
+    GlobalShortcut(String, String),
 }
 
 #[derive(Clone)]

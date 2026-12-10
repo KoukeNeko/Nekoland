@@ -1,0 +1,4 @@
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.nekoland.shell
+Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;
+UseIn=Nekoland

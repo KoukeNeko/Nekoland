@@ -65,6 +65,9 @@ pub struct Nekoland {
     /// Every shortcut action with its keys, as the configuration gives them: looked up at
     /// every key press, so made once as it is read.
     pub shortcut_bindings: Vec<(&'static shortcuts::Action, Vec<shortcuts::Combo>)>,
+    /// The programs listening through the GlobalShortcuts portal for the shortcuts they were
+    /// allowed, which `config.global_shortcuts` keeps.
+    pub global_shortcuts: crate::dbus::global_shortcuts::GlobalShortcuts,
     /// The swaybg drawing the configured wallpaper.
     pub wallpaper: Option<std::process::Child>,
     /// The swaybg of the wallpaper before, until the new one has drawn over it.
@@ -300,6 +303,7 @@ impl Nekoland {
         Self {
             start_time,
             shortcut_bindings: shortcuts::bindings(&config.shortcuts),
+            global_shortcuts: Default::default(),
             config,
             wallpaper: None,
             old_wallpaper: None,
@@ -704,8 +708,11 @@ impl Nekoland {
         if config.charging != self.config.charging {
             self.battery_recorded = None;
         }
-        self.config = config;
+        let old_grants = std::mem::replace(&mut self.config, config).global_shortcuts;
         self.shortcut_bindings = shortcuts::bindings(&self.config.shortcuts);
+        if self.config.global_shortcuts != old_grants {
+            self.global_shortcuts_reloaded(&old_grants);
+        }
         self.turn_with_orientation();
         // What the bar and the Dock show may have changed with it.
         self.dock.drawn = None;

@@ -1104,6 +1104,19 @@ application draws itself.
 | Ctrl+Alt+F1…F12 | Switch virtual terminal |
 | Ctrl+Alt+Backspace | Quit |
 
+Settings › 鍵盤 › 鍵盤快速鍵 gives any of these other keys. The menu bar's first menu has
+鍵盤快速鍵, a map of every key Nekoland and programs have, by group; choosing an entry does
+what its keys do.
+
+Programs get shortcuts that work in any window, as OBS's for recording, through the
+GlobalShortcuts portal, which the compositor serves itself, as GNOME Shell does
+(`data/system/nekoland-shell.portal`, picked in `nekoland-portals.conf`). The first time a
+program asks, Nekoland asks whether it may, offering the keys the program would like where
+nothing else has them. What is allowed is kept in `global_shortcuts`, by application ID, and
+listed by program in 鍵盤快速鍵, where the keys can be changed and a program's shortcuts taken
+back. A program the portal cannot name, as one not in a Flatpak may be, is asked again each
+time.
+
 ## Widgets
 
 `crates/ui/` holds Nekoland's own widgets, written in [Slint](https://slint.dev): the

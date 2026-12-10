@@ -320,6 +320,7 @@ impl Default for Config {
             slow_keys_ms: 0,
             shortcuts: shortcuts::Custom::new(),
             app_shortcuts: shortcuts::AppKeys::new(),
+            global_shortcuts: shortcuts::Grants::new(),
             invert_colors: false,
             color_filter: "none".into(),
         }

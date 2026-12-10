@@ -231,7 +231,8 @@ sudo install -Dm 644 -t /usr/local/share/dbus-1/services \
     "$src/data/services/org.gnome.keyring.PrivatePrompter.service"
 sudo install -Dm 644 -t /usr/local/lib/systemd/user "$src/data/services/nekoland-session.target"
 # xdg-desktop-portal reads its backends from its own folder only, not from /usr/local.
-sudo install -Dm 644 -t /usr/share/xdg-desktop-portal/portals "$src/data/system/nekoland.portal"
+sudo install -Dm 644 -t /usr/share/xdg-desktop-portal/portals "$src/data/system/nekoland.portal" \
+    "$src/data/system/nekoland-shell.portal"
 sudo install -Dm 644 -t /usr/share/xdg-desktop-portal "$src/data/system/nekoland-portals.conf"
 # xdg-desktop-portal-wlr reads its settings per desktop, by XDG_CURRENT_DESKTOP.
 sudo install -Dm 644 "$src/data/system/xdpw-nekoland.ini" /etc/xdg/xdg-desktop-portal-wlr/Nekoland

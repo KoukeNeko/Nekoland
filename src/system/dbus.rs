@@ -2,7 +2,9 @@
 //! holds up a frame: which actions an application offers (About, Settings, Quit...), the
 //! menus it exports (com.canonical.dbusmenu from Qt, org.gtk.Menus from GTK), the status
 //! items programs put in the menu bar (StatusNotifierItem) and their menus, and whether
-//! the desktop is dark.
+//! the desktop is dark. It also serves the GlobalShortcuts portal; see global_shortcuts.rs.
+
+pub mod global_shortcuts;
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -174,6 +176,8 @@ pub enum Event {
     Orientation(String),
     /// logind is about to put the computer to sleep, or woke it.
     Sleeping(bool),
+    /// A program's call to the GlobalShortcuts portal, or the user's answer to it.
+    Portal(global_shortcuts::Call),
 }
 
 /// What an application changed of its Dock icon; what it left out stays as it was.
@@ -267,6 +271,9 @@ pub struct Bus {
     requests: mpsc::Sender<Request>,
     /// The process that last asked the keyring for a prompt, and when.
     keyring_caller: Arc<Mutex<Option<(u32, Instant)>>>,
+    /// For the portal's signals, sent from the compositor's thread at once: the D-Bus thread
+    /// may be waiting on a program that does not answer.
+    connection: Connection,
 }
 
 impl Bus {
@@ -326,6 +333,12 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
         tracing::warn!("application menus are shown elsewhere: {err}");
     }
 
+    let portal = global_shortcuts::Portal { events: events.clone() };
+    connection.object_server().at(global_shortcuts::PATH, portal)?;
+    if let Err(err) = connection.request_name_with_flags(global_shortcuts::NAME, KEPT.into()) {
+        tracing::warn!("global shortcuts are another's: {err}");
+    }
+
     listen(&connection, &requests, &events)?;
 
     let thread_connection = connection.clone();
@@ -337,7 +350,11 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
     if let Err(err) = watch_keyring_callers(&connection, keyring_caller.clone()) {
         tracing::warn!("keyring prompts will not name who asks: {err}");
     }
-    Ok(Bus { requests, keyring_caller })
+    Ok(Bus {
+        requests,
+        keyring_caller,
+        connection,
+    })
 }
 
 /// Notes who asks for each keyring prompt. gnome-keyring asks the prompter for it without

@@ -576,7 +576,11 @@ impl Nekoland {
             // What is typed into the applications' search field.
             Event::Ime(event) => self.ime_event(event),
             Event::Launcher { sender, app_id, update } => self.dock_launcher(sender, &app_id, &update),
-            Event::LauncherGone(sender) => self.dock_launcher_gone(&sender),
+            Event::LauncherGone(sender) => {
+                self.dock_launcher_gone(&sender);
+                self.portal_gone(&sender);
+            }
+            Event::Portal(call) => self.portal_call(call),
             Event::Orientation(orientation) => self.orientation_changed(orientation),
             Event::Sleeping(sleeping) => {
                 self.lighting.sleeping(sleeping);
