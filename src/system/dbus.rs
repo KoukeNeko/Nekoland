@@ -544,7 +544,8 @@ impl Notifications {
             icon,
             image,
             summary,
-            body: plain_text(&body),
+            // A line break ending the text would stand as an empty line under it.
+            body: plain_text(&body).trim().to_string(),
             actions,
             timeout: if urgent { Expiry::UntilDismissed } else { timeout },
             transient,
