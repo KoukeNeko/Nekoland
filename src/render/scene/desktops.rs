@@ -54,6 +54,7 @@ pub(super) fn overview_scene(
             .rev()
             .filter(move |(index, _)| Some(*index) != dragged)
             .map(|(_, slot)| slot)
+            .chain(overview.passing.iter().flat_map(|(_, slots)| slots.iter().rev()))
     };
 
     // The icon straddles the window's bottom edge, with the name under it, in front of the

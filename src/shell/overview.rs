@@ -193,8 +193,11 @@ struct BarColors {
 pub struct Overview {
     started: Instant,
     pub(crate) closing: bool,
-    /// The windows, bottom of the stack first.
+    /// The windows, bottom of the stack first, and the desktop they are on.
     pub slots: Vec<Slot>,
+    desktop: usize,
+    /// The windows of the desktops left, by desktop, while the view slides past them.
+    pub passing: Vec<(usize, Vec<Slot>)>,
     pub dim: SolidColorBuffer,
     bar: SpacesBar,
     /// How far the desktops' bar is opened up, 0 to 1, how fast, and whether it is opening.
@@ -560,6 +563,8 @@ impl Nekoland {
             started: Instant::now(),
             closing: false,
             slots: Vec::new(),
+            desktop: self.workspaces.active,
+            passing: Vec::new(),
             dim: SolidColorBuffer::new(output.size, [0.0, 0.0, 0.0, 0.0]),
             bar: SpacesBar::default(),
             expansion: 0.0,
@@ -654,8 +659,19 @@ impl Nekoland {
             .collect();
 
         let bar = self.spaces_bar(output);
+        let sliding = self.desktop_slide().is_some();
+        let active = self.workspaces.active;
         if let Some(overview) = &mut self.overview {
-            overview.slots = slots;
+            let left = std::mem::replace(&mut overview.slots, slots);
+            let from = std::mem::replace(&mut overview.desktop, active);
+            if sliding && from != active {
+                overview.passing.push((from, left));
+            }
+            overview.passing.retain(|(desktop, _)| *desktop != active);
+            // Those shown on every desktop, or brought along, are on the one shown alone.
+            for (_, passing) in &mut overview.passing {
+                passing.retain(|slot| !overview.slots.iter().any(|shown| shown.window == slot.window));
+            }
             // A desktop more comes out of the add button; the first ones are in place.
             let first = overview.glides.is_empty();
             overview.glides.truncate(bar.thumbnails.len());
@@ -720,6 +736,7 @@ impl Nekoland {
             .and_then(|output| self.space.output_geometry(output));
         let desktops = self.workspaces.count();
         let thumbnails = self.overview_thumbnails();
+        let slide = self.desktop_slide();
         let Some(overview) = &mut self.overview else {
             return;
         };
@@ -744,6 +761,12 @@ impl Nekoland {
             overview.drag = None;
             overview.hovered = None;
         }
+        if slide.is_none() {
+            overview.passing.clear();
+        }
+        for (_, passing) in &mut overview.passing {
+            passing.retain(|slot| slot.window.alive());
+        }
         let fade = if overview.under_apps { 0.0 } else { progress as f32 };
         overview.dim.set_color([0.0, 0.0, 0.0, DIM * fade]);
 
@@ -760,13 +783,20 @@ impl Nekoland {
         // they show through blurred, they stay where they are.
         let open = overview.expansion;
         let spread = if overview.under_apps { 0.0 } else { progress };
-        for slot in &mut overview.slots {
-            let target = lerp(slot.to, slot.to_open, open);
-            slot.now = lerp(slot.from, target, spread);
+        // Each desktop's windows slide with it, as they do outside the overview.
+        let slide_x = |desktop| slide.as_ref().map_or(0, |x| x(desktop));
+        let shown = std::iter::once((overview.desktop, &mut overview.slots));
+        let passing = overview.passing.iter_mut().map(|(desktop, slots)| (*desktop, slots));
+        for (desktop, slots) in shown.chain(passing) {
+            for slot in slots.iter_mut() {
+                let target = lerp(slot.to, slot.to_open, open);
+                slot.now = lerp(slot.from, target, spread);
+                slot.now.loc.x += slide_x(desktop);
+            }
         }
         overview.follow_drag(pointer, output);
 
-        overview.hovered = pointer.filter(|_| settled && !dragging).and_then(|pos| {
+        overview.hovered = pointer.filter(|_| settled && !dragging && slide.is_none()).and_then(|pos| {
             overview
                 .slots
                 .iter()

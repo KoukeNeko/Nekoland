@@ -784,6 +784,13 @@ impl Nekoland {
         Some(Pose { actual, shown, alpha })
     }
 
+    /// While the desktops slide past: how far right each is drawn, by its place.
+    pub fn desktop_slide(&self) -> Option<impl Fn(usize) -> i32> {
+        let view = self.motion.scroll.as_ref()?.view;
+        let width = self.output_width();
+        Some(move |desktop| desktop_x(view, desktop, width))
+    }
+
     /// While the desktops slide past on a display `width` wide: how far right the menu bar's
     /// content is drawn, and that of the other desktops in view, as each had it, with theirs.
     pub fn menu_bar_slide(&self, width: i32) -> Option<(i32, Vec<(&Picture, i32)>)> {
@@ -943,7 +950,7 @@ impl Nekoland {
     /// runs it to the end; pressed again while it comes back, it goes out again.
     pub fn motion_bump(&mut self, forward: bool) {
         let width = f64::from(self.output_width());
-        if !self.config.animations || self.overview.is_some() || width <= 0.0 {
+        if !self.config.animations || width <= 0.0 {
             return;
         }
         let active = self.workspaces.active as f64;
@@ -966,7 +973,7 @@ impl Nekoland {
     pub fn motion_slide(&mut self, left: usize, sliding: bool) {
         // The windows of the desktop left were pushed aside, not these.
         self.windows_back_at_once();
-        if !sliding || !self.config.animations || self.overview.is_some() {
+        if !sliding || !self.config.animations {
             self.motion.scroll = None;
             return;
         }
