@@ -497,13 +497,50 @@ pub(crate) fn share_look_with_flatpaks() {
         args.extend(missing.iter().map(String::as_str));
         run("flatpak", &args);
     }
+    if let Err(err) = share_menus_with_flatpaks(&overrides) {
+        eprintln!("menus library for Flatpak: {err}");
+    }
     if let Err(err) = copy_kvantum_theme() {
         eprintln!("Kvantum theme: {err}");
     }
     std::thread::spawn(install_kvantum_styles);
 }
 
-const FLATPAK_FOLDERS: [&str; 2] = ["xdg-config/gtk-4.0:ro", "xdg-config/Kvantum:ro"];
+const FLATPAK_FOLDERS: [&str; 3] = ["xdg-config/gtk-4.0:ro", "xdg-config/Kvantum:ro", "xdg-data/nekoland/flatpak:ro"];
+/// The library the compositor preloads into what it starts (menus/src/lib.rs), beside the
+/// programs, and the folder in the person's data that Flatpak applications are let read.
+const MENUS_LIBRARY: &str = "libnekoland_menus.so";
+const FLATPAK_MENUS_DIR: &str = "nekoland/flatpak";
+
+/// GTK's popovers without an arrow and its rows of toggles a group, in Flatpak applications
+/// too: the sandbox starts them without the compositor's LD_PRELOAD and cannot see /usr/local,
+/// so a copy of the library is kept where they may read it and preloaded there, through
+/// Flatpak's own overrides. It needs no newer C library than 2.34, which runtimes have.
+fn share_menus_with_flatpaks(overrides: &str) -> std::io::Result<()> {
+    let Ok(bytes) = std::fs::read(std::env::current_exe()?.with_file_name(MENUS_LIBRARY)) else {
+        // Not installed beside Settings: nothing to share.
+        return Ok(());
+    };
+    let copy = glib::user_data_dir().join(FLATPAK_MENUS_DIR).join(MENUS_LIBRARY);
+    if std::fs::read(&copy).ok().as_deref() != Some(bytes.as_slice()) {
+        // Renamed into place, as a running application has the old one mapped.
+        write_atomic(&copy, &bytes)?;
+    }
+    let preloaded = overrides.lines().find_map(|line| line.strip_prefix("LD_PRELOAD=")).unwrap_or_default();
+    if let Some(preload) = preload_with(preloaded, &copy.to_string_lossy()) {
+        run("flatpak", &["override", "--user", &format!("--env=LD_PRELOAD={preload}")]);
+    }
+    Ok(())
+}
+
+/// What LD_PRELOAD becomes with `library` first in it, or nothing if it is there already;
+/// what someone else preloads is kept.
+fn preload_with(preloaded: &str, library: &str) -> Option<String> {
+    if preloaded.split([' ', ':']).any(|one| one == library) {
+        return None;
+    }
+    Some(if preloaded.is_empty() { library.to_owned() } else { format!("{library} {preloaded}") })
+}
 /// Where install.sh puts the look's Kvantum theme, for Qt programs outside Flatpak.
 const KVANTUM_THEME: &str = "/usr/share/Kvantum/Nekoland";
 
@@ -621,6 +658,15 @@ pub(crate) const GTK3_THEME: &str = "Nekoland";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_library_is_preloaded_once_and_others_are_kept() {
+        let ours = "/home/a/.local/share/nekoland/flatpak/libnekoland_menus.so";
+        assert_eq!(super::preload_with("", ours).as_deref(), Some(ours));
+        assert_eq!(super::preload_with("/x/libother.so", ours), Some(format!("{ours} /x/libother.so")));
+        assert_eq!(super::preload_with(&format!("/x/libother.so:{ours}"), ours), None);
+        assert_eq!(super::preload_with(ours, ours), None);
+    }
+
     #[test]
     fn a_theme_is_copied_with_its_subfolders() {
         let dir = std::env::temp_dir().join(format!("nekoland-appearance-copy-{}", std::process::id()));
