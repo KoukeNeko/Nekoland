@@ -755,12 +755,15 @@ opened and text is copied.
 
 For the Apple devices it borrows the computer's Wi-Fi card while it looks for devices or
 may be found, through [owly](https://github.com/t4t5/owly) (`third_party/owly`, MIT, at
-b611c30 without its packet captures): owlyd, a system service D-Bus starts, runs Apple
+b611c30 without its packet captures; its JSON gives devices' models, offers' sizes and
+receiving's progress here, as `third_party/owly/docs/cli-json.md` says): owlyd, a system service D-Bus starts, runs Apple
 Wireless Direct Link on the card, and `shell/koukedrop-engine.py` runs `owly radio up`,
 `owly browse`, `owly receive` and `owly send` over it. Some cards stay on Wi-Fi meanwhile,
 sharing the router's channel, which has to be 6, 44 or 149; others leave Wi-Fi until it is
-given back. `owly doctor` says which, and owly's README lists the cards tried. The
-firewall has to let TCP 8771 in on `awdl0` for a phone to find the computer. Settings'
+given back. `owly doctor` says which, and owly's README lists the cards tried. A phone
+finds the computer on TCP 8771 on `awdl0`, which the rules Settings keeps in ufw let in
+(`nekoland-settings --firewall-sync`, as for 共享). Devices are told apart by their
+address, so two of one name are two. Settings'
 KoukeDrop page turns each kind of device off. Quick Share needs no card of its own: it
 goes over the network the computer is on through
 [rquickshare](https://github.com/Martichou/rquickshare)'s `core_lib`

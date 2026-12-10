@@ -17,16 +17,23 @@ pub enum Event {
     Receiver {
         id: String,
         name: String,
+        model: Option<String>,
         address: String,
     },
     Request {
         id: u64,
         sender: String,
+        model: String,
         items: Vec<String>,
+        size: Option<u64>,
         timeout: u64,
     },
     Withdrawn {
         id: u64,
+    },
+    Progress {
+        id: u64,
+        bytes: u64,
     },
     Received {
         id: u64,
@@ -92,14 +99,23 @@ pub async fn receive(
                 let event = match event {
                     ReceiverEvent::Discovered { .. } => continue,
                     ReceiverEvent::Request(request) => {
-                        let items = match &request.ask.offer {
-                            Offer::Files(files) => files.iter().map(|file| file.name.clone()).collect(),
-                            Offer::Urls(urls) => urls.clone(),
+                        let (items, size) = match &request.ask.offer {
+                            Offer::Files(files) => (
+                                files.iter().map(|file| file.name.clone()).collect(),
+                                // Unknown when a folder's or any file's size is.
+                                files
+                                    .iter()
+                                    .map(|file| file.size.filter(|_| !file.is_directory))
+                                    .sum(),
+                            ),
+                            Offer::Urls(urls) => (urls.clone(), None),
                         };
                         let event = Event::Request {
                             id: request.id,
                             sender: request.ask.sender_computer_name.clone(),
+                            model: request.ask.sender_model_name.clone(),
                             items,
+                            size,
                             timeout: owly_airdrop::proto::receiver::ASK_TIMEOUT.as_secs(),
                         };
                         pending.insert(request.id, request);
@@ -109,6 +125,7 @@ pub async fn receive(
                         pending.remove(&id);
                         Event::Withdrawn { id }
                     }
+                    ReceiverEvent::Progress { id, bytes } => Event::Progress { id, bytes },
                     ReceiverEvent::Received { id, paths } => {
                         pending.remove(&id);
                         Event::Received { id, paths }
@@ -182,6 +199,7 @@ mod tests {
             &Event::Receiver {
                 id: "abc".into(),
                 name: name.into(),
+                model: Some("iPhone".into()),
                 address: "[fe80::1%4]:8770".into(),
             },
         )
@@ -191,7 +209,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&output.bytes).unwrap();
         assert_eq!(
             value,
-            json!({"event":"receiver","id":"abc","name":name,"address":"[fe80::1%4]:8770"})
+            json!({"event":"receiver","id":"abc","name":name,"model":"iPhone","address":"[fe80::1%4]:8770"})
         );
     }
 
@@ -232,6 +250,9 @@ mod tests {
     async fn receiver_reports_results_and_ends_when_events_close() {
         let (tx, rx) = mpsc::channel(8);
         tx.send(ReceiverEvent::Withdrawn { id: 1 }).await.unwrap();
+        tx.send(ReceiverEvent::Progress { id: 2, bytes: 5 })
+            .await
+            .unwrap();
         tx.send(ReceiverEvent::Received {
             id: 2,
             paths: vec![PathBuf::from("/tmp/a b.txt")],
@@ -266,6 +287,7 @@ mod tests {
             vec![
                 json!({"event":"ready"}),
                 json!({"event":"withdrawn","id":1}),
+                json!({"event":"progress","id":2,"bytes":5}),
                 json!({"event":"received","id":2,"paths":["/tmp/a b.txt"]}),
                 json!({"event":"urls","id":3,"urls":["https://example.org"]}),
                 json!({"event":"failed","id":4,"reason":"upload failed\nclosed"})
@@ -347,7 +369,7 @@ mod tests {
         let event = output.recv().await.unwrap();
         assert_eq!(
             event,
-            json!({"event":"request","id":id,"sender":"sender","items":["https://example.org"],"timeout":15})
+            json!({"event":"request","id":id,"sender":"sender","model":"Linux","items":["https://example.org"],"size":null,"timeout":15})
         );
         match action {
             "accept" | "decline" => {

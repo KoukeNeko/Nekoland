@@ -179,6 +179,11 @@ if command -v ufw >/dev/null; then
     if systemctl -q is-enabled xrdp; then allow xrdp {xrdp}/tcp; fi
     if systemctl -q is-enabled smbd; then allow samba {SAMBA_PORTS}; fi
     if [ -x {sunshine_program} ]; then allow sunshine {sunshine}; fi
+    # KoukeDrop's AirDrop receiver, on the AWDL link owly brings up; IPv6 only, which ufw
+    # leaves alone without IPV6=yes.
+    if grep -q '^IPV6=yes' /etc/default/ufw; then
+        echo "ufw allow in on awdl0 from fe80::/10 to any port 8771 proto tcp comment '{RULES}koukedrop'" >>"$wanted"
+    fi
     ufw show added | grep " comment '{RULES}" >"$wanted.had" || true
     grep -vxF -f "$wanted" "$wanted.had" | sed "s/^ufw \(.*\) comment .*$/\1/" | while read -r rule; do
         ufw delete $rule >/dev/null

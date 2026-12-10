@@ -169,6 +169,7 @@ pub async fn browse(bus: Option<&str>, args: BrowseArgs) -> Result<ExitCode, Str
                         &JsonEvent::Receiver {
                             id: r.instance.clone(),
                             name: r.name.clone(),
+                            model: r.model.clone(),
                             address: r.addr.to_string(),
                         },
                     ) {
@@ -239,6 +240,7 @@ async fn send_inner(bus: Option<&str>, args: SendArgs) -> io::Result<ExitCode> {
             Listed {
                 instance: mac,
                 name: receiver.computer_name,
+                model: receiver.model_name,
                 addr,
                 // UP-1b: no TXT to say, and Apple receivers take DVZip.
                 flags: RECEIVER_FLAGS | SUPPORTS_DVZIP,
@@ -583,6 +585,7 @@ async fn discover_peers(
             let listed = Listed {
                 instance: mac.to_string(),
                 name: receiver.computer_name,
+                model: receiver.model_name,
                 addr,
                 // UP-1b: no TXT to say, and Apple receivers take DVZip.
                 flags: RECEIVER_FLAGS | SUPPORTS_DVZIP,
@@ -627,6 +630,7 @@ fn no_peer(to: Option<&str>, others: &BTreeSet<String>) -> String {
 struct Listed {
     instance: String,
     name: String,
+    model: Option<String>,
     addr: SocketAddrV6,
     flags: u32,
 }
@@ -656,6 +660,7 @@ async fn browse_receivers(
                 let listed = Listed {
                     instance: found.instance,
                     name: receiver.computer_name,
+                    model: receiver.model_name,
                     addr,
                     flags: found.flags,
                 };
@@ -776,6 +781,7 @@ async fn run_receiver(
                 }
             }
             ReceiverEvent::Withdrawn { .. } => eprintln!("the request was withdrawn"),
+            ReceiverEvent::Progress { .. } => {}
             // SEC-4: shown, never opened.
             ReceiverEvent::Urls { urls, .. } => {
                 for u in urls {

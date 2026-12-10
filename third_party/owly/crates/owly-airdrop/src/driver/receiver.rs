@@ -30,6 +30,8 @@ const MAX_PER_PEER: usize = 4;
 /// 1 KiB/s, or it's ended: a trickle would otherwise hold it open for good.
 const MIN_UPLOAD_BYTES: u64 = 32 << 10;
 const RATE_WINDOW: Duration = Duration::from_secs(30);
+/// How often an upload's progress is told, at most.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -83,6 +85,12 @@ pub enum ReceiverEvent {
     /// The sender left, or the prompt timed out, before an answer.
     Withdrawn {
         id: u64,
+    },
+    /// The bytes of an accepted upload's files written so far, told at most
+    /// every 100 ms; dropped rather than waited for when the frontend lags.
+    Progress {
+        id: u64,
+        bytes: u64,
     },
     Urls {
         id: u64,
@@ -297,6 +305,8 @@ impl Task {
         let mut eof = false;
         // Upload bytes in the current rate window, and when it ends.
         let mut window = (0u64, Instant::now() + RATE_WINDOW);
+        // File bytes written in this upload, and when that was last told.
+        let mut written = (0u64, Instant::now());
         loop {
             while let Some(event) = conn.poll() {
                 match event {
@@ -360,6 +370,7 @@ impl Task {
                         Ok(s) => {
                             staging = Some(s);
                             window = (0, Instant::now() + RATE_WINDOW);
+                            written = (0, Instant::now());
                         }
                         Err(e) => return self.fail(&mut tls, id, e).await,
                     },
@@ -376,6 +387,14 @@ impl Task {
                     Event::Data(data) => {
                         if let Err(e) = staging.as_mut().unwrap().write(&data).await {
                             return self.fail(&mut tls, id, e).await;
+                        }
+                        written.0 += data.len() as u64;
+                        if written.1.elapsed() >= PROGRESS_EVERY {
+                            written.1 = Instant::now();
+                            let _ = self.events.try_send(ReceiverEvent::Progress {
+                                id,
+                                bytes: written.0,
+                            });
                         }
                     }
                     Event::EndFile => {

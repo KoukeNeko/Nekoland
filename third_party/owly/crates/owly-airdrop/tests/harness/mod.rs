@@ -204,11 +204,17 @@ pub async fn receiver_with(
 
 impl Running {
     /// The next event, failing the test after `secs`.
+    /// The next event, skipping progress, which comes or not with timing.
     pub async fn next(&mut self, secs: u64) -> ReceiverEvent {
-        tokio::time::timeout(Duration::from_secs(secs), self.events.recv())
-            .await
-            .expect("receiver event timed out")
-            .expect("receiver stopped")
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(secs), self.events.recv())
+                .await
+                .expect("receiver event timed out")
+                .expect("receiver stopped");
+            if !matches!(event, ReceiverEvent::Progress { .. }) {
+                return event;
+            }
+        }
     }
 
     /// The next `/Ask`, skipping other events, such as an earlier

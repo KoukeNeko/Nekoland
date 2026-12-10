@@ -252,12 +252,32 @@ def read_json(line):
     return event if isinstance(event, dict) else {}
 
 
-def guess_model(name):
-    """The kind of device a name says, "Mika's iPhone" an iPhone, as the app wants a model:
-    owly does not pass on the one a device answers with.
-    shortcut: a guess from the name; take the model from owly once its JSON gives one."""
+def model_of(event, name):
+    """The model a device answered with, or else the kind of device its name says, "Mika's
+    iPhone" an iPhone, for one that answered with none."""
+    model = event.get("model")
+    if isinstance(model, str) and model:
+        return model
     lower = name.lower()
     return next((model for model in ("iPhone", "iPad", "Mac") if model.lower() in lower), None)
+
+
+def host(address):
+    """An address `owly browse` gives, "[fe80::1%4]:8770", without its port."""
+    return re.sub(r":\d+$", "", address) if isinstance(address, str) else None
+
+
+def match(peers, seen, address, name, model, to):
+    """Which of `peers` a device that answered is, or None for a new one: the one at its
+    address; or else one of its name and model, not yet seen this round, whose address
+    changed, as an iPhone's AWDL address does; or else one of them seen this round the other
+    way, by mDNS (an id of its service) or as an AWDL peer (an id that is its MAC address)."""
+    for key, peer in peers.items():
+        if peer["address"] == address:
+            return key
+    same = [key for key, peer in peers.items() if (peer["name"], peer["model"]) == (name, model)]
+    return next((key for key in same if key not in seen), None) or next(
+        (key for key in same if (":" in peers[key]["to"]) != (":" in to)), None)
 
 
 def offer(items):
@@ -298,11 +318,13 @@ class Owly:
         self.looker = None  # the round running
         self.receiver = None  # `owly receive`
         self.receivers = itertools.count()
-        # Devices by name, which `owly send --to` takes, and the rounds since each answered.
-        # shortcut: two devices of one name are one; use owly's ids once it gives one per device.
+        # Devices by an id of the app's: name, model, address, owly's id for `owly send --to`,
+        # and the rounds since each answered (`match`).
         self.peers = {}
+        self.keys = itertools.count(1)
         self.sends = {}  # send -> `owly send`
         self.asks = {}  # ask -> (`owly receive`, its request id)
+        self.sizes = {}  # ask -> what its files come to, for receiving's progress
 
     def tell_radio(self, radio, reason=None):
         with self.lock:
@@ -385,8 +407,8 @@ class Owly:
             if radio.returncode != 0 and self.wanted():
                 self.gave_up = True
                 self.tell_radio("none", f"owly radio up ended with {radio.returncode}")
-            for name in self.peers:
-                emit(event="lost", id=name)
+            for key in self.peers:
+                emit(event="lost", id=key)
             self.peers.clear()
             self.sync()
 
@@ -403,21 +425,25 @@ class Owly:
             seen = set()
             for line in looker.stdout:
                 event = read_json(line)
-                name = event.get("name") if event.get("event") == "receiver" else None
-                if not isinstance(name, str) or not name:
+                name, to = event.get("name"), event.get("id")
+                if event.get("event") != "receiver" or not all(isinstance(s, str) and s for s in (name, to)):
                     continue
-                seen.add(name)
+                model, address = model_of(event, name), host(event.get("address")) or to
                 with self.lock:
-                    if self.browsing and name not in self.peers:
-                        emit(event="peer", id=name, name=name, model=guess_model(name))
-                    self.peers[name] = 0
+                    key = match(self.peers, seen, address, name, model, to)
+                    if key is None:
+                        key = f"p{next(self.keys)}"
+                        if self.browsing:
+                            emit(event="peer", id=key, name=name, model=model)
+                    self.peers[key] = {"name": name, "model": model, "address": address, "to": to, "missed": 0}
+                    seen.add(key)
             looker.wait()
             with self.lock:
-                for name in [name for name in self.peers if name not in seen]:
-                    self.peers[name] += 1
-                    if self.peers[name] >= 2:
-                        del self.peers[name]
-                        emit(event="lost", id=name)
+                for key in [key for key in self.peers if key not in seen]:
+                    self.peers[key]["missed"] += 1
+                    if self.peers[key]["missed"] >= 2:
+                        del self.peers[key]
+                        emit(event="lost", id=key)
 
     # Sending.
 
@@ -428,7 +454,11 @@ class Owly:
         total = sum(os.path.getsize(f) for f in files if os.path.isfile(f)) or 1
         emit(event="send", send=send, state="waiting", done=0, total=total)
         with self.lock:
-            sender = self.sends[send] = owly("send", "--name", self.args.name, "--to", peer, "--", *files,
+            to = self.peers.get(peer, {}).get("to")
+            if to is None:  # gone meanwhile
+                emit(event="send", send=send, state="failed", done=0, total=total)
+                return
+            sender = self.sends[send] = owly("send", "--name", self.args.name, "--to", to, "--", *files,
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.PIPE)
         whole = [total]  # what it says it sends, the archive's size, once it says
@@ -470,16 +500,25 @@ class Owly:
             if kind == "request":
                 files, url = offer([str(item) for item in event.get("items") or []])
                 sender = str(event.get("sender", ""))
+                size = event.get("size")
                 with self.lock:
                     self.asks[ask] = (receiver, event.get("id"))
-                emit(event="ask", ask=ask, sender=sender, model=guess_model(sender), files=files, url=url)
+                    if isinstance(size, int) and size > 0:
+                        self.sizes[ask] = size
+                emit(event="ask", ask=ask, sender=sender, model=model_of(event, sender), files=files, url=url)
+            elif kind == "progress":
+                done, total = event.get("bytes"), self.sizes.get(ask)
+                if isinstance(done, int) and total:
+                    emit(event="receiving", ask=ask, done=done, total=max(done, total))
             elif kind in ("withdrawn", "failed"):
                 if kind == "failed":
                     print(f"koukedrop-engine: receiving {ask}: {event.get('reason')}", file=sys.stderr)
                 with self.lock:
                     self.asks.pop(ask, None)
+                    self.sizes.pop(ask, None)
                 emit(event="ask_gone", ask=ask)
             elif kind == "received":
+                self.sizes.pop(ask, None)
                 emit(event="received", ask=ask, paths=event.get("paths") or [], url=None)
             elif kind == "urls":
                 emit(event="received", ask=ask, paths=[], url=(event.get("urls") or [None])[0])
@@ -488,6 +527,8 @@ class Owly:
             gone = [ask for ask, (asked, _) in self.asks.items() if asked is receiver]
             for ask in gone:
                 del self.asks[ask]
+            for ask in [ask for ask in self.sizes if ask.startswith(f"{run}.")]:
+                del self.sizes[ask]
         for ask in gone:
             emit(event="ask_gone", ask=ask)
 
@@ -508,8 +549,19 @@ class Owly:
 
 
 def self_test():
-    assert guess_model("Mika’s iPhone") == "iPhone" and guess_model("家裡的 iMac") == "Mac"
-    assert guess_model("Ren's MacBook Air") == "Mac" and guess_model("Yuki") is None
+    assert model_of({}, "Mika’s iPhone") == "iPhone" and model_of({"model": ""}, "家裡的 iMac") == "Mac"
+    assert model_of({}, "Ren's MacBook Air") == "Mac" and model_of({}, "Yuki") is None
+    assert model_of({"model": "iPhone16,1"}, "Yuki") == "iPhone16,1"
+    assert host("[fe80::1%4]:8770") == "[fe80::1%4]" and host(None) is None
+    peer = lambda address, to, name="Yuki", model="iPhone": dict(name=name, model=model, address=address, to=to)
+    peers = {"p1": peer("[fe80::1%4]", "aa:bb:cc:dd:ee:01"), "p2": peer("[fe80::9%4]", "0123456789ab", "Mei")}
+    assert match(peers, set(), "[fe80::1%4]", "Renamed", "Mac", "x") == "p1"  # by its address
+    assert match(peers, set(), "[fe80::2%4]", "Yuki", "iPhone", "aa:bb:cc:dd:ee:02") == "p1"  # it moved
+    # Another of the name, its namesake answered already this round the same way: two devices.
+    assert match(peers, {"p1"}, "[fe80::2%4]", "Yuki", "iPhone", "aa:bb:cc:dd:ee:02") is None
+    # The same one by mDNS, at another address, after it answered as an AWDL peer.
+    assert match(peers, {"p1"}, "[fe80::3%4]", "Yuki", "iPhone", "fedcba987654") == "p1"
+    assert match(peers, set(), "[fe80::2%4]", "Yuki", "iPad", "x") is None
     assert offer(["IMG.jpg", "a.pdf"]) == (["IMG.jpg", "a.pdf"], None)
     assert offer(["https://example.com/a"]) == ([], "https://example.com/a")
     assert offer([]) == ([], None)

@@ -134,7 +134,13 @@ pub fn kind(model: Option<&str>) -> Kind {
     let model = model.unwrap_or_default().to_ascii_lowercase();
     if model.starts_with("ipad") || model.contains("tablet") {
         Kind::Tablet
-    } else if model.starts_with("mac") || model.starts_with("imac") || model.contains("laptop") || model.contains("nekoland") {
+    } else if model.starts_with("mac")
+        || model.starts_with("imac")
+        || model.contains("laptop")
+        || model.contains("nekoland")
+        // What owly answers as, on another Linux computer.
+        || model == "linux"
+    {
         Kind::Computer
     } else {
         // iPhones, Android phones, and what does not say, mostly phones.
@@ -156,6 +162,8 @@ pub fn platform(model: Option<&str>) -> &'static str {
         "Android"
     } else if model.contains("nekoland") {
         "Nekoland"
+    } else if model == "linux" {
+        "Linux"
     } else {
         ""
     }
@@ -306,6 +314,7 @@ mod tests {
         assert_eq!((kind(Some("iMac24,1")), platform(Some("iMac24,1"))), (Kind::Computer, "Mac"));
         assert_eq!(platform(Some("Android phone")), "Android");
         assert_eq!(platform(Some("Laptop")), "");
+        assert_eq!((kind(Some("Linux")), platform(Some("Linux"))), (Kind::Computer, "Linux"));
         assert!(SendState::Sent.is_over() && !SendState::Sending.is_over());
     }
 }

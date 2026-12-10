@@ -35,10 +35,10 @@ owly browse --json --seconds 15
 Each distinct answering endpoint is listed as:
 
 ```json
-{"event":"receiver","id":"0123456789ab","name":"Example iPhone","address":"[fe80::1%4]:8770"}
+{"event":"receiver","id":"0123456789ab","name":"Example iPhone","model":"iPhone","address":"[fe80::1%4]:8770"}
 ```
 
-`id` is the receiver's service ID or AWDL address and can be passed to `owly send --to ID -- FILES...`. `address` is the resolved scoped IPv6 endpoint; it is not an argument to `--to`. Discovery remains limited by `--seconds`. No receivers found means a successful empty stdout stream. There is no browse ready or completion event; the process exit terminates the stream.
+`model` is the model name the receiver answered `/Discover` with, or `null`. `id` is the receiver's service ID or AWDL address and can be passed to `owly send --to ID -- FILES...`. `address` is the resolved scoped IPv6 endpoint; it is not an argument to `--to`. Discovery remains limited by `--seconds`. No receivers found means a successful empty stdout stream. There is no browse ready or completion event; the process exit terminates the stream.
 
 ## Receiving
 
@@ -51,8 +51,9 @@ The receiver emits `ready` after binding and completing its configured mDNS regi
 | Event | Fields | Meaning |
 | --- | --- | --- |
 | `ready` | none | Receiver startup completed. |
-| `request` | `id`, `sender`, `items`, `timeout` | Sender asks for approval. `items` lists offered filenames or URLs. `timeout` is the receiver's approval timeout in seconds, currently 15. |
+| `request` | `id`, `sender`, `model`, `items`, `size`, `timeout` | Sender asks for approval. `model` is the sender's model name. `items` lists offered filenames or URLs. `size` is the offered files' total size in bytes, or `null` for links, folders or a file whose size isn't given. `timeout` is the receiver's approval timeout in seconds, currently 15. |
 | `withdrawn` | `id` | The sender withdrew or the approval timer expired; remove the prompt. |
+| `progress` | `id`, `bytes` | File bytes of an accepted transfer written so far, at most every 100 ms. |
 | `received` | `id`, `paths` | Transfer completed and files were committed to the destination. |
 | `urls` | `id`, `urls` | Accepted links; they are displayed, never automatically opened. |
 | `failed` | `id`, `reason` | Transfer failed. |
@@ -60,7 +61,7 @@ The receiver emits `ready` after binding and completing its configured mDNS regi
 Example request:
 
 ```json
-{"event":"request","id":7,"sender":"Example iPhone","items":["photo.jpg"],"timeout":15}
+{"event":"request","id":7,"sender":"Example iPhone","model":"iPhone","items":["photo.jpg"],"size":204800,"timeout":15}
 ```
 
 Write exactly one JSON object per stdin line to answer:
