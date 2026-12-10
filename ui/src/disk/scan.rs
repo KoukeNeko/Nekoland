@@ -83,7 +83,7 @@ impl Tree {
     /// `id`'s children, largest first.
     pub fn children(&self, id: usize) -> Vec<usize> {
         let mut children = self.nodes[id].children.clone();
-        children.sort_by(|a, b| self.nodes[*b].size.cmp(&self.nodes[*a].size));
+        children.sort_by_key(|&id| std::cmp::Reverse(self.nodes[id].size));
         children
     }
 
@@ -99,7 +99,7 @@ impl Tree {
             }
             left.extend(&node.children);
         }
-        found.sort_by(|a, b| self.nodes[*b].size.cmp(&self.nodes[*a].size));
+        found.sort_by_key(|&id| std::cmp::Reverse(self.nodes[id].size));
         found
     }
 
@@ -114,7 +114,7 @@ impl Tree {
             }
             left.extend(&node.children);
         }
-        files.sort_by(|a, b| self.nodes[*b].size.cmp(&self.nodes[*a].size));
+        files.sort_by_key(|&id| std::cmp::Reverse(self.nodes[id].size));
         files.truncate(count);
         files
     }

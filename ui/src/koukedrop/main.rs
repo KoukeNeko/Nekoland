@@ -69,6 +69,7 @@ impl Sending {
 struct Asking {
     sender: String,
     files: Vec<String>,
+    asked_url: Option<String>,
     notification: u32,
     answered: bool,
     /// The last tenth of the way told, so the notification is not replaced at every block.
@@ -137,10 +138,27 @@ fn is_web_link(url: &str) -> bool {
     scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
 }
 
+/// Normalizes control characters and caps the link length shown in notifications.
+fn shown_link(url: &str) -> String {
+    let clean: String = url.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect();
+    let mut chars = clean.trim().chars();
+    let head: String = chars.by_ref().take(LINK_SHOWN).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+/// Whether a received link was both shown at the ask and is an http/https web link.
+fn should_open_link(asked_url: Option<&str>, received_url: &str) -> bool {
+    is_web_link(received_url) && asked_url == Some(received_url)
+}
+
 fn ask_body(sender: &str, files: &[String], url: Option<&str>, text: Option<&str>, pin: Option<&str>) -> String {
     let what = match (url, text, files) {
         // Shown, so that accepting it is accepting that address.
-        (Some(url), _, _) => format!("一個連結：{}", url.chars().take(LINK_SHOWN).collect::<String>()),
+        (Some(url), _, _) => format!("一個連結：{}", shown_link(url)),
         (None, Some(_), []) => "一段文字".to_owned(),
         (_, _, [one]) => format!("「{one}」"),
         (_, _, many) => format!(" {} 個項目", many.len()),
@@ -475,6 +493,7 @@ impl Shared {
                     Asking {
                         sender,
                         files,
+                        asked_url: url,
                         notification: notification.unwrap_or(0),
                         answered: false,
                         told: 0,
@@ -529,7 +548,7 @@ impl Shared {
             return;
         };
         self.close_notification(asking.notification);
-        let body = if let Some(url) = url.filter(|url| is_web_link(url)) {
+        let body = if let Some(url) = url.filter(|url| should_open_link(asking.asked_url.as_deref(), url)) {
             // A link opens at once, as the Mac opens one in its browser.
             if let Err(err) = gio::AppInfo::launch_default_for_uri(url, gio::AppLaunchContext::NONE) {
                 eprintln!("nekoland-koukedrop: {url}: {err}");
@@ -537,7 +556,11 @@ impl Shared {
             format!("已打開「{}」分享的連結。", asking.sender)
         } else if let Some(text) = url.or(text) {
             copy_text(text);
-            format!("已將「{}」分享的文字拷貝到剪貼簿。", asking.sender)
+            if url.is_some() {
+                format!("已將「{}」分享的連結拷貝到剪貼簿：{}。", asking.sender, shown_link(text))
+            } else {
+                format!("已將「{}」分享的文字拷貝到剪貼簿。", asking.sender)
+            }
         } else {
             received_body(&asking.sender, if paths.is_empty() { &asking.files } else { paths })
         };
@@ -837,6 +860,22 @@ mod tests {
         let config = Config::parse("airdrop = false\ninterface = \"wlan1\"\n");
         assert!(!config.airdrop && config.quickshare);
         assert_eq!(Config::parse("not toml ["), Config::parse(""));
+    }
+
+    #[test]
+    fn links_are_sanitized_and_never_opened_blindly() {
+        assert_eq!(shown_link("https://example.com/\r\npath\t1"), "https://example.com/  path 1");
+        let long = format!("https://example.com/{}", "a".repeat(LINK_SHOWN));
+        let shown = shown_link(&long);
+        assert!(shown.ends_with('…'));
+        assert_eq!(shown.chars().count(), LINK_SHOWN + 1);
+
+        assert!(should_open_link(Some("https://example.com"), "https://example.com"));
+        // Quick Share never reveals the URL during Event::Ask, so asked_url is None.
+        assert!(!should_open_link(None, "https://example.com"));
+        assert!(!should_open_link(Some("https://a.example"), "https://b.example"));
+        assert!(!should_open_link(Some("smb://host/share"), "smb://host/share"));
+        assert!(!should_open_link(Some("file:///etc/passwd"), "file:///etc/passwd"));
     }
 
     #[test]

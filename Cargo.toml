@@ -51,11 +51,9 @@ members = ["ui", "menus", "lock", "calendar-data", "common", "shortcuts"]
 # quickshare is built by install.sh alone: rquickshare's library needs protoc and BlueZ's headers.
 exclude = ["third_party", "quickshare"]
 
-# CI fails on any other clippy warning. These go against how the code is written: modules
-# shared by several programs are each included with `mod`, GTK callbacks hold nested Rc types,
-# and a few drawing and FFI functions take many plain values.
+# CI fails on any other clippy warning. These go against how the code is written: GTK
+# callbacks hold nested Rc types, and a few drawing and FFI functions take many plain values.
 [workspace.lints.clippy]
-duplicate_mod = "allow"
 type_complexity = "allow"
 too_many_arguments = "allow"
 large_enum_variant = "allow"

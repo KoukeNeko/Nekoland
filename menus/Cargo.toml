@@ -12,4 +12,4 @@ crate-type = ["cdylib"]
 workspace = true
 
 [dependencies]
-nekoland-common = { path = "../common" }
+nekoland-common = { path = "../common", default-features = false }

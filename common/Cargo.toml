@@ -10,8 +10,12 @@ name = "common"
 [lints]
 workspace = true
 
+[features]
+default = ["full"]
+full = ["dep:libc", "dep:serde", "dep:serde_json", "dep:toml"]
+
 [dependencies]
-libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-toml = "0.8"
+libc = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+toml = { version = "0.8", optional = true }

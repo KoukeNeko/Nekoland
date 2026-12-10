@@ -250,7 +250,7 @@ pub fn on_day(events: &[Event], day: Date) -> Vec<Occurrence<'_>> {
         .filter(|(_, event)| event.occurs_on(day))
         .map(|(index, event)| Occurrence { index, event, date: day })
         .collect();
-    found.sort_by(|a, b| (a.event.start, a.event.kind).cmp(&(b.event.start, b.event.kind)));
+    found.sort_by_key(|a| (a.event.start, a.event.kind));
     found
 }
 

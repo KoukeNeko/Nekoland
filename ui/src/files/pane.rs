@@ -641,7 +641,6 @@ impl Pane {
 
     /// Makes the list's columns before the pane is shared: the cells hold it weakly, and the
     /// pane keeps the columns that come and go with what is shown.
-    #[allow(clippy::type_complexity)]
     fn make_columns(
         pane: &Pane,
     ) -> (
