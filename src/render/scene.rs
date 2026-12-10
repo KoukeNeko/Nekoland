@@ -1778,8 +1778,8 @@ fn window_glass_area(
             // An X11 program's menus and tooltips are mostly transparent shadow margin,
             // which glass would blur: X11 gives no way to tell their shadow from their
             // body, and they draw their own background anyway.
-            let area = Some(pose_area(window, pose, output_loc, scale))
-                .filter(|_| is_managed(window) && !is_x11_drawing_own_frame(window));
+            let area = (is_managed(window) && !is_x11_drawing_own_frame(window))
+                .then(|| pose_area(window, pose, output_loc, scale));
             let radius = framed.map_or(corner, |(_, radius)| radius);
             // Nor behind one that covers all of it, which would never show.
             let area = area.filter(|_| !hides_glass(window, pose, radius));

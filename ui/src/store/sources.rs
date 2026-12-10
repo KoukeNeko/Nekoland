@@ -260,7 +260,8 @@ fn appstream_app(block: &HashMap<String, String>) -> Option<App> {
             ..Default::default()
         };
         (offer, apt_icon(&field("Icon")))
-    } else if let Some(bundle) = block.get("Bundle").and_then(|b| b.strip_prefix("flatpak:app/")) {
+    } else {
+        let bundle = block.get("Bundle").and_then(|b| b.strip_prefix("flatpak:app/"))?;
         let flatpak_id = bundle.split('/').next()?.to_string();
         let offer = Offer {
             kind: Some(Kind::Flatpak),
@@ -272,8 +273,6 @@ fn appstream_app(block: &HashMap<String, String>) -> Option<App> {
             ..Default::default()
         };
         (offer, flatpak_icon(&field("Icon")))
-    } else {
-        return None;
     };
     Some(App {
         key: key_of(id),

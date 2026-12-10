@@ -616,7 +616,7 @@ impl Sidebar {
                 crate::pane::spring(
                     &drop,
                     &row,
-                    move || Some(to.clone()).filter(|_| near.get().is_none()),
+                    move || near.get().is_none().then(|| to.clone()),
                     move |to| {
                         if let Some(pane) = win.upgrade().and_then(|w| w.pane()) {
                             pane.go(to, true);
