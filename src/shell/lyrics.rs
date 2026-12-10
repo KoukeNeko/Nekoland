@@ -4,6 +4,7 @@
 //! A live take and the album take share a title but not a length, an intro or a pace, so
 //! lyrics are chosen by length, never by name, and other takes' lyrics are not played on a guess.
 
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -332,10 +333,50 @@ impl Alignment {
 }
 
 /// Why no lyrics came: none exist, or they could not be asked for. Only the first is kept.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum Missing {
     NotFound,
     Unreachable,
+}
+
+/// What the helper asking for a song's lyrics tells: some found, and then all, with whether
+/// MusicBrainz files the album as live.
+#[derive(Serialize, Deserialize)]
+pub enum Update {
+    Partial(Vec<Candidate>),
+    Done(Result<(Vec<Candidate>, Option<bool>), Missing>),
+}
+
+/// Asks the services for a song's lyrics in a helper process, where their answers are read,
+/// and hands `each` what it tells. A helper that ended without telling all leaves it at that.
+pub fn ask(title: &str, artist: &str, album: &str, length: f64, each: impl FnMut(Update)) {
+    let length = length.to_string();
+    let asked = [title, artist, album, &length].map(OsStr::new);
+    if let Err(err) = crate::helper::ask("lyrics", &asked, each) {
+        tracing::warn!("lyrics: {err}");
+    }
+}
+
+/// The helper's side of `ask`: `nekoland lyrics TITLE ARTIST ALBUM SECONDS`.
+pub fn answer(asked: &[OsString]) {
+    let [title, artist, album, length] = asked else {
+        return;
+    };
+    let text = |asked: &OsString| asked.to_string_lossy().into_owned();
+    let (title, artist, album) = (text(title), text(artist), text(album));
+    let length: f64 = text(length).parse().unwrap_or(0.0);
+    let found = fetch(&title, &artist, &album, length, |found| {
+        crate::helper::say(&Update::Partial(found));
+    })
+    .map(|found| {
+        // Without this recording's own lyrics, its album's type tells whether it is live.
+        let matched = found.iter().any(|candidate| candidate.matches(length));
+        let live = (!matched && !album.is_empty())
+            .then(|| release_is_live(&artist, &album).ok().flatten())
+            .flatten();
+        (found, live)
+    });
+    crate::helper::say(&Update::Done(found));
 }
 
 /// How many places the lyrics come from, which the takes are kept in the order of.

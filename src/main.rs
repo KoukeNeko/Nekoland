@@ -17,7 +17,7 @@ pub(crate) use shell::{
     lyric_sources, lyrics, media, menubar, notices, notification_center, overview, stacks, stats,
     switcher, widgets,
 };
-pub(crate) use system::{config, dbus, ime, nautilus, power, privacy, qrc, sound, vpn, xtray};
+pub(crate) use system::{config, dbus, helper, ime, nautilus, power, privacy, qrc, sound, vpn, xtray};
 pub(crate) use wm::{
     arrange, focus, gestures, grabs, input, snap_assist, snap_layouts, split, state, touchpad,
     windows, workspaces, x11, xsettings,
@@ -96,6 +96,11 @@ fn has_render_node() -> bool {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // `nekoland lyrics …`, `nekoland fileinfo …`: a helper the compositor started; see `helper`.
+    // Before the arguments are read as text, which a file's name need not be.
+    if helper::run() {
+        return Ok(());
+    }
     // `nekoland msg WORDS` talks to the compositor that is already running. Words given apart
     // are one message, as when quoted: unquoted, they once started a second compositor.
     let arguments: Vec<String> = std::env::args().skip(1).collect();

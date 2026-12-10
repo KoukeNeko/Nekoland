@@ -582,7 +582,7 @@ pub fn catalogue() -> String {
                 }
             }
         }
-        lines.push((block.name.to_string(), names));
+        lines.push((block.name.clone(), names));
     }
     lines.into_iter().fold(String::new(), |mut text, (name, labels)| {
         let _ = writeln!(text, "{name}\t{}", labels.join("\t"));

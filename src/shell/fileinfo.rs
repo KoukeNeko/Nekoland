@@ -9,7 +9,7 @@
 
 use std::{
     cell::Cell,
-    ffi::{CString, OsStr},
+    ffi::{CString, OsStr, OsString},
     io::Read,
     os::unix::{
         ffi::OsStrExt,
@@ -21,6 +21,7 @@ use std::{
 };
 
 use gio::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod samples;
@@ -35,7 +36,7 @@ const REFERRER_ATTRIBUTE: &str = "user.xdg.referrer.url";
 const TAGS_ATTRIBUTE: &str = "user.xdg.tags";
 /// Text larger than this is not read through for its lines and words, as FinderHover's
 /// large-file protection has it; without it, up to `UNPROTECTED_LIMIT`, since the file is
-/// read into the compositor's own memory.
+/// read into memory, the helper's.
 const READ_LIMIT: u64 = 8 << 20;
 const UNPROTECTED_LIMIT: u64 = 256 << 20;
 /// The text a font's sample shows, and how large, in points.
@@ -43,7 +44,7 @@ const FONT_SAMPLE: &str = "Aa Bb Cc 123";
 const FONT_SAMPLE_POINTS: i32 = 28;
 
 thread_local! {
-    // Each file is read on a thread of its own, which sets this before anything is read.
+    // Each file is read in a helper of its own, which sets this before anything is read.
     static LIMIT: Cell<u64> = const { Cell::new(READ_LIMIT) };
 }
 
@@ -68,7 +69,7 @@ pub const BROWN: Rgb = (0.64, 0.52, 0.37);
 pub const GREEN: Rgb = (0.20, 0.78, 0.35);
 pub const PURPLE: Rgb = (0.69, 0.32, 0.87);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     pub label: String,
     pub value: String,
@@ -77,7 +78,7 @@ pub struct Field {
 }
 
 /// A figure as large as a kind's key figure, over its label.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     pub value: String,
     pub label: String,
@@ -85,7 +86,7 @@ pub struct Spec {
 }
 
 /// How a part of a bar is filled.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shade {
     Accent,
     Fill,
@@ -93,7 +94,7 @@ pub enum Shade {
 }
 
 /// One piece of a kind's block, in the order it is drawn.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     /// A camera and its lens, a song and its artist, a document and its author.
     Title {
@@ -129,16 +130,18 @@ pub enum Part {
 }
 
 /// What a file's kind holds, in the kind's colour.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Block {
     /// The kind, as `hover_hide` names it to leave the block out, and `name/label` a field.
-    pub name: &'static str,
+    pub name: String,
     pub color: Rgb,
     pub parts: Vec<Part>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Facts {
+    /// Not told by the helper, as a path need not be text: `ask` knows what it asked of.
+    #[serde(skip)]
     pub path: PathBuf,
     pub name: String,
     /// Its kind, and its size or how many items it holds: `QuickTime 影片 · 1.2 GB`.
@@ -163,10 +166,35 @@ pub struct Facts {
     pub note: Result<String, String>,
 }
 
+/// All the panel says of `path`, whose content type is `kind`, read in a helper process, as
+/// a file may hold anything; None when the helper did not get through it. It waits for the
+/// helper, so it is called on a thread of its own.
+pub fn ask(path: &Path, kind: &str, protect: bool) -> Option<Facts> {
+    let mut facts = None;
+    let asked = [path.as_os_str(), OsStr::new(kind), OsStr::new(if protect { PROTECT } else { "" })];
+    if let Err(err) = crate::helper::ask("fileinfo", &asked, |read: Facts| facts = Some(read)) {
+        tracing::warn!("{} is not read: {err}", path.display());
+    }
+    facts.map(|facts| Facts {
+        path: path.to_path_buf(),
+        ..facts
+    })
+}
+
+/// What `ask` tells the helper for large-file protection.
+const PROTECT: &str = "protect";
+
+/// The helper's side of `ask`: `nekoland fileinfo PATH KIND [protect]`.
+pub fn answer(asked: &[OsString]) {
+    if let [path, kind, protect] = asked {
+        crate::helper::say(&read(Path::new(path), &kind.to_string_lossy(), protect == PROTECT));
+    }
+}
+
 /// Reads all the panel says of `path`, whose content type is `kind`; with `protect`, large
-/// text is not read through. It runs the readers above, so it is called on a thread of
-/// its own.
-pub fn read(path: &Path, kind: &str, protect: bool) -> Facts {
+/// text is not read through. It runs the readers above and reads the file, so it is done in
+/// the helper.
+fn read(path: &Path, kind: &str, protect: bool) -> Facts {
     LIMIT.set(if protect { READ_LIMIT } else { UNPROTECTED_LIMIT });
     // A kind told by the name alone is unknown for a database or a program; their content
     // tells it.
@@ -382,7 +410,11 @@ fn specs_first_colored(specs: Vec<Option<Spec>>) -> Vec<Spec> {
 /// A block of its parts, or none when it has nothing to show.
 fn block(name: &'static str, color: Rgb, parts: Vec<Option<Part>>) -> Option<Block> {
     let parts: Vec<Part> = parts.into_iter().flatten().collect();
-    (!parts.is_empty()).then_some(Block { name, color, parts })
+    (!parts.is_empty()).then(|| Block {
+        name: name.to_string(),
+        color,
+        parts,
+    })
 }
 
 fn title(
@@ -2671,6 +2703,20 @@ fn git_block(folder: &Path) -> Option<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_of_facts_reaches_the_compositor_as_the_helper_told_it() {
+        for (facts, _) in samples() {
+            let told = serde_json::to_string(&facts).unwrap();
+            let heard: Facts = serde_json::from_str(&told).unwrap();
+            // The path is not told; `ask` puts it back.
+            let heard = Facts {
+                path: facts.path.clone(),
+                ..heard
+            };
+            assert_eq!(heard, facts);
+        }
+    }
 
     #[test]
     fn code_lines_are_told_apart_from_comments_and_blank_ones() {

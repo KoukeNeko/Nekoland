@@ -509,8 +509,12 @@ impl Nekoland {
                 let (path, kind) = (item.path.clone(), item.kind.clone());
                 let protect = self.config.hover_large_file_protection;
                 std::thread::spawn(move || {
-                    // The panel may have gone by the time the file is read.
-                    let _ = sender.send(fileinfo::read(&path, &kind, protect));
+                    // The panel may have gone by the time the file is read; a file the helper
+                    // did not get through shows no panel.
+                    if let Some(facts) = fileinfo::ask(&path, &kind, protect) {
+                        let _ = sender.send(facts);
+                    }
+                    text::redraw_soon();
                 });
                 self.hover.reading = Some((item.path.clone(), receiver));
             }
@@ -870,19 +874,19 @@ fn without_hidden(facts: &Facts, hidden: &[String]) -> Facts {
     let block = |block: &Option<Block>| -> Option<Block> {
         let block = block
             .as_ref()
-            .filter(|block| !hidden.iter().any(|name| name == block.name))?;
+            .filter(|block| !hidden.contains(&block.name))?;
         let parts: Vec<Part> = block
             .parts
             .iter()
             .filter_map(|part| match part {
                 Part::Fields(list, columns) => {
-                    let list = fields(block.name, list);
+                    let list = fields(&block.name, list);
                     (!list.is_empty()).then_some(Part::Fields(list, *columns))
                 }
                 Part::Specs(specs) => {
                     let specs: Vec<Spec> = specs
                         .iter()
-                        .filter(|spec| !hides(block.name, &spec.label))
+                        .filter(|spec| !hides(&block.name, &spec.label))
                         .cloned()
                         .collect();
                     (!specs.is_empty()).then_some(Part::Specs(specs))

@@ -1,5 +1,6 @@
 pub mod config;
 pub mod dbus;
+pub mod helper;
 pub mod ime;
 pub mod nautilus;
 pub mod power;

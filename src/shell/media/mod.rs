@@ -13,7 +13,7 @@ use smithay::utils::Size;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    lyrics::{self, Alignment, Candidate, Kind, Missing, Row},
+    lyrics::{self, Alignment, Candidate, Kind, Missing, Row, Update},
     stacks,
     system::{self, Player},
     text,
@@ -291,12 +291,6 @@ fn version(candidate: &Candidate) -> &'static str {
 pub enum Choice {
     Candidate(usize),
     Plain,
-}
-
-/// What the thread asking for a song's lyrics tells: some found, and then all.
-enum Update {
-    Partial(Vec<Candidate>),
-    Done(Result<(Vec<Candidate>, Option<bool>), Missing>),
 }
 
 /// What the user set on a song, as it is on `found` which may be other takes than it was set
@@ -675,19 +669,12 @@ impl NowPlaying {
         let started = std::thread::Builder::new()
             .name("nekoland-lyrics".into())
             .spawn(move || {
-                let found = lyrics::fetch(&title, &artist, &album, length, |found| {
-                    drop(send.send(Update::Partial(found)));
+                lyrics::ask(&title, &artist, &album, length, |update| {
+                    drop(send.send(update));
                     text::redraw_soon();
-                })
-                .map(|found| {
-                    // Without this recording's own lyrics, its album's type tells whether it is live.
-                    let matched = found.iter().any(|candidate| candidate.matches(length));
-                    let live = (!matched && !album.is_empty())
-                        .then(|| lyrics::release_is_live(&artist, &album).ok().flatten())
-                        .flatten();
-                    (found, live)
                 });
-                drop(send.send(Update::Done(found)));
+                // A helper that ended without telling all is seen as the services not reached.
+                drop(send);
                 text::redraw_soon();
             });
         match started {
