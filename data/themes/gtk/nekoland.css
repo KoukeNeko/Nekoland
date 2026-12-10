@@ -627,6 +627,12 @@ popover.menu modelbutton:selected:focus-visible {
 popover.menu modelbutton:selected:focus:not(:focus-visible):not(:hover) {
   background-color: transparent;
 }
+/* libadwaita sets a drop-down's menu apart from it by padding the top of its popover, which
+ * is inside the popover's window, all of which the compositor lays glass under. */
+dropdown popover.menu,
+combobox popover.menu {
+  padding-top: 0;
+}
 /* A list to choose from, as a drop-down's or a combo row's, is a menu: its rows laid out,
  * lit and marked as a menu's entries. GTK puts its mark after the label; the menu's mark is
  * drawn where a menu has it instead, on the row that is chosen, and GTK's hidden. */
