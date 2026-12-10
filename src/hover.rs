@@ -88,6 +88,39 @@ pub struct Hover {
     nautilus: Option<nautilus::Asker>,
     /// What GTK calls each window on the bus, which Nautilus says the folders of.
     gtk_windows: HashMap<WlSurface, String>,
+    /// What keeps the notes typed, once one was.
+    notes: Option<NoteKeeper>,
+}
+
+/// Notes are kept with their files by a thread of their own, in the order typed: on a
+/// network folder that takes as long as the network does, and typing does not wait for it.
+struct NoteKeeper {
+    typed: mpsc::Sender<(PathBuf, String)>,
+    /// Each note kept, or not: its file, and whether keeping it failed.
+    kept: Receiver<(PathBuf, bool)>,
+}
+
+impl NoteKeeper {
+    fn start() -> Option<Self> {
+        let (typed, notes) = mpsc::channel::<(PathBuf, String)>();
+        let (keeping, kept) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("nekoland-notes".into())
+            .spawn(move || {
+                for (path, note) in notes {
+                    let failed = fileinfo::save_note(&path, &note)
+                        .inspect_err(|err| tracing::warn!("{}: {err}", path.display()))
+                        .is_err();
+                    if keeping.send((path, failed)).is_err() {
+                        break;
+                    }
+                    text::redraw_soon();
+                }
+            })
+            .inspect_err(|err| tracing::warn!("notes are not kept: {err}"))
+            .ok()?;
+        Some(Self { typed, kept })
+    }
 }
 
 impl Default for Hover {
@@ -108,6 +141,7 @@ impl Default for Hover {
             pointed: None,
             nautilus: None,
             gtk_windows: HashMap::new(),
+            notes: None,
         }
     }
 }
@@ -500,6 +534,7 @@ impl Nekoland {
                 Err(TryRecvError::Disconnected) => self.hover.reading = None,
             }
         }
+        self.take_kept_notes();
         self.draw_hover();
     }
 
@@ -752,16 +787,37 @@ impl Nekoland {
         }
     }
 
-    // shortcut: the note is written on the compositor's thread at each key, a single
-    // setxattr; move it to a thread if notes on network folders make typing wait.
+    /// Hands the note as it is now to what keeps it; `take_kept_notes` hears how that went.
     fn save_note(&mut self) {
-        let Some(shown) = self.hover.shown.as_mut() else {
+        let Some(shown) = self.hover.shown.as_ref() else {
             return;
         };
-        shown.note.error = fileinfo::save_note(&shown.item.path, &shown.note.text)
-            .inspect_err(|err| tracing::warn!("{}: {err}", shown.item.path.display()))
-            .err()
-            .map(|_| "無法儲存備註。".to_string());
+        let (path, note) = (shown.item.path.clone(), shown.note.text.clone());
+        if self.hover.notes.is_none() {
+            self.hover.notes = NoteKeeper::start();
+        }
+        let handed = self.hover.notes.as_ref().is_some_and(|notes| notes.typed.send((path.clone(), note)).is_ok());
+        if !handed {
+            // Nothing keeps them: said under the note, as a note that could not be kept is.
+            self.hover.notes = None;
+            self.note_kept(&path, true);
+        }
+    }
+
+    /// Notes kept since the last frame: one that could not be is said so under it, and one
+    /// kept after that takes the saying away.
+    fn take_kept_notes(&mut self) {
+        let kept: Vec<(PathBuf, bool)> =
+            self.hover.notes.as_ref().map(|notes| notes.kept.try_iter().collect()).unwrap_or_default();
+        for (path, failed) in kept {
+            self.note_kept(&path, failed);
+        }
+    }
+
+    fn note_kept(&mut self, path: &std::path::Path, failed: bool) {
+        if let Some(shown) = self.hover.shown.as_mut().filter(|shown| shown.item.path == path) {
+            shown.note.error = failed.then(|| "無法儲存備註。".to_string());
+        }
     }
 }
 

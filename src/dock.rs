@@ -351,6 +351,18 @@ impl Tile {
             Tile::Separator(_) | Tile::Media(_) => None,
         }
     }
+
+    /// What dragging it moves, and whether letting that go away from the Dock takes it
+    /// off: an application, or a kept folder. Any other tile stays where it is.
+    fn dragged(&self) -> Option<(Dragged, bool)> {
+        match self {
+            Tile::App { app_id, icon, kept, .. } => {
+                Some((Dragged::App { app_id: app_id.clone(), icon: icon.clone() }, *kept))
+            }
+            Tile::Stack { index, path, .. } => Some((Dragged::Stack { index: *index, path: path.clone() }, true)),
+            _ => None,
+        }
+    }
 }
 
 /// What the Dock's menu for an application does.
@@ -759,6 +771,44 @@ pub(crate) fn paint_pane(cr: &Context, width: f64, height: f64, radius: f64, dar
 
 /// How much bigger an icon is drawn `t` of the way to where the pointer stops making it
 /// grow, `most` at the pointer: a smooth bump, as the Mac's Dock has.
+/// Whether the pointer went far enough from where a button went down to be dragging.
+fn dragged_far(from: Point<f64, Logical>, to: Point<f64, Logical>) -> bool {
+    (to.x - from.x).hypot(to.y - from.y) > DRAG_THRESHOLD
+}
+
+/// The art's size once the line between the icons, taken at `start_y` with the art at
+/// `start`, is dragged to `y` in the turned output. The line stays under the pointer: the
+/// Dock is as tall as its art times its height over its art.
+fn resized_art(start: i32, start_y: f64, y: f64) -> i32 {
+    let s = Sizes::of(start);
+    let grown = (start_y - y) * f64::from(s.art) / f64::from(s.height);
+    (start + grown.round() as i32).clamp(MIN_ART, MAX_ART)
+}
+
+/// The first of the tiles, each where it is drawn and how much it is enlarged, that `x` is
+/// on: on the tile itself or the half of the gap on either side of it. One not drawn is none.
+fn tile_under(
+    x: f64,
+    gap: i32,
+    tiles: impl IntoIterator<Item = Option<(Rectangle<i32, Logical>, f64)>>,
+) -> Option<usize> {
+    tiles.into_iter().position(|tile| {
+        tile.is_some_and(|(rect, zoom)| {
+            let half_gap = f64::from(gap) * zoom / 2.0;
+            x >= f64::from(rect.loc.x) - half_gap && x < f64::from(rect.loc.x + rect.size.w) + half_gap
+        })
+    })
+}
+
+/// What is kept once a dragged one is let go: the `others` with it at `slot` among them, or
+/// last where there are fewer, and without it when it was let go away from the Dock.
+fn kept_after<T>(mut others: Vec<T>, dragged: T, slot: Option<usize>) -> Vec<T> {
+    if let Some(slot) = slot {
+        others.insert(slot.min(others.len()), dragged);
+    }
+    others
+}
+
 fn magnification(t: f64, most: f64) -> f64 {
     if t >= 1.0 {
         return 1.0;
@@ -2847,15 +2897,9 @@ impl Nekoland {
         if !self.dock_area()?.to_f64().contains(pos) {
             return None;
         }
-        (0..self.dock.tiles.len()).find(|&index| {
-            let (Some(rect), Some(motion)) = (self.turned_tile_rect(index), self.dock.motions.get(index))
-            else {
-                return false;
-            };
-            let half_gap = f64::from(self.dock_sizes().gap) * motion.zoom / 2.0;
-            pos.x >= f64::from(rect.loc.x) - half_gap
-                && pos.x < f64::from(rect.loc.x + rect.size.w) + half_gap
-        })
+        let drawn = (0..self.dock.tiles.len())
+            .map(|index| Some((self.turned_tile_rect(index)?, self.dock.motions.get(index)?.zoom)));
+        tile_under(pos.x, self.dock_sizes().gap, drawn)
     }
 
     /// The pointer moved: the icon under it lifts and is named, a press far enough becomes
@@ -2876,16 +2920,13 @@ impl Nekoland {
             }
         }
         if let Some((_, from, ..)) = &self.dock.stack_press {
-            if (pos.x - from.x).hypot(pos.y - from.y) > DRAG_THRESHOLD {
+            if dragged_far(*from, pos) {
                 self.drag_out_of_stack();
                 return;
             }
         }
         if let (Some((start_y, start)), Some(frame)) = (self.dock.resizing, self.dock_frame()) {
-            // The line stays under the pointer: the Dock is as tall as its art times this.
-            let s = Sizes::of(start);
-            let grown = (start_y - frame.point(pos).y) * f64::from(s.art) / f64::from(s.height);
-            self.config.dock_size = (start + grown.round() as i32).clamp(MIN_ART, MAX_ART);
+            self.config.dock_size = resized_art(start, start_y, frame.point(pos).y);
             return;
         }
         let on_divider = self.dock_shown() && self.menu_bar.menu().is_none() && self.dock_divider_at(pos);
@@ -2912,27 +2953,10 @@ impl Nekoland {
         let Some(press) = &self.dock.press else {
             return;
         };
-        let moved = (pos.x - press.start.x).hypot(pos.y - press.start.y) > DRAG_THRESHOLD;
-        let what = match &press.tile {
-            Tile::App {
-                app_id, icon, kept, ..
-            } => Some((
-                Dragged::App {
-                    app_id: app_id.clone(),
-                    icon: icon.clone(),
-                },
-                *kept,
-            )),
-            Tile::Stack { index, path, .. } => Some((
-                Dragged::Stack {
-                    index: *index,
-                    path: path.clone(),
-                },
-                true,
-            )),
-            _ => None,
-        };
-        if let (true, Some((what, kept))) = (moved, what) {
+        if !dragged_far(press.start, pos) {
+            return;
+        }
+        if let Some((what, kept)) = press.tile.dragged() {
             let grab = self
                 .dock
                 .tiles
@@ -3327,27 +3351,23 @@ impl Nekoland {
         }
         match drag.what {
             Dragged::App { app_id, .. } => {
-                let mut kept: Vec<String> = self
+                let others: Vec<String> = self
                     .config
                     .dock
                     .iter()
                     .filter(|kept| !kept.eq_ignore_ascii_case(&app_id))
                     .cloned()
                     .collect();
-                if let Some(slot) = drag.slot {
-                    kept.insert(slot.min(kept.len()), app_id);
-                }
+                let kept = kept_after(others, app_id, drag.slot);
                 if kept != self.config.dock {
                     self.config.dock = kept;
                     config::save_dock(&self.config.dock);
                 }
             }
             Dragged::Stack { index, .. } if index < self.config.stacks.len() => {
-                let mut stacks = self.config.stacks.clone();
-                let stack = stacks.remove(index);
-                if let Some(slot) = drag.slot {
-                    stacks.insert(slot.min(stacks.len()), stack);
-                }
+                let mut others = self.config.stacks.clone();
+                let stack = others.remove(index);
+                let stacks = kept_after(others, stack, drag.slot);
                 if stacks != self.config.stacks {
                     self.config.stacks = stacks;
                     config::save_stacks(&self.config.stacks);
@@ -4836,6 +4856,67 @@ mod tests {
         assert_eq!(magnification(1.0, 1.6), 1.0);
         assert_eq!(magnification(3.0, 1.6), 1.0);
         assert!(magnification(0.2, 2.0) > magnification(0.4, 2.0));
+    }
+
+    #[test]
+    fn the_pointer_is_on_a_tile_or_half_the_gap_beside_it() {
+        let tile = |x: i32| Some((Rectangle::new((x, 0).into(), (40, 40).into()), 1.0));
+        // Two tiles 12 apart, and one between them not drawn.
+        let tiles = [tile(12), None, tile(64)];
+        assert_eq!(tile_under(5.9, 12, tiles), None);
+        assert_eq!(tile_under(6.0, 12, tiles), Some(0));
+        assert_eq!(tile_under(57.9, 12, tiles), Some(0));
+        assert_eq!(tile_under(58.0, 12, tiles), Some(2));
+        assert_eq!(tile_under(110.0, 12, tiles), None);
+        // Enlarged, the gap beside it is as much wider.
+        assert_eq!(tile_under(0.5, 12, [Some((Rectangle::new((12, 0).into(), (40, 40).into()), 2.0))]), Some(0));
+    }
+
+    #[test]
+    fn the_line_between_the_icons_is_dragged_for_the_docks_size() {
+        let height = f64::from(Sizes::of(ART).height);
+        assert_eq!(resized_art(ART, 500.0, 500.0), ART);
+        // Up by the Dock's height, it is twice as tall.
+        assert_eq!(resized_art(ART, 500.0, 500.0 - height), ART * 2);
+        assert_eq!(resized_art(ART, 500.0, 0.0), MAX_ART);
+        assert_eq!(resized_art(ART, 500.0, 900.0), MIN_ART);
+    }
+
+    #[test]
+    fn a_press_becomes_a_drag_past_a_few_points() {
+        let from = Point::from((100.0, 100.0));
+        assert!(!dragged_far(from, (104.0, 104.0).into()));
+        assert!(dragged_far(from, (105.0, 105.0).into()));
+    }
+
+    #[test]
+    fn applications_and_folders_are_dragged_and_nothing_else() {
+        let app = |kept| Tile::App {
+            app_id: "org.gnome.Nautilus".into(),
+            name: "檔案".into(),
+            icon: None,
+            running: true,
+            active: false,
+            kept,
+            badge: None,
+            progress: None,
+            urgent: None,
+        };
+        // One only running is not taken off the Dock by being let go away from it.
+        assert!(matches!(app(false).dragged(), Some((Dragged::App { app_id, .. }, false)) if app_id == "org.gnome.Nautilus"));
+        assert!(matches!(app(true).dragged(), Some((Dragged::App { .. }, true))));
+        assert!(Tile::Apps.dragged().is_none());
+        assert!(Tile::Trash { full: false }.dragged().is_none());
+        assert!(Tile::Separator("running").dragged().is_none());
+    }
+
+    #[test]
+    fn a_dragged_one_is_kept_where_it_is_let_go() {
+        assert_eq!(kept_after(vec!["a", "b"], "c", Some(1)), ["a", "c", "b"]);
+        // Past the last of them, it is the last.
+        assert_eq!(kept_after(vec!["a", "b"], "c", Some(9)), ["a", "b", "c"]);
+        // Let go away from the Dock, it is kept no more.
+        assert_eq!(kept_after(vec!["a", "b"], "c", None), ["a", "b"]);
     }
 
     #[test]
