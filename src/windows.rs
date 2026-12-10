@@ -573,14 +573,24 @@ impl Nekoland {
         let free = matches!(placement_of(window), Placement::Free | Placement::Arranged);
         if let Some(area) = self.usable_area().filter(|_| free) {
             let app_id = app_id(window);
-            let x = if app_id == SHOT_THUMBNAIL_APP_ID {
+            // The launcher opens where it was last dragged to, kept on the screen.
+            let dragged = self.launcher_place.filter(|_| app_id == LAUNCHER_APP_ID).map(|place| {
+                let x = place.x.clamp(area.loc.x, area.loc.x + (area.size.w - size.w).max(0));
+                let y = place.y.clamp(area.loc.y, area.loc.y + (area.size.h - size.h).max(0));
+                (x, y)
+            });
+            let x = if let Some((x, _)) = dragged {
+                x
+            } else if app_id == SHOT_THUMBNAIL_APP_ID {
                 area.loc.x + (area.size.w - size.w - SHOT_THUMBNAIL_GAP).max(0)
             } else {
                 area.loc.x + (area.size.w - size.w).max(0) / 2
             };
             // The launcher opens down from a fifth of the way, as its results come; the
             // on-screen keyboard sits at the bottom, over the Dock.
-            let y = if app_id == LAUNCHER_APP_ID {
+            let y = if let Some((_, y)) = dragged {
+                y
+            } else if app_id == LAUNCHER_APP_ID {
                 area.loc.y + area.size.h / 5
             } else if app_id == KEYBOARD_APP_ID {
                 area.loc.y + (area.size.h - size.h - KEYBOARD_GAP).max(0)
@@ -600,6 +610,21 @@ impl Nekoland {
         }
         self.focus_window(window);
         self.motion_open(window);
+    }
+
+    /// The launcher grows down as its results come: one dragged low is lifted, so that its
+    /// bottom stays above the Dock, unless it is being dragged.
+    pub fn keep_launcher_on_screen(&mut self, window: &Window) {
+        if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) || app_id(window) != LAUNCHER_APP_ID {
+            return;
+        }
+        let (Some(area), Some(at)) = (self.usable_area(), self.space.element_location(window)) else {
+            return;
+        };
+        let lowest = (area.loc.y + area.size.h - window.geometry().size.h).max(area.loc.y);
+        if at.y > lowest {
+            self.space.map_element(window.clone(), (at.x, lowest), false);
+        }
     }
 
     fn remember_place(&self, window: &Window) {
@@ -1126,7 +1151,8 @@ impl Nekoland {
     }
 
     fn snap_target(&self, window: &Window, pos: Point<f64, Logical>) -> Option<SnapTarget> {
-        if !self.config.edge_tiling {
+        // The launcher is dragged to where it opens next, never into a half.
+        if !self.config.edge_tiling || app_id(window) == LAUNCHER_APP_ID {
             return None;
         }
         let output = self.output_at(pos)?;
@@ -1148,6 +1174,9 @@ impl Nekoland {
 
     /// Puts a dragged window where its preview showed, when it was let go of over one.
     pub fn drop_dragged(&mut self, window: &Window) {
+        if app_id(window) == LAUNCHER_APP_ID {
+            self.launcher_place = self.space.element_location(window);
+        }
         let vacated = self.snap.vacated.take();
         if let Some(target) = self.snap.target.take().filter(|target| &target.window == window) {
             self.arrange_window(window, target.command, false);

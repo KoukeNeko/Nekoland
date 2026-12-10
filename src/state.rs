@@ -164,6 +164,9 @@ pub struct Nekoland {
     pub stream_mode: Option<((u16, u16), Option<u32>)>,
     /// Where the window being dragged goes if it is let go of now.
     pub snap: crate::windows::SnapPreview,
+    /// Where the launcher was last dragged to, which it opens at again, as Spotlight does.
+    // shortcut: kept while the session lasts; write it down once it should outlive a restart.
+    pub launcher_place: Option<smithay::utils::Point<i32, smithay::utils::Logical>>,
     pub overview: Option<Overview>,
     /// The applications' icons and names, drawn once and kept from one showing to the next.
     pub app_stock: crate::appgrid::Stock,
@@ -347,6 +350,7 @@ impl Nekoland {
             connected_outputs: Vec::new(),
             stream_mode: None,
             snap: Default::default(),
+            launcher_place: None,
             overview: None,
             app_stock: Default::default(),
             motion: Default::default(),

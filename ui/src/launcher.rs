@@ -2004,6 +2004,29 @@ impl State {
     }
 }
 
+/// The launcher dragged by its field or footer, and a file found dragged out of it.
+fn drags(launcher: &Launcher, state: &Rc<RefCell<State>>) {
+    let dragging = state.clone();
+    launcher.on_drag_out(move |index| {
+        let state = dragging.borrow();
+        let found = usize::try_from(index).ok().and_then(|index| state.found.get(index));
+        if let Some(Target::File(path)) = found.map(|found| &found.target) {
+            // The compositor drags it from here, and closes the launcher as it goes.
+            let _ = msg(&format!("drag-files\n{}", path.display()));
+        }
+    });
+    let dragged = launcher.as_weak();
+    launcher.on_start_drag(move || {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(launcher) = dragged.upgrade() {
+            // The compositor moves it from here, with the button that was pressed.
+            let _ = launcher.window().with_winit_window(|window| {
+                window.drag_window().inspect_err(|err| eprintln!("drag: {err}"))
+            });
+        }
+    });
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.iter().any(|argument| argument == "--remember-clipboard") {
@@ -2063,6 +2086,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     launcher.on_recall(move || recalling.borrow_mut().recall());
     let scoping = state.clone();
     launcher.on_scope(move |index| usize::try_from(index).is_ok_and(|index| scoping.borrow_mut().scope(index)));
+    drags(&launcher, &state);
     on!(on_back, |state| state.back());
     on!(on_save_form, |state| state.save_form());
     on!(on_refresh, |state| {

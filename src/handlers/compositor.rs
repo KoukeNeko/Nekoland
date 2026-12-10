@@ -98,6 +98,7 @@ impl CompositorHandler for Nekoland {
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
                 self.place_new_window(&window);
+                self.keep_launcher_on_screen(&window);
             }
         };
 

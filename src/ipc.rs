@@ -384,6 +384,10 @@ fn run_settings(state: &mut crate::Nekoland, message: &str) -> Option<String> {
         preview if preview.starts_with("hover preview ") => {
             return state.hover_preview(&preview["hover preview ".len()..]);
         }
+        // `drag-files` and a path a line: the launcher's file pressed and moved, dragged out.
+        drag if drag.starts_with("drag-files\n") => {
+            state.drag_out_of_launcher(drag.lines().skip(1).map(std::path::PathBuf::from).collect());
+        }
         // The windows `after-launcher focus` can switch to, one a line: application ID,
         // a tab, and title.
         "windows" => {

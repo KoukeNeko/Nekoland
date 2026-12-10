@@ -199,6 +199,10 @@ export component Launcher inherits Window {
     callback recall() -> bool;
     // Tab on a row that can be searched within opens it to type into; false when Tab moves.
     callback scope(int) -> bool;
+    // Pressed on the field's or the footer's empty part: the window is dragged from there.
+    callback start-drag();
+    // A row pressed and moved: a file there is dragged out, to be copied where it is let go.
+    callback drag-out(int);
     callback focus-field();
     focus-field => { field.focus(); }
 
@@ -378,6 +382,18 @@ export component Launcher inherits Window {
 
     Rectangle {
         clip: true;
+
+        // Spotlight's window is dragged by what around its field holds nothing else, and goes
+        // there again next time; what is on top, the field among it, takes its own clicks.
+        TouchArea {
+            y: 0;
+            height: root.field-height;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.start-drag();
+                }
+            }
+        }
 
         // The search field, after the view it searches.
         HorizontalLayout {
@@ -757,8 +773,22 @@ export component Launcher inherits Window {
                 }
 
                 touch := TouchArea {
+                    // A file pressed and moved is dragged out of the panel, as Spotlight's.
+                    property <bool> dragged-out;
                     enabled: item.kind != "header";
                     mouse-cursor: pointer;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down {
+                            self.dragged-out = false;
+                        }
+                    }
+                    moved => {
+                        if self.pressed && !self.dragged-out
+                            && (Math.abs(self.mouse-x - self.pressed-x) > 6px || Math.abs(self.mouse-y - self.pressed-y) > 6px) {
+                            self.dragged-out = true;
+                            root.drag-out(index);
+                        }
+                    }
                     clicked => {
                         if root.current == index {
                             root.activate(index);
@@ -928,6 +958,13 @@ export component Launcher inherits Window {
                 y: 0;
                 height: 1px;
                 background: Theme.ink.with-alpha(0.1);
+            }
+            TouchArea {
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        root.start-drag();
+                    }
+                }
             }
             HorizontalLayout {
                 padding-left: root.edge;

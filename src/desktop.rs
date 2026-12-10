@@ -806,7 +806,7 @@ impl Nekoland {
         let picture = icon
             .and_then(|(_, icon)| draw_dragged(icon, paths.len()))
             .map(|picture| (picture, icon_at - press.from.to_i32_round()));
-        self.start_file_drag(paths, picture, press.from, press.serial);
+        self.start_file_drag(paths, picture, press.from, press.serial, false);
         self.desktop.drag_from = Some(press.from);
     }
 
@@ -819,17 +819,47 @@ impl Nekoland {
         let picture = (self.desktop.icons.iter())
             .find(|(item, _)| item.path == path)
             .and_then(|(_, icon)| dragged_alone(icon, Point::default()));
-        self.start_file_drag(vec![path], picture, from, serial);
+        self.start_file_drag(vec![path], picture, from, serial, false);
+    }
+
+    /// A file found by the launcher, pressed and moved there: dragged out of it as Spotlight's
+    /// are, and copied wherever it is let go of. Only while the launcher holds the left button
+    /// down, so that nothing else can start a drag of files.
+    pub(crate) fn drag_out_of_launcher(&mut self, paths: Vec<PathBuf>) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let held = pointer.grab_start_data().is_some_and(|start| {
+            start.button == BUTTON_LEFT
+                && start.focus.as_ref().is_some_and(|(surface, _)| {
+                    self.window_for_surface(surface)
+                        .is_some_and(|window| crate::windows::app_id(&window) == crate::windows::LAUNCHER_APP_ID)
+                })
+        });
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_absolute() && path.exists()).collect();
+        if !held || paths.is_empty() {
+            return;
+        }
+        let from = pointer.current_location();
+        let picture = stacks::icon_names_now(&paths[0])
+            .iter()
+            .find_map(|name| text::named_icon(name, "", ICON, (1.0, 1.0, 1.0)))
+            .and_then(|icon| draw_dragged(&icon, paths.len()))
+            .map(|picture| (picture, Point::from((-ICON / 2, -ICON / 2))));
+        self.start_file_drag(paths, picture, from, smithay::utils::SERIAL_COUNTER.next_serial(), true);
+        // The launcher is for the moment it was asked for, and goes as the drag starts.
+        self.close_launcher_unless(None);
     }
 
     /// Drags `paths` as files from `from`, with `picture` under the pointer, for a window,
-    /// the Dock or the desktop to take where they are let go of.
+    /// the Dock or the desktop to take where they are let go of; only copied, when `copy`.
     pub(crate) fn start_file_drag(
         &mut self,
         paths: Vec<PathBuf>,
         picture: Option<(Picture, Point<i32, Logical>)>,
         from: Point<f64, Logical>,
         serial: Serial,
+        copy: bool,
     ) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
@@ -847,7 +877,8 @@ impl Nekoland {
         self.desktop.drag_picture = picture.map(|(picture, offset)| (Dragged::Drawn(picture), offset));
         self.desktop.dragging = true;
         self.dock_files_dragged(paths.clone());
-        let grab = DnDGrab::new_pointer(&self.display_handle, start, DesktopDrag(paths), self.seat.clone());
+        self.dock_copy_only(copy);
+        let grab = DnDGrab::new_pointer(&self.display_handle, start, DesktopDrag(paths, copy), self.seat.clone());
         pointer.set_grab(self, grab, serial, Focus::Clear);
     }
 
@@ -1654,8 +1685,9 @@ fn paint_look_details(
 
 /// Writes files copied or dragged off the desktop in the form `mime_type` asks for, on a
 /// thread: the program reads it when it gets to its socket.
-/// Files dragged off the desktop, as a window that they are dropped on asks for them.
-struct DesktopDrag(Vec<PathBuf>);
+/// Files dragged off the desktop, as a window that they are dropped on asks for them; only
+/// copied, when the second is true.
+struct DesktopDrag(Vec<PathBuf>, bool);
 
 impl IsAlive for DesktopDrag {
     fn alive(&self) -> bool {
@@ -1667,7 +1699,11 @@ impl Source for DesktopDrag {
     fn metadata(&self) -> Option<SourceMetadata> {
         Some(SourceMetadata {
             mime_types: vec![URI_LIST.to_string()],
-            dnd_actions: [DndAction::Copy, DndAction::Move].into_iter().collect(),
+            dnd_actions: if self.1 {
+                std::iter::once(DndAction::Copy).collect()
+            } else {
+                [DndAction::Copy, DndAction::Move].into_iter().collect()
+            },
         })
     }
 

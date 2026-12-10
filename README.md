@@ -374,7 +374,10 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   their Chinese names), and `/` alone lists them. Tab on what can be searched within, as
   Spotlight's Tab after an app's name, opens it to type into: 剪貼簿 then Tab searches the
   clipboard's history, a kind from `/` narrows to it; elsewhere Tab moves down the list as
-  before. Files are found by what they say too,
+  before. Dragged by its field or its footer, the launcher opens where it was left until
+  the session ends, lifted while its results would reach under the Dock; a file found
+  dragged out of it is copied where it is dropped, onto the desktop, a folder in the Dock
+  or a window. Files are found by what they say too,
   from the index LocalSearch keeps of the home folder (Nautilus's, started with the
   session): under 檔案內容, with the words around what was typed, and within a kind, as
   `/pdf invoice`. Spotlight's field keywords narrow it as well: `name:`, `contains:`,

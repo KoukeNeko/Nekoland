@@ -4371,7 +4371,7 @@ impl Nekoland {
             .and_then(|item| self.file_icon(&item, dark))
             .and_then(|icon| crate::desktop::dragged_alone(&icon, (middle - from).to_i32_round()));
         self.put_stack_away(stack);
-        self.start_file_drag(vec![path], picture, from, serial);
+        self.start_file_drag(vec![path], picture, from, serial, false);
     }
 
     /// A file manager started dragging: what it drags is asked for at once, as a list of
@@ -4475,6 +4475,11 @@ impl Nekoland {
     /// of copies.
     pub(crate) fn copying(&self) -> bool {
         self.modifiers().ctrl || self.dock.copy_only
+    }
+
+    /// Nekoland's own drag lets go only of copies, as the launcher's.
+    pub(crate) fn dock_copy_only(&mut self, copy: bool) {
+        self.dock.copy_only = copy;
     }
 
     pub(crate) fn dock_drag_ended(&mut self) {
