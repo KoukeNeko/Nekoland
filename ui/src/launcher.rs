@@ -477,11 +477,45 @@ fn parse_suggestions(answer: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What a word means, for the root's 字典 group.
-/// shortcut: no dictionary yet, so nothing is defined; a source (dictd's WordNet, or one
-/// online) goes here, and the group, its preview and its action already show what it gives.
-fn define(_word: &str) -> Option<String> {
-    None
+/// What an English word means, for the root's 字典 group, from WordNet on this computer
+/// (Ubuntu's `wordnet`): `wn` takes a few milliseconds, so it is asked as each key is typed.
+fn define(word: &str) -> Option<String> {
+    // A word, never an option to `wn`; one letter alone is a letter of the alphabet.
+    let wordlike = word.starts_with(|c: char| c.is_ascii_alphabetic())
+        && word.chars().all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'');
+    if word.len() < 2 || !wordlike {
+        return None;
+    }
+    let output = std::process::Command::new("wn").args([word, "-over"]).output().ok()?;
+    read_overview(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `wn WORD -over`'s senses, under each part of speech, numbered as it numbers them.
+fn read_overview(text: &str) -> Option<String> {
+    let mut meaning = String::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Overview of ") {
+            let part = match rest.split_whitespace().next() {
+                Some("noun") => "名詞",
+                Some("verb") => "動詞",
+                Some("adj") => "形容詞",
+                Some("adv") => "副詞",
+                other => other.unwrap_or_default(),
+            };
+            if !meaning.is_empty() {
+                meaning.push('\n');
+            }
+            meaning.push_str(part);
+            meaning.push('\n');
+        } else if let Some((number, sense)) = line.split_once(". ") {
+            // "2. guy, cat, hombre -- (an informal term for a youth or man; "a nice guy")"
+            let gloss = sense.split_once(" -- (").map(|(_, gloss)| gloss.strip_suffix(')').unwrap_or(gloss));
+            if let Some(gloss) = gloss.filter(|_| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())) {
+                meaning.push_str(&format!("{number}. {gloss}\n"));
+            }
+        }
+    }
+    (!meaning.is_empty()).then(|| meaning.trim_end().to_string())
 }
 
 impl State {
@@ -770,7 +804,7 @@ impl State {
                 found.push(Found::header("字典"));
                 found.push(
                     Found::new(word, Target::Definition(meaning.clone()))
-                        .subtitle(first_line(&meaning))
+                        .subtitle(meaning.lines().find_map(|line| line.strip_prefix("1. ")).unwrap_or_default())
                         .icon(Some("accessories-dictionary".into()))
                         .accessory("字典"),
                 );
@@ -2155,6 +2189,25 @@ mod tests {
         assert_eq!(parse_suggestions(answer), ["cat", "cats", "cat food"]);
         assert!(parse_suggestions("<html>").is_empty());
         assert!(parse_suggestions("[]").is_empty());
+    }
+
+    #[test]
+    fn wordnet_senses_are_read_under_their_parts_of_speech() {
+        let overview = "\nOverview of noun cat\n\nThe noun cat has 2 senses (first 1 from tagged texts)\n  \n\
+            1. (18) cat, true cat -- (feline mammal usually having thick soft fur)\n\
+            2. guy, cat, hombre -- (an informal term for a youth or man; \"a nice guy\")\n\n\
+            Overview of verb cat\n\nThe verb cat has 1 sense (no senses from tagged texts)\n\
+            1. cat -- (beat with a cat-o'-nine-tails)\n";
+        assert_eq!(
+            read_overview(overview).as_deref(),
+            Some(
+                "名詞\n1. feline mammal usually having thick soft fur\n\
+                 2. an informal term for a youth or man; \"a nice guy\"\n\n動詞\n1. beat with a cat-o'-nine-tails"
+            )
+        );
+        assert_eq!(read_overview(""), None);
+        assert_eq!(define("-help"), None);
+        assert_eq!(define("貓"), None);
     }
 
     #[test]

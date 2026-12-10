@@ -393,8 +393,9 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   typing pauses, what was
   typed is sent to Google, as Spotlight sends it to Apple, and its suggestions are listed
   under Google 建議; Settings' 隱私 page, under Spotlight, and the command
-  開啟或關閉 Google 建議 stop or resume this, the command's preview saying which it is now. A 字典 group and its pane are there for definitions, with no
-  dictionary behind them yet. Beside the empty field, applications, files, commands and
+  開啟或關閉 Google 建議 stop or resume this, the command's preview saying which it is now. An English word typed is defined under
+  字典, as Spotlight defines it, from WordNet on the computer (`wn`, which `install.sh`
+  installs): its senses beside the list under each part of speech, Return copying them. Beside the empty field, applications, files, commands and
   the clipboard's history open with Ctrl+1 to 4, applications as a grid. Its
   commands lock, sleep, restart and shut down, toggle dark mode, put the window under it
   in a half, a quarter, a third, a fourth or a sixth of the screen, larger, smaller or against an edge, and open views of their own: clipboard
