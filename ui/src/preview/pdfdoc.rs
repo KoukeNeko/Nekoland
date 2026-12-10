@@ -208,7 +208,7 @@ fn qpdf(args: &[OsString]) -> Result<String, String> {
     if let Some(arg) = args.iter().find(|arg| arg.as_bytes().iter().any(|&byte| byte == b'\n' || byte == b'\r')) {
         return Err(format!("qpdf: {} 含有換行", arg.to_string_lossy()));
     }
-    let listed: Vec<u8> = args.iter().flat_map(|arg| arg.as_bytes().iter().copied().chain([b'\n'])).collect();
+    let listed: Vec<u8> = args.iter().flat_map(|arg| arg.as_bytes().iter().copied().chain(std::iter::once(b'\n'))).collect();
     let output = Command::new("qpdf")
         .arg("@-")
         // Nekoland's menus are for GTK programs; AppArmor would not let qpdf load them anyway.
