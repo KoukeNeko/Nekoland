@@ -187,12 +187,16 @@ impl XdgShellHandler for Nekoland {
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        let seat = Seat::from_resource(&seat).unwrap();
+        let Some(seat) = Seat::from_resource(&seat) else {
+            return;
+        };
 
         let wl_surface = surface.wl_surface();
 
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let pointer = seat.get_pointer().unwrap();
+            let Some(pointer) = seat.get_pointer() else {
+                return;
+            };
 
             // A window minimized or on another desktop while its title bar was held is not
             // in the space, and is left where it is.
@@ -223,12 +227,16 @@ impl XdgShellHandler for Nekoland {
         serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        let seat = Seat::from_resource(&seat).unwrap();
+        let Some(seat) = Seat::from_resource(&seat) else {
+            return;
+        };
 
         let wl_surface = surface.wl_surface();
 
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let pointer = seat.get_pointer().unwrap();
+            let Some(pointer) = seat.get_pointer() else {
+                return;
+            };
 
             // A window minimized or on another desktop while its title bar was held is not
             // in the space, and is left where it is.
@@ -266,7 +274,9 @@ impl XdgShellHandler for Nekoland {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        let seat: Seat<Self> = Seat::from_resource(&seat).unwrap();
+        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+            return;
+        };
         let popup = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&popup) else {
             return;
@@ -363,14 +373,18 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
             states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .initial_configure_sent
+                .map(|data| {
+                    data.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .initial_configure_sent
+                })
+                .unwrap_or(true)
         });
 
         if !initial_configure_sent {
-            window.toplevel().unwrap().send_configure();
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_configure();
+            }
         }
     }
 

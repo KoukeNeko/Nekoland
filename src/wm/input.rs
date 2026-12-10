@@ -132,7 +132,10 @@ impl Nekoland {
             self.lighting.key();
         }
 
-        self.seat.get_keyboard().unwrap().input::<(), _>(
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        keyboard.input::<(), _>(
             self,
             event.key_code(),
             key_state,
@@ -181,10 +184,11 @@ impl Nekoland {
                 }
                 let modifier = keysym.raw_syms().first().copied().and_then(StickyKeys::modifier);
                 if state.config.sticky_keys {
-                    let keyboard = state.seat.get_keyboard().unwrap();
-                    let alone = keyboard.pressed_keys().len() <= 1;
-                    if let Some(latched) = state.sticky.key(code, modifier, pressed, alone) {
-                        keyboard.set_latched_modifiers(state, &latched);
+                    if let Some(keyboard) = state.seat.get_keyboard() {
+                        let alone = keyboard.pressed_keys().len() <= 1;
+                        if let Some(latched) = state.sticky.key(code, modifier, pressed, alone) {
+                            keyboard.set_latched_modifiers(state, &latched);
+                        }
                     }
                 }
                 state.key_to_shortcuts(modifiers, &keysym, key_state, modifier, time)
@@ -192,8 +196,9 @@ impl Nekoland {
         );
         if std::mem::take(&mut self.sticky.release_after) {
             self.sticky.latched = [false; 4];
-            let keyboard = self.seat.get_keyboard().unwrap();
-            keyboard.set_latched_modifiers(self, &ModifiersState::default());
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                keyboard.set_latched_modifiers(self, &ModifiersState::default());
+            }
         }
     }
 
@@ -234,7 +239,9 @@ impl Nekoland {
                     if at.elapsed() < slow {
                         return FilterResult::Intercept(());
                     }
-                    let keyboard = self.seat.get_keyboard().unwrap();
+                    let Some(keyboard) = self.seat.get_keyboard() else {
+                        return FilterResult::Forward;
+                    };
                     keyboard.input_forward(self, code, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
                     return FilterResult::Forward;
                 }
@@ -267,7 +274,9 @@ impl Nekoland {
         if self.space.outputs().next().is_none() {
             return;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         let from = pointer.current_location();
         let held = self.pointer_held(&pointer, from);
         // A game looking around with the mouse has only the movement, not the pointer.
@@ -348,7 +357,9 @@ impl Nekoland {
 
         let serial = SERIAL_COUNTER.next_serial();
 
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
 
         if !locked {
             self.compositor_motion(pos);
@@ -377,7 +388,9 @@ impl Nekoland {
 
     /// `button` pressed or let go at `time`, as a mouse's or by fingers dragging on the touchpad.
     pub(crate) fn press_button(&mut self, button: u32, button_state: ButtonState, time: u32, locked: bool) {
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         let serial = SERIAL_COUNTER.next_serial();
 
         if locked {
@@ -448,7 +461,9 @@ impl Nekoland {
         if self.edge_scroll(fingers, horizontal_amount, vertical_amount, event.time_msec()) {
             return;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         if !locked
             && (self.notification_center_scroll(pointer.current_location(), vertical_amount)
                 || self.stats_scroll(pointer.current_location(), vertical_amount)
@@ -564,7 +579,9 @@ impl Nekoland {
 
     /// Gives the keyboard to what was clicked, and starts moving a window dragged with Super held.
     fn pointer_pressed(&mut self, button: u32, serial: Serial) {
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         let pos = pointer.current_location();
 
         // A menu or its submenu is an X11 popup; anywhere else closes a menu from the tray.

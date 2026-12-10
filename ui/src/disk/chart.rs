@@ -94,23 +94,48 @@ fn rings(radius: f64) -> (f64, f64) {
     (middle, (radius - middle) / RINGS as f64)
 }
 
-/// The wedge at `(x, y)` from the middle of a sunburst of `radius`, or None in the middle
-/// or outside it; `Some(None)` is the middle.
-// The middle is a third answer, which clicking takes as going up a folder.
-#[allow(clippy::option_option)]
-pub fn wedge_at(wedges: &[Wedge], radius: f64, x: f64, y: f64) -> Option<Option<&Wedge>> {
+/// Where a point lands on a sunburst chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit<T> {
+    Outside,
+    Center,
+    Item(T),
+}
+
+impl<T> Hit<T> {
+    pub fn item(self) -> Option<T> {
+        match self {
+            Self::Item(item) => Some(item),
+            Self::Outside | Self::Center => None,
+        }
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Hit<U> {
+        match self {
+            Self::Outside => Hit::Outside,
+            Self::Center => Hit::Center,
+            Self::Item(item) => Hit::Item(f(item)),
+        }
+    }
+}
+
+/// The wedge at `(x, y)` from the middle of a sunburst of `radius`, or `Hit::Center` / `Hit::Outside`.
+pub fn wedge_at(wedges: &[Wedge], radius: f64, x: f64, y: f64) -> Hit<&Wedge> {
     let distance = x.hypot(y);
     let (middle, thickness) = rings(radius);
     if distance <= middle {
-        return Some(None);
+        return Hit::Center;
     }
     if distance > radius {
-        return None;
+        return Hit::Outside;
     }
     let ring = ((distance - middle) / thickness) as usize + 1;
     // Clockwise from the top, as the wedges are laid out.
     let angle = (x.atan2(-y) + TAU) % TAU;
-    Some(wedges.iter().find(|wedge| wedge.ring == ring && wedge.start <= angle && angle < wedge.end))
+    wedges
+        .iter()
+        .find(|wedge| wedge.ring == ring && wedge.start <= angle && angle < wedge.end)
+        .map_or(Hit::Outside, Hit::Item)
 }
 
 /// The tiles of `focus` in a `width` by `height` treemap, each folder's inside it under a
@@ -368,11 +393,11 @@ mod tests {
         assert_eq!(find(4).hue, 1);
         // In the first ring, the top right is in a; the top left, past three quarters, in z;
         // the second ring there, in x.
-        assert_eq!(wedge_at(&wedges, 100.0, 30.0, -10.0).unwrap().unwrap().item, Item::Node(1));
-        assert_eq!(wedge_at(&wedges, 100.0, -30.0, -10.0).unwrap().unwrap().item, Item::Node(4));
-        assert_eq!(wedge_at(&wedges, 100.0, 50.0, -10.0).unwrap().unwrap().item, Item::Node(2));
-        assert_eq!(wedge_at(&wedges, 100.0, 1.0, 1.0), Some(None));
-        assert_eq!(wedge_at(&wedges, 100.0, 200.0, 0.0), None);
+        assert_eq!(wedge_at(&wedges, 100.0, 30.0, -10.0).item().unwrap().item, Item::Node(1));
+        assert_eq!(wedge_at(&wedges, 100.0, -30.0, -10.0).item().unwrap().item, Item::Node(4));
+        assert_eq!(wedge_at(&wedges, 100.0, 50.0, -10.0).item().unwrap().item, Item::Node(2));
+        assert_eq!(wedge_at(&wedges, 100.0, 1.0, 1.0), Hit::Center);
+        assert_eq!(wedge_at(&wedges, 100.0, 200.0, 0.0), Hit::Outside);
     }
 
     #[test]

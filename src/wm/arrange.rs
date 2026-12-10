@@ -536,6 +536,7 @@ pub fn seams(parts: &[Part]) -> Vec<Seam> {
                 let seam = match found {
                     Some(seam) => seam,
                     None => {
+                        let idx = seams.len();
                         seams.push(Seam {
                             upright,
                             at: end,
@@ -544,7 +545,7 @@ pub fn seams(parts: &[Part]) -> Vec<Seam> {
                             before: Vec::new(),
                             after: Vec::new(),
                         });
-                        seams.last_mut().unwrap()
+                        &mut seams[idx]
                     }
                 };
                 seam.from = seam.from.min(from);

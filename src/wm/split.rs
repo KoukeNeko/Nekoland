@@ -230,7 +230,9 @@ impl Nekoland {
             button,
             location: pos,
         };
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
         pointer.set_grab(self, DividerGrab::new(start), serial, Focus::Clear);
         true
     }

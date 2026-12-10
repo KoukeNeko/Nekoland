@@ -241,7 +241,9 @@ impl Nekoland {
         } else if ours.iter().any(|gesture| config.swipe_takes(*gesture, fingers)) {
             Swipe::Undecided(Point::default())
         } else {
-            let pointer = self.seat.get_pointer().unwrap();
+            let Some(pointer) = self.seat.get_pointer() else {
+                return;
+            };
             pointer.gesture_swipe_begin(
                 self,
                 &GestureSwipeBeginEvent {
@@ -263,7 +265,9 @@ impl Nekoland {
             return;
         };
         if let Swipe::Forwarded = swipe {
-            let pointer = self.seat.get_pointer().unwrap();
+            let Some(pointer) = self.seat.get_pointer() else {
+                return;
+            };
             pointer.gesture_swipe_update(self, &SwipeUpdate { time, delta: event.delta() });
         } else if let Swipe::Drag = swipe {
             // As far as one finger would take the pointer, at the speed set.
@@ -383,7 +387,9 @@ impl Nekoland {
                 }
             }
             Swipe::Forwarded => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
                 pointer.gesture_swipe_end(
                     self,
                     &GestureSwipeEndEvent {
@@ -498,7 +504,9 @@ impl Nekoland {
         } else if ours {
             Some(Pinch::Undecided)
         } else {
-            let pointer = self.seat.get_pointer().unwrap();
+            let Some(pointer) = self.seat.get_pointer() else {
+                return;
+            };
             pointer.gesture_pinch_begin(
                 self,
                 &GesturePinchBeginEvent {
@@ -534,7 +542,9 @@ impl Nekoland {
                 self.move_held_aside(aside);
             }
             Some(Pinch::Forwarded) => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
                 pointer.gesture_pinch_update(
                     self,
                     &PinchUpdate {
@@ -613,7 +623,9 @@ impl Nekoland {
         let time = event.time_msec();
         match self.gestures.pinch.take() {
             Some(Pinch::Forwarded) => {
-                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pointer) = self.seat.get_pointer() else {
+                    return;
+                };
                 pointer.gesture_pinch_end(
                     self,
                     &GesturePinchEndEvent {
@@ -646,7 +658,9 @@ impl Nekoland {
         if locked {
             return;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         pointer.gesture_hold_begin(
             self,
             &GestureHoldBeginEvent {
@@ -661,7 +675,9 @@ impl Nekoland {
         if !std::mem::take(&mut self.gestures.hold) {
             return;
         }
-        let pointer = self.seat.get_pointer().unwrap();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
         pointer.gesture_hold_end(
             self,
             &GestureHoldEndEvent {

@@ -370,7 +370,7 @@ impl Window {
         let found = me.clone();
         motion.connect_motion(move |_, x, y| {
             if let Some(win) = found() {
-                let item = win.item_at(x, y).flatten();
+                let item = win.item_at(x, y).item();
                 if item != win.hovered.get() {
                     win.hovered.set(item);
                     win.chart.queue_draw();
@@ -395,13 +395,13 @@ impl Window {
             let secondary = gesture.current_button() == gdk::BUTTON_SECONDARY;
             match at {
                 // The middle of a sunburst goes up a folder.
-                Some(None) if !secondary => {
+                chart::Hit::Center if !secondary => {
                     let parent = win.tree.borrow().as_ref().and_then(|tree| tree.nodes[win.focus.get()].parent);
                     if let Some(parent) = parent {
                         win.go_to(parent);
                     }
                 }
-                Some(Some(Item::Node(id))) => {
+                chart::Hit::Item(Item::Node(id)) => {
                     win.choose(id);
                     if secondary {
                         if let Some((x, y)) = in_window(&win.chart, &win.window, x, y) {
@@ -921,17 +921,16 @@ impl Window {
         }
     }
 
-    /// What is under `(x, y)` on the chart: an item, the sunburst's middle as Some(None), or
-    /// None.
-    // The middle is a third answer only the sunburst has, as `chart::wedge_at` gives it.
-    #[allow(clippy::option_option)]
-    fn item_at(&self, x: f64, y: f64) -> Option<Option<Item>> {
+    /// What is under `(x, y)` on the chart: an item, the sunburst's middle, or outside.
+    fn item_at(&self, x: f64, y: f64) -> chart::Hit<Item> {
         let (width, height) = (self.chart.width() as f64, self.chart.height() as f64);
         if self.prefs.borrow().treemap {
-            return chart::tile_at(&self.tiles.borrow(), x, y).map(|tile| Some(tile.item));
+            return chart::tile_at(&self.tiles.borrow(), x, y)
+                .map_or(chart::Hit::Outside, |tile| chart::Hit::Item(tile.item));
         }
         let radius = width.min(height) / 2.0 - 8.0;
-        chart::wedge_at(&self.wedges.borrow(), radius, x - width / 2.0, y - height / 2.0).map(|wedge| wedge.map(|wedge| wedge.item))
+        chart::wedge_at(&self.wedges.borrow(), radius, x - width / 2.0, y - height / 2.0)
+            .map(|wedge| wedge.item)
     }
 
     fn draw(&self, area: &gtk::DrawingArea, cr: &gtk::cairo::Context, width: i32, height: i32) {

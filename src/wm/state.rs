@@ -278,7 +278,8 @@ impl Nekoland {
         let (delay, rate) = config.repeat();
         if let Err(err) = seat.add_keyboard(crate::config::xkb(&config.keyboard()), delay, rate) {
             tracing::warn!("keyboard layout {:?}: {err}", config.keyboard_layout);
-            seat.add_keyboard(Default::default(), delay, rate).unwrap();
+            seat.add_keyboard(Default::default(), delay, rate)
+                .expect("default XKB keymap");
         }
 
         // Notify clients that we have a pointer (mouse)
@@ -407,7 +408,8 @@ impl Nekoland {
         event_loop: &EventLoop<Nekoland>,
     ) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
-        let listening_socket = ListeningSocketSource::new_auto().unwrap();
+        let listening_socket =
+            ListeningSocketSource::new_auto().expect("Wayland listening socket");
 
         // Get the name of the listening socket.
         // Clients will connect to this socket.
@@ -420,10 +422,12 @@ impl Nekoland {
                 // Inside the callback, you should insert the client into the display.
                 //
                 // You may also associate some data with the client when inserting the client.
-                state
+                if let Err(err) = state
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
-                    .unwrap();
+                {
+                    tracing::warn!("wayland client: {err}");
+                }
             })
             .expect("Failed to init the wayland event source.");
 
@@ -433,13 +437,13 @@ impl Nekoland {
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
                     // Safety: we don't drop the display
-                    unsafe {
-                        display.get_mut().dispatch_clients(state).unwrap();
+                    if let Err(err) = unsafe { display.get_mut().dispatch_clients(state) } {
+                        tracing::warn!("dispatch clients: {err}");
                     }
                     Ok(PostAction::Continue)
                 },
             )
-            .unwrap();
+            .expect("Wayland display event source");
 
         socket_name
     }
@@ -720,13 +724,14 @@ impl Nekoland {
             crate::text::set_family(&self.config.font);
             self.app_stock.clear();
         }
-        let keyboard = self.seat.get_keyboard().unwrap();
-        let (delay, rate) = self.config.repeat();
-        keyboard.change_repeat_info(rate, delay);
-        let names = self.config.keyboard();
-        if names != old_keyboard {
-            if let Err(err) = keyboard.set_xkb_config(self, crate::config::xkb(&names)) {
-                tracing::warn!("keyboard layout {:?}: {err}", self.config.keyboard_layout);
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let (delay, rate) = self.config.repeat();
+            keyboard.change_repeat_info(rate, delay);
+            let names = self.config.keyboard();
+            if names != old_keyboard {
+                if let Err(err) = keyboard.set_xkb_config(self, crate::config::xkb(&names)) {
+                    tracing::warn!("keyboard layout {:?}: {err}", self.config.keyboard_layout);
+                }
             }
         }
         // Menus and the like take the glass's new look as they next open.
