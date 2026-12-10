@@ -146,7 +146,14 @@ type Row = (Target, adw::ActionRow, gtk::Label, gtk::Button);
 
 fn row(title: &str, target: Target) -> Row {
     let row = adw::ActionRow::builder().title(title).activatable(true).build();
-    let keys = gtk::Label::builder().css_classes(["dim-label"]).build();
+    // Several keys wrap onto lines of their own rather than squeeze the title into a column.
+    let keys = gtk::Label::builder()
+        .css_classes(["dim-label"])
+        .wrap(true)
+        .max_width_chars(30)
+        .xalign(1.0)
+        .justify(gtk::Justification::Right)
+        .build();
     let reset = gtk::Button::builder()
         .icon_name("edit-undo-symbolic")
         .tooltip_text("還原預設值")
