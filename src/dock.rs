@@ -41,6 +41,7 @@ use crate::{
     control::ease_out,
     dbus::LauncherUpdate,
     glass::Tier,
+    kept::Kept,
     media::{self, Card, CardPart, NowPlaying},
     menubar::{close, text_size, Command, Entry, Overlay, MENU_BAR_HEIGHT},
     stacks::{self, Fan, Grid, Item},
@@ -673,7 +674,8 @@ pub struct Dock {
     /// An icon let go off the Dock, fading away where it was let go.
     poof: Option<(Picture, Point<i32, Logical>, Instant)>,
     tag: Option<(bool, Picture)>,
-    pub(crate) icons: Vec<(String, i32, bool, Option<ImageSurface>)>,
+    /// By name, pixels across and theme.
+    pub(crate) icons: Kept<(String, i32, bool), Option<ImageSurface>, 400>,
     /// By icon, theme and picture scale.
     pub(crate) badges: Vec<(Option<String>, (bool, i32), Option<Picture>)>,
     pub(crate) drawn: Option<Drawn>,
@@ -698,7 +700,7 @@ pub struct Dock {
     /// not move its icon, as on the Mac.
     started: Vec<String>,
     /// Pictures of files and folders, by path, theme and picture scale.
-    pub(crate) file_icons: Vec<(PathBuf, (bool, i32), Option<ImageSurface>)>,
+    pub(crate) file_icons: Kept<(PathBuf, (bool, i32)), Option<ImageSurface>, 400>,
     /// The pictures being read for them on a thread, as a large photo would hold the screen.
     file_icon_reads: Vec<(PathBuf, (bool, i32), stacks::Reading)>,
     /// What a file manager is dragging, once it has said: the paths of the files.
@@ -1237,17 +1239,9 @@ impl Nekoland {
     /// A file's or folder's picture, kept for the next frame.
     fn file_icon(&mut self, item: &Item, dark: bool) -> Option<ImageSurface> {
         let look = (dark, text::picture_scale());
-        if let Some((.., icon)) = self
-            .dock
-            .file_icons
-            .iter()
-            .find(|(path, cached_look, _)| *path == item.path && *cached_look == look)
-        {
+        let key = (item.path.clone(), look);
+        if let Some(icon) = self.dock.file_icons.get(&key) {
             return icon.clone();
-        }
-        // shortcut: forgets every picture once there are many, rather than the oldest.
-        if self.dock.file_icons.len() > 400 {
-            self.dock.file_icons.clear();
         }
         // Its kind's icon until its picture is read.
         let waits = text::icon_waits();
@@ -1256,7 +1250,7 @@ impl Nekoland {
         if picture.is_none() && text::icon_waits() != waits {
             return icon;
         }
-        self.dock.file_icons.push((item.path.clone(), look, icon.clone()));
+        self.dock.file_icons.insert(key, icon.clone());
         if let Some(picture) = picture {
             let size = 64 * look.1;
             let read = stacks::read_on_a_thread(picture, Size::from((size, size)));
@@ -1282,10 +1276,8 @@ impl Nekoland {
             let Some(icon) = pixels.and_then(stacks::pixels_surface) else {
                 continue;
             };
-            for (known, known_dark, cached) in &mut self.dock.file_icons {
-                if *known == path && *known_dark == dark {
-                    *cached = Some(icon.clone());
-                }
+            if let Some(cached) = self.dock.file_icons.get(&(path, dark)) {
+                *cached = Some(icon);
             }
             self.dock.drawn = None;
             if let Some(stack) = self.dock.stack.as_mut() {
@@ -1545,25 +1537,15 @@ impl Nekoland {
             name.to_string()
         };
         // Kept by its pixels: what is shown enlarged is drawn denser, and wants its own.
-        let pixels = size * text::picture_scale();
-        if let Some((.., icon)) = self
-            .dock
-            .icons
-            .iter()
-            .find(|(cached, at, cached_dark, _)| *cached == key && *at == pixels && *cached_dark == dark)
-        {
+        let key = (key, size * text::picture_scale(), dark);
+        if let Some(icon) = self.dock.icons.get(&key) {
             return icon.clone();
-        }
-        // shortcut: forgets every icon once there are many, as sizes changed in Settings
-        // leave old ones behind, rather than the oldest.
-        if self.dock.icons.len() > 400 {
-            self.dock.icons.clear();
         }
         let waits = text::icon_waits();
         let icon =
             text::named_icon(name, "", (size * 3).max(96), ink(dark)).and_then(|icon| trimmed(icon, size));
         if text::icon_waits() == waits {
-            self.dock.icons.push((key, pixels, dark, icon.clone()));
+            self.dock.icons.insert(key, icon.clone());
         }
         icon
     }

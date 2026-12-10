@@ -34,6 +34,7 @@ mod island;
 mod grabs;
 mod input;
 mod ipc;
+mod kept;
 mod lighting;
 mod lock;
 mod login;

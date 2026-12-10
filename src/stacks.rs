@@ -2,7 +2,6 @@
 //! for, the pictures of its items, and the fan and grid they open as over the Dock.
 
 use std::{
-    collections::BTreeMap,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex, OnceLock},
@@ -17,6 +16,7 @@ use crate::{
     config::Sort,
     dock::{ink, paint_pane},
     glass::Tier,
+    kept::Kept,
     text::{self, Picture},
 };
 
@@ -163,7 +163,7 @@ struct Looks {
 const LOOKS_FRESH: Duration = Duration::from_secs(10);
 
 /// What GIO told of each file, and when; None while it is first being asked.
-static LOOKS: Mutex<BTreeMap<PathBuf, (Instant, Option<Looks>)>> = Mutex::new(BTreeMap::new());
+static LOOKS: Mutex<Kept<PathBuf, (Instant, Option<Looks>), 4096>> = Mutex::new(Kept::new());
 
 fn ask_looks(path: &Path) -> Looks {
     let info = gio::File::for_path(path).query_info(
@@ -213,10 +213,6 @@ fn looks(path: &Path) -> Option<Looks> {
     let Some(asking) = asking else {
         return Some(ask_looks(path));
     };
-    // shortcut: forgets them all once there are many, rather than the oldest.
-    if known.len() > 4096 {
-        known.clear();
-    }
     // Kept as told meanwhile, and not asked again until then.
     known.insert(path.to_path_buf(), (Instant::now(), told.clone()));
     drop(known);

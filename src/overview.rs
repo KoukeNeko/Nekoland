@@ -396,8 +396,9 @@ thread_local! {
     static WALLPAPER_TILES: std::cell::RefCell<WallpaperTiles> = std::cell::RefCell::default();
 }
 
+/// Each count of desktops has its own width, so a wallpaper is kept at a few.
 type WallpaperTiles =
-    std::collections::HashMap<(String, i32, i32, Option<std::time::SystemTime>), WallpaperTile>;
+    crate::kept::Kept<(String, i32, i32, Option<std::time::SystemTime>), WallpaperTile, 32>;
 
 enum WallpaperTile {
     Reading(crate::stacks::Reading),
@@ -412,12 +413,7 @@ fn wallpaper_tile(path: &str, width: i32, height: i32) -> Option<cairo::ImageSur
         .ok();
     let key = (path.to_string(), width, height, changed);
     WALLPAPER_TILES.with_borrow_mut(|tiles| {
-        // shortcut: forgets them all once there are many, as each count of desktops has its
-        // own width, rather than the oldest.
-        if tiles.len() > 32 {
-            tiles.clear();
-        }
-        let tile = tiles.entry(key).or_insert_with(|| {
+        let tile = tiles.get_or_insert_with(key, || {
             let path = crate::config::expand_home(path).into();
             WallpaperTile::Reading(crate::stacks::read_on_a_thread(path, Size::from((-1, height * 2))))
         });

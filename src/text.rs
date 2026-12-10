@@ -10,7 +10,7 @@ use std::{
 };
 
 use cairo::{Context, Format, ImageSurface};
-use crate::stacks::Pixels;
+use crate::{kept::Kept, stacks::Pixels};
 use gio::{glib, prelude::*};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
@@ -288,22 +288,18 @@ pub struct AppInfo {
 /// Desktop entries and icons, looked up once per application.
 #[derive(Default)]
 pub struct Apps {
-    known: HashMap<String, AppInfo>,
+    /// Up to a number of them: names that only come once, as some X11 programs' do, would
+    /// pile up otherwise.
+    known: Kept<String, AppInfo, 200>,
     /// The overview's badges, by application, title, icon size and scale, which it would
-    /// otherwise draw anew for every window each time it lays them out.
-    badges: HashMap<(String, String, i32, i32), Option<Picture>>,
+    /// otherwise draw anew for every window each time it lays them out. Titles that change
+    /// leave theirs behind.
+    badges: Kept<(String, String, i32, i32), Option<Picture>, 200>,
 }
 
 impl Apps {
     pub fn info(&mut self, app_id: &str) -> &AppInfo {
-        // shortcut: forgets them all once there are many, as the badges are, rather than the
-        // oldest; names that only come once, as some X11 programs' do, pile up otherwise.
-        if self.known.len() > 200 && !self.known.contains_key(app_id) {
-            self.known.clear();
-        }
-        self.known
-            .entry(app_id.to_string())
-            .or_insert_with(|| lookup(&entries(), app_id))
+        self.known.get_or_insert_with(app_id.to_string(), || lookup(&entries(), app_id))
     }
 
     /// The icon over the name, as it sits under a window in the overview.
@@ -311,11 +307,6 @@ impl Apps {
         let key = (app_id.to_string(), fallback_name.to_string(), icon_size, picture_scale());
         if let Some(badge) = self.badges.get(&key) {
             return badge.clone();
-        }
-        // shortcut: forgets every badge once there are many, as titles that change pile up,
-        // rather than the oldest.
-        if self.badges.len() > 200 {
-            self.badges.clear();
         }
         let waits = icon_waits();
         let badge = self.draw_badge(app_id, fallback_name, icon_size);
@@ -409,7 +400,7 @@ pub fn named_icon(name: &str, extra_dir: &str, size: i32, tint: (f64, f64, f64))
     let tinted = symbolic.then(|| [tint.0.to_bits(), tint.1.to_bits(), tint.2.to_bits()]);
     let kept_key = (path.clone(), changed, pixels, tinted);
     if pixels <= KEPT_ICON_PIXELS {
-        if let Some(kept) = KEPT_ICONS.with_borrow(|kept| kept.get(&kept_key).and_then(copy_of)) {
+        if let Some(kept) = KEPT_ICONS.with_borrow_mut(|kept| kept.get(&kept_key).and_then(|kept| copy_of(kept))) {
             return Some(kept);
         }
     }
@@ -419,13 +410,9 @@ pub fn named_icon(name: &str, extra_dir: &str, size: i32, tint: (f64, f64, f64))
     // A small one is kept as drawn: menus, the control center and notices ask for theirs
     // every time they are drawn.
     if pixels <= KEPT_ICON_PIXELS {
-        KEPT_ICONS.with_borrow_mut(|kept| {
-            // shortcut: forgets them all once there are many, rather than the oldest.
-            if kept.len() >= 512 {
-                kept.clear();
-            }
-            kept.extend(copy_of(&surface).map(|copy| (kept_key, copy)));
-        });
+        if let Some(copy) = copy_of(&surface) {
+            KEPT_ICONS.with_borrow_mut(|kept| kept.insert(kept_key, copy));
+        }
     }
     Some(surface)
 }
@@ -441,7 +428,7 @@ type KeptIcon = (PathBuf, Option<std::time::SystemTime>, i32, Option<[u64; 3]>);
 type DecodeKey = (PathBuf, Option<std::time::SystemTime>, i32);
 
 thread_local! {
-    static KEPT_ICONS: std::cell::RefCell<HashMap<KeptIcon, ImageSurface>> = std::cell::RefCell::default();
+    static KEPT_ICONS: std::cell::RefCell<Kept<KeptIcon, ImageSurface, 512>> = std::cell::RefCell::default();
     static ICON_WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
