@@ -463,7 +463,6 @@ impl Nekoland {
         overlays.extend(self.sound_panel_overlay());
         overlays.extend(self.island_overlays());
         overlays.extend(self.stats_overlay());
-        overlays.extend(self.notification_center_overlay());
         overlays.extend(self.clock_panel_overlay());
         // An alert is over everything, so it is first.
         if let Some(alert) = self.alert_overlay() {
@@ -491,6 +490,8 @@ impl Nekoland {
                 picture,
             });
         }
+        // Under the bar, which what is scrolled up goes behind, as on the Mac.
+        overlays.extend(self.notification_center_overlays());
         // The other displays' bars are dimmed, as on the Mac.
         for other in self.space.outputs().filter_map(|other| self.space.output_geometry(other)) {
             let Some((_, picture, id)) = bar.other_pictures.iter().find(|(width, _, _)| *width == other.size.w) else {

@@ -29,7 +29,8 @@ use crate::{
 pub(crate) const WIDTH: i32 = 360;
 const PADDING: i32 = crate::radius::NOTICE_GAP;
 const ICON: i32 = 32;
-const GAP: i32 = 8;
+/// Between one banner and the next.
+pub(crate) const GAP: i32 = 8;
 pub(crate) const RADIUS: i32 = crate::radius::NOTICE;
 /// How far the banners, and the Notification Center where they are, stay from the screen's
 /// edges.
@@ -457,6 +458,18 @@ fn draw_reply(cr: &Context, notification: &Notification, note: &Note, ink: Rgb, 
     cr.fill().ok()
 }
 
+/// What a banner stands on, `width` by `height` from the context's origin: the bar's tint
+/// with a fine light edge, over the glass.
+pub(crate) fn draw_ground(cr: &Context, width: i32, height: i32, radius: f64, dark: bool) -> Option<()> {
+    let (_, _, _, tint) = colors(dark);
+    text::rounded_rectangle(cr, 0.5, 0.5, f64::from(width) - 1.0, f64::from(height) - 1.0, radius);
+    cr.set_source_rgba(tint.0, tint.1, tint.2, tint.3);
+    cr.fill_preserve().ok()?;
+    cr.set_source_rgba(1.0, 1.0, 1.0, if dark { 0.16 } else { 0.35 });
+    cr.set_line_width(1.0);
+    cr.stroke().ok()
+}
+
 /// A banner; with a reply being typed, its field under the card in place of the buttons.
 fn draw_banner(
     notification: &Notification,
@@ -465,7 +478,7 @@ fn draw_banner(
     body: bool,
     reply: Option<&Note>,
 ) -> Option<Picture> {
-    let (ink, _, _, tint) = colors(dark);
+    let (ink, _, _, _) = colors(dark);
     let time = relative_time(Duration::ZERO);
     let buttons = if reply.is_some() { Vec::new() } else { buttons(notification) };
     let card_width = if buttons.is_empty() { WIDTH } else { WIDTH - ACTIONS_WIDTH };
@@ -484,19 +497,7 @@ fn draw_banner(
     let surface = text::canvas(WIDTH, height).ok()?;
     {
         let cr = Context::new(&surface).ok()?;
-        text::rounded_rectangle(
-            &cr,
-            0.5,
-            0.5,
-            f64::from(WIDTH) - 1.0,
-            f64::from(height) - 1.0,
-            f64::from(RADIUS),
-        );
-        cr.set_source_rgba(tint.0, tint.1, tint.2, tint.3);
-        cr.fill_preserve().ok()?;
-        cr.set_source_rgba(1.0, 1.0, 1.0, if dark { 0.16 } else { 0.35 });
-        cr.set_line_width(1.0);
-        cr.stroke().ok()?;
+        draw_ground(&cr, WIDTH, height, f64::from(RADIUS), dark)?;
         draw_card(&cr, notification, icon, dark, &face)?;
         if let Some(note) = reply {
             draw_reply(&cr, notification, note, ink, card)?;
@@ -1098,7 +1099,7 @@ impl Nekoland {
 
 /// Where a banner stands from the top of the banners now, gliding from where it was to its
 /// place.
-fn shown_top(place: Option<(i32, f64, Instant)>) -> f64 {
+pub(crate) fn shown_top(place: Option<(i32, f64, Instant)>) -> f64 {
     let Some((place, from, moved)) = place else {
         return 0.0;
     };

@@ -1,11 +1,11 @@
-//! The Notification Center, as the Mac's: the notifications kept after their banners, on a
-//! panel of the menus' glass under the clock, where the banners stand, opened and closed by
-//! a click on the clock. Each program's are stacked under its newest, saying how many, and
+//! The Notification Center, as the Mac's: the notifications kept after their banners, each on
+//! glass of its own as its banner was, in a column where the banners stand, opened and closed
+//! by a click on the bell. Each program's are stacked under its newest, saying how many, and
 //! spread out by a click on the stack; a click on one does what its banner would. The × on
 //! a notification or a stack under the pointer, 清除 over a program's spread out and
 //! 清除全部 at the top clear them.
 
-use std::f64::consts::TAU;
+use std::{f64::consts::TAU, time::Instant};
 
 use cairo::Context;
 use smithay::{
@@ -14,62 +14,42 @@ use smithay::{
 };
 
 use crate::{
-    control::{draw_panel, draw_well, rect, show_line, to_f64},
+    control::{draw_well, rect, show_line},
     glass::Tier,
+    menubar::{colors, font, show_text, text_size, Colors, Overlay, Popup, MENU_BAR_HEIGHT},
     motion::Follow,
-    menubar::{
-        colors, font, show_text, text_size, Colors, Overlay, Popup, GAP_BELOW_BAR, MENU_BAR_HEIGHT,
-    },
-    notices::{self, card_height, draw_card, relative_time, Face, Kept, DISMISSED},
-    radius,
+    notices::{self, card_height, draw_card, draw_ground, relative_time, shown_top, Face, Kept, DISMISSED},
     text::{self, Picture},
     Nekoland,
 };
 
-/// The panel is as wide as a banner, and stands where the banners do.
+/// The column is as wide as a banner, and stands where the banners do.
 const WIDTH: i32 = notices::WIDTH;
-const PADDING: i32 = radius::PANEL_GAP;
-/// Around the notifications, which are as round as banners.
-const PANEL_RADIUS: i32 = radius::around(notices::RADIUS, PADDING);
-const CARD_WIDTH: i32 = WIDTH - PADDING * 2;
+/// Between the notifications of a program spread out, as between banners.
+const CARD_GAP: i32 = notices::GAP;
 /// Between one program's notifications and the next program's.
-const GAP: i32 = 10;
-/// Between the notifications of a program spread out.
-const CARD_GAP: i32 = 6;
-/// The row of 清除全部 at the top, and the row with the program's name over its
-/// notifications spread out.
-const HEADER_HEIGHT: i32 = 26;
-/// How tall the panel's middle is with nothing in it.
+const GAP: i32 = 16;
+/// What the column says when empty stands on glass this tall.
 const EMPTY_HEIGHT: i32 = 64;
 /// How much of each notification stacked under a program's newest shows below it, how much
 /// narrower than the one over it it is on either side, and how many of them show.
 const STACK_PEEK: i32 = 7;
 const STACK_INSET: i32 = 10;
 const STACK_SHOWN: usize = 2;
+/// How much there to see each of those is, fading down the stack.
+const UNDER_ALPHA: [f32; STACK_SHOWN] = [0.78, 0.45];
 /// The × on a notification or a stack under the pointer, in the time's place: its radius,
 /// how far its centre is in from the card's top right corner, and how far the arms of its
 /// cross reach from that centre.
 const CLEAR_RADIUS: i32 = 11;
 const CLEAR_INSET: i32 = 20;
 const CROSS: f64 = 3.0;
-/// What a card stands on, solid enough over the panel's glass that what is behind does not
-/// show through its text: dark and light, then under the pointer.
-const CARD_DARK: (f64, f64, f64, f64) = (0.204, 0.204, 0.227, 0.94);
-const CARD_DARK_LIT: (f64, f64, f64, f64) = (0.235, 0.235, 0.263, 0.96);
-const CARD_LIGHT: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 0.94);
-const CARD_LIGHT_LIT: (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 1.0);
-/// The edges of those stacked under a card: their colour, and how solid each is, fading
-/// down the stack.
-const UNDER_DARK: (f64, f64, f64) = (0.251, 0.251, 0.278);
-const UNDER_LIGHT: (f64, f64, f64) = (1.0, 1.0, 1.0);
-const UNDER_ALPHA: [f64; STACK_SHOWN] = [0.78, 0.45];
-/// A text button: how tall it is, the room around its label, its corners when lit, and its
-/// label's size.
-const BUTTON_HEIGHT: i32 = 20;
-const BUTTON_PADDING: i32 = 6;
-const BUTTON_RADIUS: f64 = radius::INNER as f64;
+/// A text button or a program's name over its notifications spread out, on a pill of glass:
+/// how tall it is, the room either side of its words, and the room between two in a row.
+const CHIP_HEIGHT: i32 = 24;
+const CHIP_PADDING: i32 = 10;
+const CHIP_GAP: i32 = 6;
 const BUTTON_POINTS: f64 = 9.0;
-/// The program's name over its notifications spread out, and what the panel says when empty.
 const NAME_POINTS: f64 = 10.0;
 const EMPTY_POINTS: f64 = 10.0;
 
@@ -99,24 +79,28 @@ enum Part {
     Collapse(String),
 }
 
-/// A card in the panel: the kept notification it shows, by its place among them, how many
-/// of its program's are stacked under it, the program's name over its title and how many
-/// notifications it stands for, and what its × and a click on it do.
+/// A card in the column: the notification it shows, by its ID and its place among those
+/// kept, the ID of its program's newest, from under which it comes, the program's name over
+/// its title and how many notifications it stands for, and what its × and a click on it do.
 struct Card {
+    id: u32,
     index: usize,
     rect: Rectangle<i32, Logical>,
-    stacked: usize,
+    top: u32,
     label: Option<String>,
     count: usize,
     clear: Part,
     press: Part,
 }
 
-/// Where everything is, from the top of what the panel holds, scrolled or not.
+/// Where everything is, from the top left of the column, scrolled or not.
 #[derive(Default)]
 struct Layout {
     height: i32,
     cards: Vec<Card>,
+    /// The edges of those stacked under a program's newest: the program, how far down its
+    /// stack, and where.
+    unders: Vec<(String, usize, Rectangle<i32, Logical>)>,
     /// The programs' names over their notifications spread out.
     headers: Vec<(String, Rectangle<i32, Logical>)>,
     buttons: Vec<(Part, &'static str, Rectangle<i32, Logical>)>,
@@ -133,17 +117,46 @@ struct LayoutKey {
     previews: bool,
 }
 
-/// What the panel shows; it is drawn again when any of it changes.
+/// What a piece of the column is.
+#[derive(Clone, Debug, PartialEq)]
+enum What {
+    /// A notification's card, by its ID.
+    Card(u32),
+    /// The edge of one stacked under a program's newest: the program, and how far down.
+    Under(String, usize),
+    Button(Part),
+    /// A program's name over its notifications spread out.
+    Name(String),
+    /// What the column says when nothing is kept.
+    Empty,
+}
+
+/// What a piece's picture shows; it is drawn again when any of it changes.
 #[derive(Clone, PartialEq)]
-struct Shown {
+struct Look {
     dark: bool,
-    layout: LayoutKey,
-    scroll: i32,
-    hovered: Option<Part>,
-    /// When each kept notification came, as it reads now.
-    times: Vec<String>,
-    /// How tall the panel can be on the screen.
-    room: i32,
+    /// Under the pointer, and on a card whether its × is.
+    lit: bool,
+    clear_lit: bool,
+    /// When a card's notification came, as it reads now.
+    time: String,
+}
+
+/// A piece of the column, on glass of its own as a banner is.
+struct Piece {
+    what: What,
+    id: Id,
+    picture: Option<Picture>,
+    look: Option<Look>,
+    /// Where it is across the column and how large; how far down is its place's.
+    rect: Rectangle<i32, Logical>,
+    /// Where it stands from the top, and where it was before it last moved and when, to
+    /// glide there, as a banner does.
+    place: (i32, f64, Instant),
+    came: Instant,
+    /// When it went, and whether out to the side, as a banner does, rather than where it
+    /// stands or under its program's newest.
+    left: Option<(Instant, bool)>,
 }
 
 pub struct NotificationCenter {
@@ -155,11 +168,10 @@ pub struct NotificationCenter {
     pressed: Option<Part>,
     layout: Layout,
     laid_out: Option<LayoutKey>,
-    shown: Option<Shown>,
-    picture: Option<Picture>,
-    id: Id,
-    /// How far in from the right it is while fingers on the touchpad bring it in or take it
-    /// out, and as it goes on from where they let go.
+    /// What it shows, front first, those going after those that stay.
+    pieces: Vec<Piece>,
+    /// How far in from the right it is while it comes in or goes out, under fingers on the
+    /// touchpad or by itself.
     slide: Option<Follow>,
 }
 
@@ -182,20 +194,20 @@ fn card_face<'a>(label: Option<&'a str>, count: usize, time: &'a str, previews: 
         count,
         hide_time,
         time,
-        width: CARD_WIDTH,
+        width: WIDTH,
         body: previews,
     }
 }
 
-/// Where the panel stands on the output: at its right, under the bar.
-fn panel_origin(output_width: i32) -> Point<i32, Logical> {
-    (output_width - WIDTH - notices::MARGIN, MENU_BAR_HEIGHT + GAP_BELOW_BAR).into()
+/// Where the column starts on the output: at its right, under the bar, as the banners do.
+fn column_origin(output_width: i32) -> Point<i32, Logical> {
+    (output_width - WIDTH - notices::MARGIN, MENU_BAR_HEIGHT + notices::MARGIN).into()
 }
 
 /// A text button in a row at `y`, its right edge at `right`.
 fn button_rect(label: &str, right: i32, y: i32) -> Rectangle<i32, Logical> {
-    let width = text_size(label, &font("", BUTTON_POINTS)).0 + BUTTON_PADDING * 2;
-    rect(right - width, y + (HEADER_HEIGHT - BUTTON_HEIGHT) / 2, width, BUTTON_HEIGHT)
+    let width = text_size(label, &font("", BUTTON_POINTS)).0 + CHIP_PADDING * 2;
+    rect(right - width, y, width, CHIP_HEIGHT)
 }
 
 /// Where a card's ×, in the time's place at its top right, is.
@@ -208,60 +220,67 @@ fn clear_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
     )
 }
 
+/// How round the glass under a piece is: a card's as a banner's, a button's a pill.
+fn glass_radius(what: &What) -> i32 {
+    match what {
+        What::Button(_) | What::Name(_) => CHIP_HEIGHT / 2,
+        What::Card(_) | What::Under(..) | What::Empty => notices::RADIUS,
+    }
+}
+
 impl Layout {
     fn new(kept: &[Kept], expanded: &[String], previews: bool) -> Self {
         let mut layout = Layout::default();
         if kept.is_empty() {
-            layout.height = PADDING * 2 + EMPTY_HEIGHT;
+            layout.height = EMPTY_HEIGHT;
             return layout;
         }
-        let mut y = PADDING;
-        let right = WIDTH - PADDING;
-        layout.buttons.push((Part::ClearAll, CLEAR_ALL, button_rect(CLEAR_ALL, right, y)));
-        y += HEADER_HEIGHT;
+        let mut y = 0;
+        layout.buttons.push((Part::ClearAll, CLEAR_ALL, button_rect(CLEAR_ALL, WIDTH, y)));
+        y += CHIP_HEIGHT + CARD_GAP;
 
         let apps: Vec<&str> = kept.iter().map(|kept| kept.notification.app_name.as_str()).collect();
         for group in group_by_program(&apps) {
             let app = apps[group[0]].to_string();
+            let top = kept[group[0]].notification.id;
             if group.len() > 1 && expanded.contains(&app) {
-                let clear = button_rect(CLEAR_APP, right, y);
-                let less = button_rect(SHOW_LESS, clear.loc.x, y);
-                layout.headers.push((app.clone(), rect(PADDING, y, less.loc.x - PADDING, HEADER_HEIGHT)));
+                let clear = button_rect(CLEAR_APP, WIDTH, y);
+                let less = button_rect(SHOW_LESS, clear.loc.x - CHIP_GAP, y);
+                let name = text_size(&app, &font("Bold", NAME_POINTS)).0 + CHIP_PADDING * 2;
+                layout.headers.push((app.clone(), rect(0, y, name.min(less.loc.x - CHIP_GAP), CHIP_HEIGHT)));
                 layout.buttons.push((Part::ClearApp(app.clone()), CLEAR_APP, clear));
                 layout.buttons.push((Part::Collapse(app.clone()), SHOW_LESS, less));
-                y += HEADER_HEIGHT;
+                y += CHIP_HEIGHT + CARD_GAP;
                 for &index in &group {
                     let id = kept[index].notification.id;
                     let parts = (Part::Clear(id), Part::Notice(id));
                     // The program's name is over them already.
-                    y += layout.add_card(kept, index, y, (0, None, 1), parts, previews) + CARD_GAP;
+                    y += layout.add_card(kept, (index, top), y, (0, None, 1), parts, previews) + CARD_GAP;
                 }
                 y += GAP - CARD_GAP;
             } else {
-                let newest = group[0];
                 let parts = if group.len() > 1 {
                     (Part::ClearApp(app.clone()), Part::Stack(app.clone()))
                 } else {
-                    let id = kept[newest].notification.id;
-                    (Part::Clear(id), Part::Notice(id))
+                    (Part::Clear(top), Part::Notice(top))
                 };
                 let label = (!app.is_empty()).then(|| app.clone());
                 let stack = ((group.len() - 1).min(STACK_SHOWN), label, group.len());
-                y += layout.add_card(kept, newest, y, stack, parts, previews) + GAP;
+                y += layout.add_card(kept, (group[0], top), y, stack, parts, previews) + GAP;
             }
         }
-        layout.height = y - GAP + PADDING;
+        layout.height = y - GAP;
         layout
     }
 
-    /// Puts a card at `y` for the kept notification at `index`, with how many are stacked
-    /// under it, the program's name over its title and how many it stands for; `clear` is
-    /// what its × does and `press` what a click on it does. Returns how tall it is with
-    /// those stacked under it.
+    /// Puts a card at `y` for the kept notification at `index`, whose program's newest is
+    /// `top`, with how many are stacked under it, the program's name over its title and how
+    /// many it stands for; `clear` is what its × does and `press` what a click on it does.
+    /// Returns how tall it is with those stacked under it.
     fn add_card(
         &mut self,
         kept: &[Kept],
-        index: usize,
+        (index, top): (usize, u32),
         y: i32,
         (stacked, label, count): (usize, Option<String>, usize),
         (clear, press): (Part, Part),
@@ -272,14 +291,20 @@ impl Layout {
             tracing::warn!("notification center: could not lay out notification {}", notification.id);
             return 0;
         };
-        let card = rect(PADDING, y, CARD_WIDTH, height);
+        let card = rect(0, y, WIDTH, height);
         let total = height + STACK_PEEK * stacked as i32;
+        for step in 1..=stacked {
+            let inset = STACK_INSET * step as i32;
+            let under = rect(inset, y + STACK_PEEK * step as i32, WIDTH - inset * 2, height);
+            self.unders.push((notification.app_name.clone(), step, under));
+        }
         self.parts.push((clear.clone(), clear_rect(card)));
-        self.parts.push((press.clone(), rect(PADDING, y, CARD_WIDTH, total)));
+        self.parts.push((press.clone(), rect(0, y, WIDTH, total)));
         self.cards.push(Card {
+            id: notification.id,
             index,
             rect: card,
-            stacked,
+            top,
             label,
             count,
             clear,
@@ -296,6 +321,19 @@ impl Layout {
             .find(|(_, area)| area.contains(at))
             .map(|(part, _)| part.clone())
     }
+
+    /// Every piece there is to show, front first, and where; a card with the ID of its
+    /// program's newest.
+    fn slots(&self) -> Vec<(What, Rectangle<i32, Logical>, Option<u32>)> {
+        if self.cards.is_empty() {
+            return vec![(What::Empty, rect(0, 0, WIDTH, EMPTY_HEIGHT), None)];
+        }
+        let buttons = self.buttons.iter().map(|(part, _, area)| (What::Button(part.clone()), *area, None));
+        let names = self.headers.iter().map(|(name, area)| (What::Name(name.clone()), *area, None));
+        let cards = self.cards.iter().map(|card| (What::Card(card.id), card.rect, Some(card.top)));
+        let unders = self.unders.iter().map(|(app, step, area)| (What::Under(app.clone(), *step), *area, None));
+        buttons.chain(names).chain(cards).chain(unders).collect()
+    }
 }
 
 impl NotificationCenter {
@@ -307,116 +345,148 @@ impl NotificationCenter {
             pressed: None,
             layout: Layout::default(),
             laid_out: None,
-            shown: None,
-            picture: None,
-            id: Id::new(),
+            pieces: Vec::new(),
             slide: None,
         }
     }
 
-    fn draw(&mut self, kept: &[Kept], shown: &Shown) {
-        let colors = colors(shown.dark);
-        let height = self.layout.height.min(shown.room);
-        let Some((surface, cr)) = draw_panel(WIDTH, height, shown.dark, PANEL_RADIUS) else {
+    /// Takes the pieces to where the layout now has them: those that stay glide there, new
+    /// cards come from under their program's newest, and what is no longer there goes, a
+    /// notification cleared out to the side and one stacked again under its program's newest.
+    fn place_pieces(&mut self, kept: &[Kept], animated: bool) {
+        let now = Instant::now();
+        let mut before = std::mem::take(&mut self.pieces);
+        let shown: Vec<(What, f64)> = before
+            .iter()
+            .filter(|piece| piece.left.is_none())
+            .map(|piece| (piece.what.clone(), shown_top(Some(piece.place))))
+            .collect();
+        for (what, area, top) in self.layout.slots() {
+            let known = before.iter().position(|piece| piece.left.is_none() && piece.what == what);
+            let piece = match known.map(|index| before.remove(index)) {
+                Some(mut piece) => {
+                    if piece.place.0 != area.loc.y {
+                        piece.place = (area.loc.y, shown_top(Some(piece.place)), now);
+                    }
+                    // What it shows may have changed with the layout.
+                    piece.look = None;
+                    Piece { rect: area, ..piece }
+                }
+                None => {
+                    let from = shown
+                        .iter()
+                        .find(|(known, _)| top.is_some_and(|top| *known == What::Card(top)))
+                        .map_or_else(|| f64::from(area.loc.y), |(_, y)| *y);
+                    Piece {
+                        what,
+                        id: Id::new(),
+                        picture: None,
+                        look: None,
+                        rect: area,
+                        place: (area.loc.y, from, now),
+                        came: now,
+                        left: None,
+                    }
+                }
+            };
+            self.pieces.push(piece);
+        }
+        if !animated {
             return;
-        };
-        // What is scrolled past is cut off at the panel's edge.
-        text::rounded_rectangle(&cr, 0.0, 0.0, f64::from(WIDTH), f64::from(height), f64::from(PANEL_RADIUS));
-        cr.clip();
-        cr.translate(0.0, -f64::from(shown.scroll));
-
-        if kept.is_empty() {
-            draw_empty(&cr, &colors);
         }
-        let name_font = font("Bold", NAME_POINTS);
-        for (name, area) in &self.layout.headers {
-            let (x, y, w, h) = to_f64(*area);
-            show_line(&cr, name, &name_font, (x, y + h / 2.0, w), colors.ink);
-        }
-        let button_font = font("", BUTTON_POINTS);
-        for (part, label, area) in &self.layout.buttons {
-            let lit = shown.hovered.as_ref() == Some(part);
-            if lit {
-                draw_well(&cr, &colors, *area, BUTTON_RADIUS);
+        for mut piece in before {
+            if piece.left.is_none() {
+                let stacked_under = match &piece.what {
+                    What::Card(id) => kept
+                        .iter()
+                        .find(|kept| kept.notification.id == *id)
+                        .map(|kept| kept.notification.app_name.as_str())
+                        .and_then(|app| self.layout.cards.iter().find(|card| kept[card.index].notification.app_name == app))
+                        .map(|card| card.rect.loc.y),
+                    // The edges under a stack go with it.
+                    What::Under(app, _) if kept.iter().all(|kept| kept.notification.app_name != *app) => None,
+                    _ => Some(piece.place.0),
+                };
+                if let Some(y) = stacked_under.filter(|y| *y != piece.place.0) {
+                    piece.place = (y, shown_top(Some(piece.place)), now);
+                }
+                piece.left = Some((now, stacked_under.is_none()));
             }
-            let (x, y, _, h) = to_f64(*area);
-            let color = if lit { colors.ink } else { colors.ink_3 };
-            show_text(&cr, label, &button_font, x + f64::from(BUTTON_PADDING), y + h / 2.0, color);
+            self.pieces.push(piece);
         }
-        for card in &self.layout.cards {
-            let hovered = shown.hovered.as_ref();
-            let lit = hovered == Some(&card.clear) || hovered == Some(&card.press);
-            draw_stacked(&cr, shown.dark, card);
-            draw_card_surface(&cr, shown.dark, &colors, card.rect, lit);
+    }
+
+    /// Draws the pieces that are new or show something else now.
+    fn draw_pieces(&mut self, kept: &[Kept], dark: bool, previews: bool, icons_ready: bool) {
+        let hovered = self.hovered.as_ref();
+        for piece in self.pieces.iter_mut().filter(|piece| piece.left.is_none()) {
+            let card = match &piece.what {
+                What::Card(id) => self.layout.cards.iter().find(|card| card.id == *id),
+                _ => None,
+            };
+            let clear_lit = card.is_some_and(|card| hovered == Some(&card.clear));
+            let look = Look {
+                dark,
+                lit: clear_lit
+                    || card.is_some_and(|card| hovered == Some(&card.press))
+                    || matches!(&piece.what, What::Button(part) if hovered == Some(part)),
+                clear_lit,
+                time: card.map_or_else(String::new, |card| relative_time(kept[card.index].came.elapsed())),
+            };
+            if piece.look.as_ref() == Some(&look) && piece.picture.is_some() {
+                continue;
+            }
+            piece.picture = draw_piece(&self.layout, kept, piece, &look, previews);
+            if piece.picture.is_none() {
+                tracing::warn!("notification center: could not draw {:?}", piece.what);
+            }
+            piece.look = icons_ready.then_some(look);
+        }
+    }
+}
+
+/// A piece's picture: what it stands on, as a banner does, and what it shows.
+fn draw_piece(layout: &Layout, kept: &[Kept], piece: &Piece, look: &Look, previews: bool) -> Option<Picture> {
+    let (width, height) = (piece.rect.size.w, piece.rect.size.h);
+    let surface = text::canvas(width, height).ok()?;
+    let cr = Context::new(&surface).ok()?;
+    let colors = colors(look.dark);
+    let area = rect(0, 0, width, height);
+    let radius = f64::from(glass_radius(&piece.what));
+    draw_ground(&cr, width, height, radius, look.dark)?;
+    if look.lit {
+        draw_well(&cr, &colors, area, radius);
+    }
+    let middle = f64::from(height) / 2.0;
+    let left = f64::from(CHIP_PADDING);
+    match &piece.what {
+        What::Card(id) => {
+            let card = layout.cards.iter().find(|card| card.id == *id)?;
             let kept = &kept[card.index];
             let icon = kept.icon.as_ref().and_then(|(_, icon)| icon.as_ref());
-            let time = shown.times.get(card.index).map_or("", String::as_str);
-            let face = card_face(card.label.as_deref(), card.count, time, shown.layout.previews, lit);
-            cr.save().ok();
-            cr.translate(f64::from(card.rect.loc.x), f64::from(card.rect.loc.y));
-            if draw_card(&cr, &kept.notification, icon, shown.dark, &face).is_none() {
-                let id = kept.notification.id;
-                tracing::warn!("notification center: could not draw notification {id}");
-            }
-            cr.restore().ok();
-            if lit {
-                draw_clear_button(&cr, &colors, card.rect, hovered == Some(&card.clear));
+            let face = card_face(card.label.as_deref(), card.count, &look.time, previews, look.lit);
+            draw_card(&cr, &kept.notification, icon, look.dark, &face)?;
+            if look.lit {
+                draw_clear_button(&cr, &colors, area, look.clear_lit);
             }
         }
-        drop(cr);
-        self.picture = text::picture(surface);
+        What::Button(part) => {
+            let (_, label, _) = layout.buttons.iter().find(|(known, _, _)| known == part)?;
+            show_text(&cr, label, &font("", BUTTON_POINTS), left, middle, colors.ink);
+        }
+        What::Name(name) => {
+            let room = f64::from(width - CHIP_PADDING * 2);
+            show_line(&cr, name, &font("Bold", NAME_POINTS), (left, middle, room), colors.ink);
+        }
+        What::Empty => {
+            let empty_font = font("", EMPTY_POINTS);
+            let x = f64::from((width - text_size(EMPTY, &empty_font).0) / 2);
+            show_text(&cr, EMPTY, &empty_font, x, middle, colors.ink_3);
+        }
+        What::Under(..) => {}
     }
-}
-
-fn draw_empty(cr: &Context, colors: &Colors) {
-    let empty_font = font("", EMPTY_POINTS);
-    let width = text_size(EMPTY, &empty_font).0;
-    let x = f64::from((WIDTH - width) / 2);
-    let center = f64::from(PADDING + EMPTY_HEIGHT / 2);
-    show_text(cr, EMPTY, &empty_font, x, center, colors.ink_3);
-}
-
-/// What a card stands on, a little lighter under the pointer, with a fine edge.
-fn draw_card_surface(cr: &Context, dark: bool, colors: &Colors, area: Rectangle<i32, Logical>, lit: bool) {
-    let (r, g, b, a) = match (dark, lit) {
-        (true, false) => CARD_DARK,
-        (true, true) => CARD_DARK_LIT,
-        (false, false) => CARD_LIGHT,
-        (false, true) => CARD_LIGHT_LIT,
-    };
-    let (x, y, w, h) = to_f64(area);
-    text::rounded_rectangle(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, f64::from(notices::RADIUS) - 0.5);
-    cr.set_source_rgba(r, g, b, a);
-    let _ = cr.fill_preserve();
-    cr.set_source_rgba(colors.edge.0, colors.edge.1, colors.edge.2, colors.edge.3 * 0.5);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
-}
-
-/// The edges of the notifications stacked under a card, each a little narrower than the one
-/// over it and fainter, showing below it.
-fn draw_stacked(cr: &Context, dark: bool, card: &Card) {
-    let (r, g, b) = if dark { UNDER_DARK } else { UNDER_LIGHT };
-    let bottom = card.rect.loc.y + card.rect.size.h;
-    for step in 1..=card.stacked as i32 {
-        let inset = STACK_INSET * step;
-        let under = rect(
-            card.rect.loc.x + inset,
-            card.rect.loc.y + STACK_PEEK * step,
-            card.rect.size.w - inset * 2,
-            card.rect.size.h,
-        );
-        // They are see-through: only what shows below the one over it is drawn.
-        cr.save().ok();
-        let strip_top = bottom + STACK_PEEK * (step - 1);
-        cr.rectangle(0.0, f64::from(strip_top), f64::from(WIDTH), f64::from(STACK_PEEK));
-        cr.clip();
-        let (x, y, w, h) = to_f64(under);
-        text::rounded_rectangle(cr, x, y, w, h, f64::from(notices::RADIUS));
-        cr.set_source_rgba(r, g, b, UNDER_ALPHA[step as usize - 1]);
-        let _ = cr.fill();
-        cr.restore().ok();
-    }
+    drop(cr);
+    text::picture(surface)
 }
 
 /// The Notification Center's icon in the bar: a bell, on the control center's own grid
@@ -465,12 +535,18 @@ fn draw_clear_button(cr: &Context, colors: &Colors, card: Rectangle<i32, Logical
 }
 
 impl Nekoland {
-    /// Opens the Notification Center under the clock, or closes it.
+    /// Brings the Notification Center in from the right, where the banners stand, or takes
+    /// it back out.
     pub(crate) fn toggle_notification_center(&mut self) {
-        if self.menu_bar.notification_center().is_some() {
-            self.close_menu();
-        } else {
+        // One on its way out comes back in.
+        let going = |center: &NotificationCenter| center.slide.is_some_and(|slide| slide.goal() == 0.0);
+        let open = self.menu_bar.notification_center().is_none_or(going);
+        if self.hold_notification_center().is_some() {
+            self.let_go_notification_center(open, 0.0);
+        } else if open {
             self.menu_bar.show(Popup::Notifications(NotificationCenter::new()));
+        } else {
+            self.close_menu();
         }
     }
 
@@ -503,7 +579,8 @@ impl Nekoland {
         }
     }
 
-    /// Draws the panel again when anything it shows changed.
+    /// Lays the column out again when what it holds changed, and draws what shows something
+    /// else now.
     pub(crate) fn refresh_notification_center(&mut self) {
         let Some(center) = self.menu_bar.notification_center_mut() else {
             return;
@@ -520,8 +597,10 @@ impl Nekoland {
         let dark = self.menu_bar.dark;
         let waits = text::icon_waits();
         self.refresh_kept_icons(dark);
-        let room = self.bar_size().h - (MENU_BAR_HEIGHT + GAP_BELOW_BAR) - notices::MARGIN;
+        let icons_ready = text::icon_waits() == waits;
+        let room = self.bar_size().h - (MENU_BAR_HEIGHT + notices::MARGIN) - notices::MARGIN;
         let previews = self.config.notification_previews;
+        let animated = self.config.animations;
         let revision = self.notices.kept_revision;
         let kept = &self.notices.kept;
         let Some(center) = self.menu_bar.notification_center_mut() else {
@@ -534,61 +613,81 @@ impl Nekoland {
         };
         if center.laid_out.as_ref() != Some(&layout_key) {
             center.layout = Layout::new(kept, &center.expanded, previews);
-            center.laid_out = Some(layout_key.clone());
+            center.laid_out = Some(layout_key);
+            center.place_pieces(kept, animated);
         }
         center.scroll = center.scroll.clamp(0, (center.layout.height - room).max(0));
-        let shown = Shown {
-            dark,
-            layout: layout_key,
-            scroll: center.scroll,
-            hovered: center.hovered.clone(),
-            times: kept.iter().map(|kept| relative_time(kept.came.elapsed())).collect(),
-            room,
+        center.pieces.retain(|piece| piece.left.is_none_or(|(left, _)| crate::motion::notice_out(left).is_some()));
+        center.draw_pieces(kept, dark, previews, icons_ready);
+    }
+
+    /// What the Notification Center puts on screen, front first.
+    pub(crate) fn notification_center_overlays(&self) -> Vec<Overlay<'_>> {
+        let (Some(output), Some(center)) = (self.bar_area(), self.menu_bar.notification_center()) else {
+            return Vec::new();
         };
-        if center.shown.as_ref() != Some(&shown) || center.picture.is_none() {
-            center.draw(kept, &shown);
-            center.shown = (text::icon_waits() == waits).then_some(shown);
-        }
-    }
-
-    pub(crate) fn notification_center_overlay(&self) -> Option<Overlay<'_>> {
-        let output = self.bar_area()?;
-        let center = self.menu_bar.notification_center()?;
-        let picture = center.picture.as_ref()?;
-        // Brought in by fingers, it comes from past the right edge as far as they have it.
+        let animated = self.config.animations;
+        let out_of_sight = f64::from(WIDTH + notices::MARGIN);
+        // Coming in or going out, it is as far past the right edge as it has yet to come.
         let slide = center.slide.map(|slide| slide.at);
-        let fade = slide.map_or_else(|| self.menu_bar.popup_fade(self.config.animations), |at| at as f32);
-        let away = slide.map_or(0, |at| ((1.0 - at) * f64::from(WIDTH + notices::MARGIN)).round() as i32);
-        Some(Overlay {
-            id: &center.id,
-            rect: Rectangle::new(output.loc + panel_origin(output.size.w) + Point::from((away, 0)), picture.size),
-            glass: Some((Tier::Menu, PANEL_RADIUS)),
-            alpha: 1.0,
-            fade,
-            picture,
-        })
+        let fade = slide.map_or_else(|| self.menu_bar.popup_fade(animated), |at| at as f32);
+        let away = slide.map_or(0, |at| ((1.0 - at) * out_of_sight).round() as i32);
+        let origin = output.loc + column_origin(output.size.w) + Point::from((away, -center.scroll));
+        let bottom = output.loc.y + output.size.h;
+        center
+            .pieces
+            .iter()
+            .filter_map(|piece| {
+                let picture = piece.picture.as_ref()?;
+                let (top, came, out) = if animated {
+                    let out = match piece.left {
+                        Some((left, aside)) => Some((crate::motion::notice_out(left)?, aside)),
+                        None => None,
+                    };
+                    (shown_top(Some(piece.place)).round() as i32, crate::motion::notice_in(piece.came).1, out)
+                } else {
+                    (piece.place.0, 1.0, None)
+                };
+                let aside = out.map_or(0, |(out, aside)| if aside { (out * out_of_sight).round() as i32 } else { 0 });
+                let loc = origin + Point::from((piece.rect.loc.x + aside, top));
+                // What is scrolled past the bar or the bottom of the screen is not there to see.
+                if loc.y + piece.rect.size.h <= output.loc.y + MENU_BAR_HEIGHT || loc.y >= bottom {
+                    return None;
+                }
+                let stacked = match piece.what {
+                    What::Under(_, step) => UNDER_ALPHA[step - 1],
+                    _ => 1.0,
+                };
+                Some(Overlay {
+                    id: &piece.id,
+                    rect: Rectangle::new(loc, piece.rect.size),
+                    glass: Some((Tier::Bar, glass_radius(&piece.what))),
+                    alpha: 1.0,
+                    fade: fade * stacked * (came * (1.0 - out.map_or(0.0, |(out, _)| out))) as f32,
+                    picture,
+                })
+            })
+            .collect()
     }
 
-    /// Where a point of the output is in what the panel holds, scrolled as it is, if it is
-    /// on the panel.
+    /// Where a point of the output is in what the column holds, scrolled as it is, if it is
+    /// on the column and under the bar.
     fn notification_center_at(&self, local: Point<i32, Logical>) -> Option<Point<i32, Logical>> {
         let center = self.menu_bar.notification_center()?;
-        let size = center.picture.as_ref()?.size;
-        let at = local - panel_origin(self.bar_size().w);
-        Rectangle::new((0, 0).into(), size)
-            .contains(at)
-            .then(|| at + Point::from((0, center.scroll)))
+        let at = local - column_origin(self.bar_size().w) + Point::from((0, center.scroll));
+        (local.y >= MENU_BAR_HEIGHT && (0..WIDTH).contains(&at.x) && (0..center.layout.height).contains(&at.y))
+            .then_some(at)
     }
 
-    /// A press on the output, at `local`. Returns whether it was on the panel.
+    /// A press on the output, at `local`. Returns whether it was on something of the
+    /// column's: one between its notifications is on the desktop, and closes it.
     pub(crate) fn notification_center_press(&mut self, local: Point<i32, Logical>) -> bool {
-        let Some(at) = self.notification_center_at(local) else {
+        let at = self.notification_center_at(local);
+        let Some(center) = self.menu_bar.notification_center_mut() else {
             return false;
         };
-        if let Some(center) = self.menu_bar.notification_center_mut() {
-            center.pressed = center.layout.part_at(at);
-        }
-        true
+        center.pressed = at.and_then(|at| center.layout.part_at(at));
+        center.pressed.is_some()
     }
 
     pub(crate) fn notification_center_motion(&mut self, local: Point<i32, Logical>) {
@@ -672,11 +771,77 @@ impl Nekoland {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dbus::{Expiry, Notification};
 
     #[test]
     fn each_programs_notifications_group_under_its_newest_in_the_order_they_came() {
         let apps = ["Mail", "Calendar", "Mail", "Files", "Calendar", "Mail"];
         assert_eq!(group_by_program(&apps), [vec![0, 2, 5], vec![1, 4], vec![3]]);
         assert!(group_by_program(&[]).is_empty());
+    }
+
+    fn kept(id: u32, app: &str) -> Kept {
+        Kept {
+            notification: Notification {
+                id,
+                app_name: app.into(),
+                icon: String::new(),
+                image: None,
+                summary: String::new(),
+                body: String::new(),
+                actions: Vec::new(),
+                timeout: Expiry::AsSet,
+                transient: false,
+                urgent: false,
+                reply_placeholder: String::new(),
+            },
+            came: Instant::now(),
+            icon: None,
+        }
+    }
+
+    fn card(id: u32, index: usize, y: i32, top: u32) -> Card {
+        Card {
+            id,
+            index,
+            rect: rect(0, y, WIDTH, 56),
+            top,
+            label: None,
+            count: 1,
+            clear: Part::Clear(id),
+            press: Part::Notice(id),
+        }
+    }
+
+    #[test]
+    fn pieces_glide_to_their_new_places_and_what_is_gone_goes() {
+        let mut center = NotificationCenter::new();
+        let before = [kept(1, "Mail"), kept(2, "Mail"), kept(3, "Files")];
+        center.layout.cards = vec![card(1, 0, 0, 1), card(2, 1, 64, 1), card(3, 2, 128, 3)];
+        center.place_pieces(&before, true);
+        assert!(center.pieces.iter().all(|piece| piece.left.is_none()));
+
+        // Mail's are stacked again and Files' is cleared.
+        let after = [kept(1, "Mail"), kept(2, "Mail")];
+        center.layout.cards = vec![card(1, 0, 0, 1)];
+        center.place_pieces(&after, true);
+        assert!(piece_of(&center, 1).left.is_none());
+        // Under its program's newest, from where it was.
+        assert_eq!((piece_of(&center, 2).place.0, piece_of(&center, 2).place.1), (0, 64.0));
+        assert!(matches!(piece_of(&center, 2).left, Some((_, false))));
+        // Out to the side, where it stood.
+        assert_eq!(piece_of(&center, 3).place.0, 128);
+        assert!(matches!(piece_of(&center, 3).left, Some((_, true))));
+
+        // Spread out again, the second comes from under the first.
+        center.pieces.retain(|piece| piece.left.is_none());
+        center.layout.cards = vec![card(1, 0, 32, 1), card(2, 1, 96, 1)];
+        center.place_pieces(&after, true);
+        assert_eq!((piece_of(&center, 1).place.0, piece_of(&center, 1).place.1), (32, 0.0));
+        assert_eq!((piece_of(&center, 2).place.0, piece_of(&center, 2).place.1), (96, 0.0));
+    }
+
+    fn piece_of(center: &NotificationCenter, id: u32) -> &Piece {
+        center.pieces.iter().find(|piece| piece.what == What::Card(id)).unwrap()
     }
 }
