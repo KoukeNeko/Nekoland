@@ -697,13 +697,15 @@ fn menu_section() -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .build();
     {
-        use crate::menu_size::{CHECK_COLUMN, CHECK_MARK, MIN_WIDTH, POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT, SUBMENU_OVERLAP};
+        use crate::menu_size::{
+            CHECK_COLUMN, CHECK_INSET, CHECK_MARK, MIN_WIDTH, POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT, SUBMENU_OVERLAP,
+        };
         use crate::radius::{INNER, MENU, MENU_GAP};
         for (index, (spec, value)) in [
             ("四周", format!("{MENU_GAP}，圓角 {MENU} = {INNER} + {MENU_GAP}")),
             ("列", format!("高 {ROW_HEIGHT}，選取時整列填滿，圓角 {INNER}")),
             ("文字", format!("{POINTS} 點、粗細 500；快速鍵與子選單箭頭用第三層墨色")),
-            ("勾選欄", format!("每個選單都留左邊 {CHECK_COLUMN}，勾號 {CHECK_MARK}，離列邊 6")),
+            ("勾選欄", format!("每個選單都留左邊 {CHECK_COLUMN}，勾號 {CHECK_MARK}，離列邊 {CHECK_INSET}，左右留白相同")),
             ("分隔線", format!("一列高 {SEPARATOR_HEIGHT}，線 1，左右各縮 4")),
             ("寬度", format!("至少 {MIN_WIDTH}")),
             ("子選單", format!("開在旁邊，第一列對齊打開它的那一列，邊緣疊進 {SUBMENU_OVERLAP}")),
@@ -1180,14 +1182,14 @@ pub(crate) fn desktop_glass() -> gtk::Box {
     // An entry: room for a check mark kept in every menu, its words, then a shortcut or a
     // submenu's arrow, as the compositor and GTK's look lay one out.
     let item = |label: &str, checked: bool, keys: &str, names: &[&str]| {
-        use crate::menu_size::{CHECK_COLUMN, CHECK_MARK};
+        use crate::menu_size::{CHECK_COLUMN, CHECK_INSET, CHECK_MARK};
         let check = gtk::Box::builder().width_request(CHECK_COLUMN).valign(gtk::Align::Center).build();
         if checked {
             check.append(
                 &gtk::Image::builder()
                     .icon_name("nekoland-check-symbolic")
                     .pixel_size(CHECK_MARK)
-                    .margin_start(6)
+                    .margin_start(CHECK_INSET)
                     .build(),
             );
         }

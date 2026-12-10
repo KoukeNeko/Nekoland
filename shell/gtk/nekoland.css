@@ -525,7 +525,8 @@ row.spin spinbutton {
 /* A menu is Nekoland's own, those of its bar, the Dock and the desktop, to the pixel
  * (src/menubar.rs, place_menu and draw_menu): a gap of 8 around rows 32 tall, 220 wide at
  * least, its corners the inner radius plus that gap. A label starts 22 into its row, room
- * for a check mark kept in every menu as the Mac's, the mark 6; at least 16 is left after a label, 30
+ * for a check mark kept in every menu as the Mac's, the mark 4 in, with as much room before
+ * its ink as after it; at least 16 is left after a label, 30
  * between it and its shortcut, which ends 10 from the row's end, an arrow 6 from it. */
 popover.menu > contents {
   padding: 8px;
@@ -575,7 +576,8 @@ popover.menu box.vertical > widget {
 popover.menu > contents > scrolledwindow > scrollbar.vertical slider {
   min-height: 0;
 }
-/* The check mark's column: 10 wide in every menu, the mark, 14, 6 into the row. */
+/* The check mark's column: 10 wide in every menu, the mark, 14, 4 into the row (menu_size.rs's
+ * CHECK_INSET), its ink, the middle 10, 6 from the row's edge and 6 from the words. */
 popover.menu modelbutton > box {
   min-width: 10px;
 }
@@ -584,8 +586,8 @@ popover.menu modelbutton radio {
   min-width: 14px;
   min-height: 14px;
   padding: 0;
-  margin-left: -6px;
-  margin-right: 2px;
+  margin-left: -8px;
+  margin-right: 4px;
   border: none;
   background: none;
   box-shadow: none;
@@ -641,7 +643,7 @@ popover.menu listview > row {
   border-radius: var(--nekoland-radius-inner);
   background-color: transparent;
   background-repeat: no-repeat;
-  background-position: 6px center;
+  background-position: 4px center;
   background-size: 14px 14px;
   transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
     color 0s linear 20ms;

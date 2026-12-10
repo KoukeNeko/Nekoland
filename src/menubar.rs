@@ -73,7 +73,7 @@ const LOGO: f64 = 16.0;
 // A menu's rows, separators and text are as GTK's popover menus are, so that every menu is
 // one size.
 use crate::menu_size::{
-    CHECK_COLUMN, CHECK_MARK, MIN_WIDTH as MENU_MIN_WIDTH, POINTS as MENU_POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT,
+    CHECK_COLUMN, CHECK_INSET, CHECK_MARK, MIN_WIDTH as MENU_MIN_WIDTH, POINTS as MENU_POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT,
     SUBMENU_OVERLAP,
 };
 /// The Help menu's search row: a field and room around it.
@@ -1556,7 +1556,7 @@ impl MenuBar {
             if entry.checked == Some(true) {
                 // The same mark GTK's menus show, from shell/gtk/nekoland.css.
                 if let Some(mark) = text::named_icon("nekoland-check-symbolic", "", CHECK_MARK, color) {
-                    let _ = cr.set_source_surface(&mark, x + 6.0, center - f64::from(CHECK_MARK) / 2.0);
+                    let _ = cr.set_source_surface(&mark, x + f64::from(CHECK_INSET), center - f64::from(CHECK_MARK) / 2.0);
                     let _ = cr.paint();
                 }
             } else if let Some(icon) = entry
