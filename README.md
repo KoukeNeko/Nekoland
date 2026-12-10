@@ -9,6 +9,17 @@ from libinput. Started inside another Wayland or X11 session it runs as a window
 there, which is handy while working on it; in an xrdp session it is the whole session,
 for another computer to use over RDP.
 
+## Where things are
+
+| Folder | What it holds |
+|---|---|
+| `src/` | The compositor: `backend`, `render`, `wm`, `protocols`, `system`, and `shell`, the desktop it draws itself |
+| `crates/` | The other programs and what they share: `ui` (Settings, Files, the launcher and the rest), `lock`, `menus`, `common`, `shortcuts`, `calendar-data`, `quickshare` |
+| `data/` | What `install.sh` puts on the system as it is: `applications`, `services`, `system` (PAM, polkit, portals, greetd), `themes`, `config`, `programs` |
+| `scripts/` | What builds the parts Cargo does not, and sets up the login window |
+| `protocols/` | Wayland protocols that come with no crate |
+| `third_party/` | Others' code kept here, with Nekoland's changes to it |
+
 ## Build and run
 
 ```
@@ -32,13 +43,13 @@ curl -fsSL https://raw.githubusercontent.com/KoukeNeko/Nekoland/main/install.sh 
 or `./install.sh` from a checkout. It installs what Nekoland runs with, downloads the
 build CI made of that commit for Ubuntu 26.10 on x86-64 or arm64, or installs those packages
 and builds it where there is none (or with `NEKOLAND_BUILD=1`), puts its programs in `/usr/local/bin`, its desktop entries and portal files where
-GTK and `xdg-desktop-portal` find them, a GRUB theme (`shell/grub`) for the boot menu, shown for five seconds at every boot, and a Plymouth splash (`shell/plymouth`) after it, both drawn at the screen's own size where GRUB boots the computer, the boot waiting at most ten seconds for the network to come up, `shell/config.toml` as the configuration unless
+GTK and `xdg-desktop-portal` find them, a GRUB theme (`data/themes/grub`) for the boot menu, shown for five seconds at every boot, and a Plymouth splash (`data/themes/plymouth`) after it, both drawn at the screen's own size where GRUB boots the computer, the boot waiting at most ten seconds for the network to come up, `data/config/config.toml` as the configuration unless
 there is one, and a few lines at the end of `~/.profile` (and of `~/.zprofile` when the login shell is zsh) that start Nekoland on logging in
 on the first console, tty1, in place of its shell, so that quitting it logs out; its log is
 `~/.local/state/nekoland.log`, the one before `nekoland.log.old`. Logging in there unlocks the
 keyring with the login's password, as a desktop's login screen does (`pam_gnome_keyring` in
 `/etc/pam.d/login`), and makes it on the first login. Where systemd boots the computer, not under
-WSL, it also installs Nekoland's login window (`shell/install-login-window.sh`, below), which
+WSL, it also installs Nekoland's login window (`scripts/install-login-window.sh`, below), which
 takes the first console over from the next start on. Where netplan leaves the
 network to systemd-networkd, as on Ubuntu Server, it hands it to NetworkManager, whose
 connections Settings' 網路 page sets; run over SSH, that waits for the next boot, as applying
@@ -86,7 +97,7 @@ Nekoland draws without glass, so that a key let go is seen when it is, and does 
 
 ## Configuration
 
-`~/.config/nekoland/config.toml`; see `shell/config.toml` for one that adds a
+`~/.config/nekoland/config.toml`; see `data/config/config.toml` for one that adds a
 wallpaper and an input method. Every key is optional:
 
 | Key | Meaning |
@@ -263,7 +274,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   title and its text. A click on one does what its banner would and takes it away; the ×
   on one or on a stack under the pointer, 清除 over a program's spread out and 清除全部
   clear them. It scrolls when taller than the screen.
-- Settings, `nekoland-settings` from `ui/`, opened from the system menu, is a GTK and
+- Settings, `nekoland-settings` from `crates/ui/`, opened from the system menu, is a GTK and
   libadwaita application, as GNOME's settings are, so it looks as the system's GTK style
   says. Its desktop page has a group each for the applications, with their four ways to
   be shown, the Dock, the menu bar, how long notifications stay, the hot corners and the
@@ -337,7 +348,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   RemoteApp (`nekoland-settings --windows-app`), at the display's scale: the page has Windows list the programs in
   its Start menu, with their icons and the types of file they open, so that such a file
   opens in Windows from Files. One connection is kept for all of them, in which an agent
-  of Nekoland's (`ui/src/settings/windows/agent.ps1`) starts the programs and tells their windows
+  of Nekoland's (`crates/ui/src/settings/windows/agent.ps1`) starts the programs and tells their windows
   apart, so that each is its own application in the Dock under Nekoland's title bar.
   Microsoft Store and what is installed from it are among the programs listed, known by
   their names there (`shell:AppsFolder\…`) rather than by paths that change as they update.
@@ -353,9 +364,9 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   the file's menu there, as Windows last listed it for files of the kind, and the
   programs installed in Wine's bottles to open the file with, and what those add to the
   menu themselves, as 7-Zip does, which a Windows program built with MinGW
-  (`ui/src/settings/windows/shellmenu.c`) asks them for. Copy `shell/io.github.koukeneko.Nekoland.Settings.desktop` to
+  (`crates/ui/src/settings/windows/shellmenu.c`) asks them for. Copy `data/applications/io.github.koukeneko.Nekoland.Settings.desktop` to
   `~/.local/share/applications/` to find it among the applications.
-- The launcher, `nekoland-launcher` from `ui/`, opens with Alt+Space and closes with it
+- The launcher, `nekoland-launcher` from `crates/ui/`, opens with Alt+Space and closes with it
   again or when anything else is clicked. It finds applications by name, in the user's
   language too, its own commands, and files in the home folder, and takes an input
   method. It also answers sums, percentages and unit conversions (`5 km to mi`,
@@ -411,7 +422,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   `quicklinks` or `notes`.
 
 Programs learn whether to be dark from `xdg-desktop-portal`. With
-`xdg-desktop-portal-gtk` installed, copy `shell/nekoland-portals.conf` to
+`xdg-desktop-portal-gtk` installed, copy `data/system/nekoland-portals.conf` to
 `~/.config/xdg-desktop-portal/`; the GSetting
 `org.gnome.desktop.interface color-scheme` then switches them. The portal runs in a
 graphical session only: Nekoland starts systemd's `graphical-session.target` through
@@ -423,7 +434,7 @@ stops it as it ends, so the person's units wanted by that target run with it too
 Nekoland draws the bar along the top itself, as the Mac does:
 
 - The cat on the left opens the system menu: Settings, sleep, restart, shut down, lock
-  the screen and log out. Restart, shut down and log out ask first, in a dialog (`nekoland-confirm`, from `ui/`).
+  the screen and log out. Restart, shut down and log out ask first, in a dialog (`nekoland-confirm`, from `crates/ui/`).
 - Then the active application's menu, by its name, built from the actions it
   exports on D-Bus (About, Settings, Keyboard Shortcuts, Quit) and what Nekoland
   does for any program (hide, hide others, show all).
@@ -617,7 +628,7 @@ notifications, the overview's desktops and what `glass` names are drawn over a b
 saturated to 180% as Apple's macOS design kits have the menu bar's glass, and faintly
 lighter toward its top. What
 `glass` names draws its own colour on top, so it has to be translucent for the glass to
-show; the styles in `shell/` are. Nekoland's own surfaces take a tint. The menu bar and the
+show; the styles in `data/themes/` are. Nekoland's own surfaces take a tint. The menu bar and the
 Dock have a tint and blur of their own; all other glass, GTK's menus and sidebars among it,
 shares one, and Settings' 外觀 page sets both. In the dark, Nekoland's own glass keeps 60%
 of its tint, and so do GTK's menus, sidebars and alerts in its style, as the Mac's dark menus let about half of what is behind them through, measured
@@ -635,7 +646,7 @@ windows on the same glass.
 
 GTK 4's menus are as the Mac's: a submenu opens beside its menu, on the right or, without
 room there, on the left, instead of sliding in over it, and no popover has an arrow. GTK
-leaves both to each program, so `libnekoland_menus.so`, from `menus/`, is loaded into what
+leaves both to each program, so `libnekoland_menus.so`, from `crates/menus/`, is loaded into what
 Nekoland starts through `LD_PRELOAD`, from beside the `nekoland` binary, and changes each
 popover as it is made. A button a program opens a popover from itself, as a browser's site
 menu, is solid ink while the popover shows, as GTK's own menu button is: the library marks
@@ -669,7 +680,7 @@ the notifications that came in while locked and a message as Settings' 鎖定畫
 them, over a preview `nekoland-lock --preview FILE WIDTH HEIGHT` draws. The compositor
 keeps those notifications in `$XDG_RUNTIME_DIR/nekoland-lock-notices` for it, emptied as
 the screen locks. PAM checks the password through the
-`nekoland-lock` service, `shell/nekoland-lock.pam` in `/etc/pam.d`. Enter checks it,
+`nekoland-lock` service, `data/system/nekoland-lock.pam` in `/etc/pam.d`. Enter checks it,
 Escape clears it; a wrong one shakes the field red. The right one lifts the ink off the
 wallpaper before the desktop shows.
 
@@ -690,7 +701,7 @@ there, greetd's text login `agreety` takes its place.
 The menu's 切換使用者⋯, the lock screen's button and `nekoland msg switch-user` lock the
 session, then bring up a login window beside it: one waiting at the seat already, or greetd
 started on the next free console by `nekoland-login@.service`, which polkit lets the person
-at the computer start (`shell/polkit/50-nekoland-login.rules`). Choosing someone who is
+at the computer start (`data/system/polkit/50-nekoland-login.rules`). Choosing someone who is
 logged in switches to their session, where their own lock asks for the password; anyone else
 logs in there. The session switched away from keeps running and draws nothing until it is
 shown again. 登出 names the person whose session it ends. Settings' 自動登入 sets greetd's
@@ -704,7 +715,7 @@ input, and put the computer to sleep, locked as it wakes.
 
 Screenshots and screen sharing go through `wlr-screencopy` and `ext-image-copy-capture`:
 `grim` takes pictures, of a display or of one window, and `xdg-desktop-portal-wlr`, which
-`shell/nekoland-portals.conf` picks, shares a display or a window for programs that ask
+`data/system/nekoland-portals.conf` picks, shares a display or a window for programs that ask
 the portal, such as browsers and Discord. What to share is chosen in
 `nekoland-screenshare`, a window of thumbnails of the windows and the displays; windows
 are told apart by `ext-foreign-toplevel-list`. Copy and paste works
@@ -758,7 +769,7 @@ For the Apple devices it borrows the computer's Wi-Fi card while it looks for de
 may be found, through [owly](https://github.com/t4t5/owly) (`third_party/owly`, MIT, at
 b611c30 without its packet captures; its JSON gives devices' models, offers' sizes and
 receiving's progress here, as `third_party/owly/docs/cli-json.md` says): owlyd, a system service D-Bus starts, runs Apple
-Wireless Direct Link on the card, and `shell/koukedrop-engine.py` runs `owly radio up`,
+Wireless Direct Link on the card, and `data/programs/koukedrop-engine.py` runs `owly radio up`,
 `owly browse`, `owly receive` and `owly send` over it. Some cards stay on Wi-Fi meanwhile,
 sharing the router's channel, which has to be 6, 44 or 149; others leave Wi-Fi until it is
 given back. `owly doctor` says which, and owly's README lists the cards tried. A phone
@@ -768,7 +779,7 @@ address, so two of one name are two. Settings'
 KoukeDrop page turns each kind of device off. Quick Share needs no card of its own: it
 goes over the network the computer is on through
 [rquickshare](https://github.com/Martichou/rquickshare)'s `core_lib`
-(`third_party/rquickshare`, GPL-3.0) in `nekoland-koukedrop-quickshare` (`quickshare/`).
+(`third_party/rquickshare`, GPL-3.0) in `nekoland-koukedrop-quickshare` (`crates/quickshare/`).
 Both run as programs of their own, which the app talks to in JSON lines. Received files'
 names are kept to their last part, so a sender can't write outside Downloads.
 `NEKOLAND_KOUKEDROP_SIMULATE=1`, or `simulate = true` in `~/.config/nekoland/koukedrop.toml`,
@@ -840,7 +851,7 @@ session that started last.
 
 Nekoland's design language reaches GTK 4 and libadwaita applications through the system's
 style, as a Mac's controls change when the system does, without changing the applications.
-`shell/gtk/nekoland.css` sets libadwaita's colours to Nekoland's paper and ink, with what
+`data/themes/gtk/nekoland.css` sets libadwaita's colours to Nekoland's paper and ink, with what
 is selected in solid ink, light and dark, and windows to 14px corners; draws GTK's
 buttons, switches, sliders, fields, segmented controls, menus, calendars, tabs, sidebar
 selection, dialogs, toasts and tooltips as the design language has them; has what is pressed give and spring back, buttons, switches, sliders, cards and the tiles of a grid; and leaves sidebars see-through, on the glass Nekoland
@@ -850,8 +861,8 @@ turns it on: it puts the file in `~/.config/gtk-4.0/nekoland/` and imports it fr
 `~/.config/gtk-4.0/gtk.css`, keeping what else that file has, and keeps it up to date with Settings.
 It sets their text in Ubuntu Sans and Noto Sans CJK TC, as Nekoland's own is set.
 
-Corners come from one place, `common/src/radius.rs`, which the compositor and the programs share
-and `shell/gtk/nekoland.css` repeats as `--nekoland-radius-*` (a test keeps them alike).
+Corners come from one place, `crates/common/src/radius.rs`, which the compositor and the programs share
+and `data/themes/gtk/nekoland.css` repeats as `--nekoland-radius-*` (a test keeps them alike).
 What sits inside something else, a menu's rows, what is lit, a segment, has one radius,
 6; whatever holds rounded pieces is rounder by the gap between them, so their corners
 share a centre: a well of rows 4 in is 10, a menu with its rows 8 in is 14, and a panel of
@@ -865,8 +876,8 @@ Settings shows it at once, and turned off it opens again without it. It needs GT
 or later, the first to read CSS variables and `prefers-color-scheme` in a stylesheet.
 
 GTK 3 programs get the same look as a theme, `Nekoland`, which install.sh puts in
-`/usr/local/share/themes`: `shell/gtk3/Nekoland/` holds its light and dark variants, on
-Adwaita's, with the colours of `shell/gtk/nekoland.css`. Turning the look on in Settings
+`/usr/local/share/themes`: `data/themes/gtk3/Nekoland/` holds its light and dark variants, on
+Adwaita's, with the colours of `data/themes/gtk/nekoland.css`. Turning the look on in Settings
 makes it GNOME's `gtk-theme`, which GTK 3 programs on Wayland read, and turning it off puts
 the default back. X11 programs are given that setting, the icon and cursor themes, the
 font, the buttons of the title bar, whether to be dark, and the DPI, GDK scale and cursor
@@ -885,13 +896,13 @@ bar; fullscreen, it is not drawn. It is drawn as GTK's header bar is: in Nekolan
 while Settings has that on, in Adwaita's otherwise. A Windows App program's window, which
 has Windows' title bar in it, has the bar over that one.
 
-`nekoland-calendar`, from `ui/`, is a small calendar of GTK's and libadwaita's own widgets
+`nekoland-calendar`, from `crates/ui/`, is a small calendar of GTK's and libadwaita's own widgets
 with no styling of its own: a month, the chosen day's events, kept in
 `~/.local/share/nekoland/calendar.tsv`, a search, a menu and a dialog to add one. It is
 there to try the look on an application that knows nothing of it;
-`shell/io.github.koukeneko.Nekoland.Calendar.desktop` puts it among the applications.
+`data/applications/io.github.koukeneko.Nekoland.Calendar.desktop` puts it among the applications.
 
-`nekoland-store`, from `ui/`, is Market: an app store over apt, Snap, Flathub and Homebrew, and
+`nekoland-store`, from `crates/ui/`, is Market: an app store over apt, Snap, Flathub and Homebrew, and
 over the vendors' own apt repositories. An app found in several shows once, with a row per
 source giving its version, size, how it updates and how it is confined; the picked row is
 the one 安裝 uses, and an installed one can be switched for another. It reads AppStream,
@@ -908,9 +919,9 @@ nothing in it; what Market installed is kept in `~/.local/share/nekoland/market.
 that it can be removed whole. A cursor theme's page fetches the pack to try its cursors on
 before it is installed; an icon theme's page draws the Dock's applications in it. 套用 sets
 `icon_theme` or `cursor_theme`, and GNOME's matching setting, as Settings does.
-`shell/io.github.koukeneko.Nekoland.Store.desktop` puts it among the applications, as the
+`data/applications/io.github.koukeneko.Nekoland.Store.desktop` puts it among the applications, as the
 program that opens `.deb` files, which it is also given on its command line
-(`nekoland-store app.deb`). A package file's page (`ui/src/store/deb.rs`) shows what
+(`nekoland-store app.deb`). A package file's page (`crates/ui/src/store/deb.rs`) shows what
 `dpkg-deb -f` reads from it, what `apt-get --simulate` would install or remove with it, and
 whether the installed version is older, the same or newer; 安裝, 更新, 重新安裝 or 降級 runs
 `apt-get install` on the file under the same `sudo -A`, so that its dependencies come from
@@ -918,7 +929,7 @@ the repositories. A package for another processor, or one whose dependencies apt
 find, says so in place of the button.
 
 Nekoland comes with no web browser. Market's 瀏覽器 page lists the ones it can install on
-this computer (`ui/src/store/browsers.rs`): each from Flathub, the Snap Store, Ubuntu or its
+this computer (`crates/ui/src/store/browsers.rs`): each from Flathub, the Snap Store, Ubuntu or its
 vendor's repository, whichever this computer has, with its icon fetched from Flathub; the
 first one installed becomes the default for web links. At each login the compositor runs
 `nekoland-store --choose-browser`, which ends at once if there is a browser or the choice
@@ -927,7 +938,7 @@ the same browsers in a new order each time, none picked, the one picked installe
 default and opened. While there is none, Settings' 預設應用程式 shows 網頁瀏覽器 as 未安裝,
 with 取得 opening Market's 瀏覽器 page.
 
-`nekoland-filechooser`, from `ui/`, is the window programs open and save files in when they
+`nekoland-filechooser`, from `crates/ui/`, is the window programs open and save files in when they
 ask `xdg-desktop-portal`: browsers, Flatpak and Snap applications, GTK 4's file dialog,
 Electron, and GTK 3's native one, as Nekoland sets `GTK_USE_PORTAL=1`; a GTK 3 program that
 builds its own `GtkFileChooserDialog` keeps GTK's. The places are on the left (recent files, the home folders, the bookmarks Files
@@ -938,25 +949,25 @@ whole window, and asks before replacing a file. Ctrl+L, or `/` or `~`, types a p
 shows hidden files. It remembers the view, hidden files and the unfolding in
 `~/.config/nekoland/file-chooser.ini`. To use it, install it as
 `/usr/local/bin/nekoland-filechooser` (or change the path in the `.service` file), copy
-`shell/nekoland.portal` to `/usr/share/xdg-desktop-portal/portals/`,
-`shell/org.freedesktop.impl.portal.desktop.nekoland.service` to
-`~/.local/share/dbus-1/services/` and `shell/io.github.koukeneko.Nekoland.FileChooser.desktop`
-to `~/.local/share/applications/`, and `shell/nekoland-portals.conf` as above; they take effect
+`data/system/nekoland.portal` to `/usr/share/xdg-desktop-portal/portals/`,
+`data/services/org.freedesktop.impl.portal.desktop.nekoland.service` to
+`~/.local/share/dbus-1/services/` and `data/applications/io.github.koukeneko.Nekoland.FileChooser.desktop`
+to `~/.local/share/applications/`, and `data/system/nekoland-portals.conf` as above; they take effect
 once D-Bus reloads its configuration and the portal starts again, as at the next login. The window opens in the middle of the screen, not over the program
 that asked, which needs xdg-foreign; it has no type-ahead in the list, no completion of typed
 paths, and does not take files dropped on it.
 
-`nekoland-fileop copy|move <folder> <path>...`, from `ui/`, copies or moves files and folders
+`nekoland-fileop copy|move <folder> <path>...`, from `crates/ui/`, copies or moves files and folders
 into a folder; files dropped on a folder on the desktop or in the Dock are moved with it, or copied when the folder is on another drive, so it
 must be on the `PATH`. Its window shows only when the work takes more than half a second, with
 how far it is and the time left, and comes up at once when a name is taken there: 略過,
 保留兩者 (「季報 2.pdf」) or 取代, which for two folders is 合併 and asks again for the files
 inside, optionally for every later clash. A file and a folder of one name do not overwrite
 each other; the one replaced goes to the trash. When something fails it says why and offers
-略過 or 重試. Copy `shell/io.github.koukeneko.Nekoland.FileOperation.desktop` to
+略過 or 重試. Copy `data/applications/io.github.koukeneko.Nekoland.FileOperation.desktop` to
 `~/.local/share/applications/` for its name and icon. Each piece of work has its own window.
 
-`nekoland-files`, from `ui/`, is a file manager after the Mac's Finder: tabs, the places on
+`nekoland-files`, from `crates/ui/`, is a file manager after the Mac's Finder: tabs, the places on
 glass at the left (最近使用, the home folders, 垃圾桶, the bookmarks, drives with an eject
 button, the network and the tags), and a folder seen as icons, as a list with folders that
 unfold, as columns or as a gallery, with a preview at the right. A search looks in the folder
@@ -969,11 +980,11 @@ numbered name; files compress into a `.zip`, a picture turns or becomes the wall
 `nekoland-fileop`'s, a drag held over a folder opens it, and pictures, PDFs and videos show
 thumbnails from Files' cache, made with `pdftoppm` and `ffmpeg` when missing. It answers
 `org.freedesktop.FileManager1` when Nautilus does not hold it, so 在檔案中顯示 comes to it;
-`install.sh` installs `shell/org.freedesktop.FileManager1.service` and
-`shell/io.github.koukeneko.Nekoland.Files.desktop`. It remembers the view, the preview, hidden
+`install.sh` installs `data/services/org.freedesktop.FileManager1.service` and
+`data/applications/io.github.koukeneko.Nekoland.Files.desktop`. It remembers the view, the preview, hidden
 files and the icon size in `~/.config/nekoland/files.ini`.
 
-`nekoland-tasks`, from `ui/`, is the task manager, in five pages chosen in the header bar, or
+`nekoland-tasks`, from `crates/ui/`, is the task manager, in five pages chosen in the header bar, or
 at the bottom of a narrow window. 處理程序 has meters across the top, the CPU, memory, disks,
 network and a GPU where there is one, over the last minute, and below them each application
 with its processes, then the user's other processes, read from `/proc` every second. Pressing
@@ -989,7 +1000,7 @@ of it; 詳細資料 lists every process on the machine in columns to sort by; �
 restart. Ctrl+F searches a list, and `NEKOLAND_TASKS_PAGE=performance:gpu` opens on a page,
 and on a device of 效能.
 
-`nekoland-preview`, from `ui/`, is 預覽程式: PDFs and pictures, as the Mac's Preview opens
+`nekoland-preview`, from `crates/ui/`, is 預覽程式: PDFs and pictures, as the Mac's Preview opens
 them, with its menus and keys (⌘ is Ctrl, ⌥ is Alt), one file or many in a window. The
 sidebar shows thumbnails, a PDF's 目錄, its 標示重點和附註 and 書籤, or a 聯絡表 of them all;
 pages are dragged in it to reorder them, and files dropped on it are added or inserted. A PDF
@@ -1008,7 +1019,7 @@ OpenEXR (ImageMagick). 檢閱器 (Ctrl+I) shows a file's details, EXIF and keywo
 `slurp`), 列印, the 放大鏡 and 幻燈片秀 are there too; formats gdk-pixbuf cannot read are
 converted by ImageMagick, and an Illustrator `.ai` is read as the PDF it holds.
 
-`nekoland-disk`, from `ui/`, is 磁碟用量: where a folder's space went. A place in its sidebar,
+`nekoland-disk`, from `crates/ui/`, is 磁碟用量: where a folder's space went. A place in its sidebar,
 a folder chosen or dropped on it, or a folder opened with it is scanned on a thread of its
 own, staying on its disk, counting the blocks each file takes and a file with several names
 once, and leaving out the places listed under 排除的位置. It is drawn as a sunburst or a
@@ -1019,7 +1030,7 @@ folder's many smallest files are drawn as one item. 快速查看, 在「檔案�
 kept in `~/.local/state/nekoland/disk`, five of each folder, for 最近的掃描 and for comparing
 with a later one; 儲存掃描檔 writes one as a gzipped `.nekoscan` to open elsewhere.
 
-`nekoland-disks`, from `ui/`, is 磁碟: the drives and what is on them. `lsblk` and `losetup`
+`nekoland-disks`, from `crates/ui/`, is 磁碟: the drives and what is on them. `lsblk` and `losetup`
 are read every three seconds, and each drive's partitions and free space are drawn side by
 side as wide as they are large, with how full each is, beside a list of them. Choosing one
 shows what can be done to it: 掛載 and 卸載 through `udisksctl`, 停用 or 啟用 for swap, 調整大小
@@ -1095,8 +1106,8 @@ application draws itself.
 
 ## Widgets
 
-`ui/` holds Nekoland's own widgets, written in [Slint](https://slint.dev): the
-colours and sizes in `ui/ui/theme.slint`, the widgets in `ui/ui/widgets.slint`.
+`crates/ui/` holds Nekoland's own widgets, written in [Slint](https://slint.dev): the
+colours and sizes in `crates/ui/ui/theme.slint`, the widgets in `crates/ui/ui/widgets.slint`.
 `cargo run -p nekoland-ui` opens a window with all of them. It follows the
 system's dark or light setting; `NEKOLAND_THEME=dark` or `light` pins one.
 
@@ -1148,6 +1159,6 @@ The starting point was `smallvil`, the minimal example compositor of Smithay
 and X11 (commit 0d3d212), with Nekoland's fixes to it, among them handing a drag over
 an X11 window's surface to XDND.
 
-截圖's shutter, `ui/src/shot/shutter.raw`, is `camera-shutter` from the freedesktop sound
+截圖's shutter, `crates/ui/src/shot/shutter.raw`, is `camera-shutter` from the freedesktop sound
 theme, recorded by freesound user horsthorstensen (freesound.org sound 72714), played
 lower and slower; like the original, it is under CC BY-SA.

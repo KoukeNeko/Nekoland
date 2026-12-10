@@ -878,7 +878,7 @@ impl MenuBar {
                 (false, false) => colors.ink_3,
             };
             if entry.checked == Some(true) {
-                // The same mark GTK's menus show, from shell/gtk/nekoland.css.
+                // The same mark GTK's menus show, from data/themes/gtk/nekoland.css.
                 if let Some(mark) = text::named_icon("nekoland-check-symbolic", "", CHECK_MARK, color) {
                     let _ = cr.set_source_surface(&mark, x + f64::from(CHECK_INSET), center - f64::from(CHECK_MARK) / 2.0);
                     let _ = cr.paint();
@@ -894,7 +894,7 @@ impl MenuBar {
             show_text(&cr, &entry.label, &label_font, x + indent, center, color);
             let trailing_color = if lit { colors.on_ink } else { colors.ink_3 };
             if !entry.children.is_empty() {
-                // The same arrow GTK's menus show, from shell/gtk/nekoland.css.
+                // The same arrow GTK's menus show, from data/themes/gtk/nekoland.css.
                 if let Some(arrow) = text::named_icon("nekoland-submenu-symbolic", "", 16, trailing_color) {
                     let _ = cr.set_source_surface(&arrow, x + w - 22.0, center - 8.0);
                     let _ = cr.paint();

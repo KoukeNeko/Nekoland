@@ -54,8 +54,8 @@ const PLAIN_BUTTONS: ButtonShape = ButtonShape { width: 32, inset: 8, radius: 12
 const LIGHTS: ButtonShape = ButtonShape { width: 22, inset: 12, radius: 7.0 };
 const BUTTONS: i32 = 3;
 /// The traffic lights' colours, as GTK's are given them.
-const SOFT_LIGHTS: &str = include_str!("../../shell/gtk/window-buttons-soft.css");
-const STANDARD_LIGHTS: &str = include_str!("../../shell/gtk/window-buttons-standard.css");
+const SOFT_LIGHTS: &str = include_str!("../../data/themes/gtk/window-buttons-soft.css");
+const STANDARD_LIGHTS: &str = include_str!("../../data/themes/gtk/window-buttons-standard.css");
 const CORNER_RADIUS: f64 = crate::radius::WINDOW as f64;
 const TITLE_FONT: &str = "Bold 11";
 const GLYPH: f64 = 4.0;
@@ -520,7 +520,7 @@ pub fn title_element_at(
 /// under it.
 fn header_colors(drawn: &Drawn) -> ((f64, f64, f64), (f64, f64, f64, f64), (f64, f64, f64, f64)) {
     if drawn.look {
-        // Paper, ink and line of shell/gtk/nekoland.css, the bar the same with the focus
+        // Paper, ink and line of data/themes/gtk/nekoland.css, the bar the same with the focus
         // and without.
         let colors = menubar::colors(drawn.dark);
         let (ink, paper, line) = if drawn.dark {

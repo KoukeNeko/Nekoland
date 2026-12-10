@@ -22,7 +22,7 @@ system=$(. /etc/os-release && echo "$ID-$VERSION_ID")
 # Without systemd running, as in unkernel's guest, there are no services to start.
 booted_with_systemd() { [ -d /run/systemd/system ]; }
 
-# Build tools and the development files of what the compositor and ui/ link to.
+# Build tools and the development files of what the compositor and crates/ui link to.
 build_packages="build-essential pkg-config clang libclang-dev git curl ca-certificates cargo rustc golang-go
     libwayland-dev libxkbcommon-dev libinput-dev libudev-dev libseat-dev libgbm-dev libdrm-dev
     libegl-dev libgles-dev libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev libgtk-4-dev
@@ -138,9 +138,9 @@ else
     say "Building (the first build takes a while)"
     target=${CARGO_TARGET_DIR:-$src/target}
     (cd "$src" && CARGO_TARGET_DIR=$target "$cargo" build --release --locked --workspace)
-    sh "$src/shell/build-shellmenu.sh" "$target/release"
-    sh "$src/shell/build-vpn.sh" "$target/release"
-    sh "$src/shell/build-koukedrop.sh" "$target/release"
+    sh "$src/scripts/build-shellmenu.sh" "$target/release"
+    sh "$src/scripts/build-vpn.sh" "$target/release"
+    sh "$src/scripts/build-koukedrop.sh" "$target/release"
 fi
 
 say "Installing into /usr/local"
@@ -167,47 +167,47 @@ fi
 login_window=false
 if login_window_possible && [ -x /usr/sbin/greetd ]; then
     say "Installing the login window"
-    sudo sh "$src/shell/install-login-window.sh" "$src"
+    sudo sh "$src/scripts/install-login-window.sh" "$src"
     login_window=true
 fi
 # The commit installed and the checkout it came from, which Settings and Market update from.
 sudo install -d /usr/local/share/nekoland
 git -C "$src" rev-parse HEAD | sudo tee /usr/local/share/nekoland/COMMIT >/dev/null
 printf '%s\n' "$src" | sudo tee /usr/local/share/nekoland/SOURCE >/dev/null
-sudo install -Dm 644 -t /usr/local/share/applications "$src"/shell/*.desktop
+sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/*.desktop
 # Folders open in Files, not in whichever installed program also lists them first, unless the
 # person picked another (GIO reads this for XDG_CURRENT_DESKTOP=Nekoland).
-sudo install -Dm 644 -t /usr/local/share/applications "$src"/shell/nekoland-mimeapps.list
+sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/nekoland-mimeapps.list
 # GIO finds which program opens a kind of file from the folder's cache, not the files themselves.
 sudo update-desktop-database -q /usr/local/share/applications
 # Icons Files uses that Adwaita lacks; a theme that has its own still draws its own.
-sudo install -Dm 644 -t /usr/local/share/icons/hicolor/scalable/actions "$src"/shell/icons/*.svg
+sudo install -Dm 644 -t /usr/local/share/icons/hicolor/scalable/actions "$src"/data/themes/icons/*.svg
 # Nekoland's applications keep their icons under any theme; the other applications' icons it
 # draws are its own theme, the one used until the person picks another.
-sudo install -Dm 644 -t /usr/local/share/icons/hicolor/scalable/apps "$src"/shell/icons/apps/io.github.koukeneko.Nekoland.*.svg
-sudo install -Dm 644 -t /usr/local/share/icons/Nekoland "$src/shell/icons/Nekoland/index.theme"
+sudo install -Dm 644 -t /usr/local/share/icons/hicolor/scalable/apps "$src"/data/themes/icons/apps/io.github.koukeneko.Nekoland.*.svg
+sudo install -Dm 644 -t /usr/local/share/icons/Nekoland "$src/data/themes/icons/Nekoland/index.theme"
 # The look's theme for GTK 3 programs, light and dark.
-sudo install -Dm 644 -t /usr/local/share/themes/Nekoland "$src/shell/gtk3/Nekoland/index.theme"
-sudo install -Dm 644 -t /usr/local/share/themes/Nekoland/gtk-3.0 "$src"/shell/gtk3/Nekoland/gtk-3.0/*.css
+sudo install -Dm 644 -t /usr/local/share/themes/Nekoland "$src/data/themes/gtk3/Nekoland/index.theme"
+sudo install -Dm 644 -t /usr/local/share/themes/Nekoland/gtk-3.0 "$src"/data/themes/gtk3/Nekoland/gtk-3.0/*.css
 # And for Qt programs, drawn by Kvantum, which looks for themes in /usr/share only.
 kvantum=$(mktemp -d)
-python3 "$src/shell/kvantum/make-theme.py" "$kvantum"
+python3 "$src/data/themes/kvantum/make-theme.py" "$kvantum"
 sudo install -Dm 644 -t /usr/share/Kvantum/Nekoland "$kvantum"/*
 rm -r "$kvantum"
-sudo install -Dm 644 -t /usr/local/share/icons/Nekoland/scalable/apps "$src"/shell/icons/apps/*.svg
+sudo install -Dm 644 -t /usr/local/share/icons/Nekoland/scalable/apps "$src"/data/themes/icons/apps/*.svg
 # Those drawn again, simpler, for 32 pixels and less: in Nekoland's theme, and hicolor's sizes.
-sudo install -Dm 644 -t /usr/local/share/icons/Nekoland/small/apps "$src"/shell/icons/Nekoland/small/apps/*.svg
+sudo install -Dm 644 -t /usr/local/share/icons/Nekoland/small/apps "$src"/data/themes/icons/Nekoland/small/apps/*.svg
 for size in 16 24 32; do
-    sudo install -Dm 644 -t "/usr/local/share/icons/hicolor/${size}x$size/apps" "$src"/shell/icons/Nekoland/small/apps/*.svg
+    sudo install -Dm 644 -t "/usr/local/share/icons/hicolor/${size}x$size/apps" "$src"/data/themes/icons/Nekoland/small/apps/*.svg
 done
-sudo install -m 755 "$src/shell/conform-icons.py" /usr/local/bin/nekoland-conform-icons
-sudo install -m 755 "$src/shell/conform-electron.py" /usr/local/bin/nekoland-conform-electron
-sudo install -m 755 "$src/shell/hand-over-network.sh" /usr/local/bin/nekoland-hand-over-network
+sudo install -m 755 "$src/data/programs/conform-icons.py" /usr/local/bin/nekoland-conform-icons
+sudo install -m 755 "$src/data/programs/conform-electron.py" /usr/local/bin/nekoland-conform-electron
+sudo install -m 755 "$src/data/programs/hand-over-network.sh" /usr/local/bin/nekoland-hand-over-network
 # KoukeDrop's AirDrop engine, which runs owly, and owly as its own packages lay it out, in /usr:
 # owlyd, the service that lends the Wi-Fi card's AWDL link to whoever sits at the computer,
 # started by D-Bus when asked, with its D-Bus, polkit, NetworkManager and udev files, which
 # are not read from /usr/local.
-sudo install -Dm 755 "$src/shell/koukedrop-engine.py" /usr/local/libexec/nekoland-koukedrop-engine
+sudo install -Dm 755 "$src/data/programs/koukedrop-engine.py" /usr/local/libexec/nekoland-koukedrop-engine
 owly=$(mktemp -d)
 install -Dm 755 "$target/release/nekoland-owly" "$owly/release/owly"
 install -Dm 755 "$target/release/nekoland-owlyd" "$owly/release/owlyd"
@@ -221,21 +221,21 @@ fi
 sudo rm -rf /etc/systemd/system/*.wants/nekoland-owl@*.service /usr/local/lib/systemd/system/nekoland-owl@.service \
     /usr/local/bin/nekoland-owl /etc/polkit-1/rules.d/50-nekoland-owl.rules /usr/local/lib/nekoland/koukedrop
 # The sensors' panel sets the fans through it as root, polkit asking for the password.
-sudo install -Dm 755 "$src/shell/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
-sudo install -Dm 644 -t /usr/share/polkit-1/actions "$src/shell/io.github.koukeneko.Nekoland.fan.policy"
+sudo install -Dm 755 "$src/data/programs/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
+sudo install -Dm 644 -t /usr/share/polkit-1/actions "$src/data/system/polkit/io.github.koukeneko.Nekoland.fan.policy"
 # The keyring's prompters too, ahead of gcr-prompter's in /usr/share.
 sudo install -Dm 644 -t /usr/local/share/dbus-1/services \
-    "$src/shell/org.freedesktop.impl.portal.desktop.nekoland.service" \
-    "$src/shell/org.freedesktop.FileManager1.service" \
-    "$src/shell/org.gnome.keyring.SystemPrompter.service" \
-    "$src/shell/org.gnome.keyring.PrivatePrompter.service"
-sudo install -Dm 644 -t /usr/local/lib/systemd/user "$src/shell/nekoland-session.target"
+    "$src/data/services/org.freedesktop.impl.portal.desktop.nekoland.service" \
+    "$src/data/services/org.freedesktop.FileManager1.service" \
+    "$src/data/services/org.gnome.keyring.SystemPrompter.service" \
+    "$src/data/services/org.gnome.keyring.PrivatePrompter.service"
+sudo install -Dm 644 -t /usr/local/lib/systemd/user "$src/data/services/nekoland-session.target"
 # xdg-desktop-portal reads its backends from its own folder only, not from /usr/local.
-sudo install -Dm 644 -t /usr/share/xdg-desktop-portal/portals "$src/shell/nekoland.portal"
-sudo install -Dm 644 -t /usr/share/xdg-desktop-portal "$src/shell/nekoland-portals.conf"
+sudo install -Dm 644 -t /usr/share/xdg-desktop-portal/portals "$src/data/system/nekoland.portal"
+sudo install -Dm 644 -t /usr/share/xdg-desktop-portal "$src/data/system/nekoland-portals.conf"
 # xdg-desktop-portal-wlr reads its settings per desktop, by XDG_CURRENT_DESKTOP.
-sudo install -Dm 644 "$src/shell/xdpw-nekoland.ini" /etc/xdg/xdg-desktop-portal-wlr/Nekoland
-sudo install -Dm 644 "$src/shell/nekoland-lock.pam" /etc/pam.d/nekoland-lock
+sudo install -Dm 644 "$src/data/system/xdpw-nekoland.ini" /etc/xdg/xdg-desktop-portal-wlr/Nekoland
+sudo install -Dm 644 "$src/data/system/nekoland-lock.pam" /etc/pam.d/nekoland-lock
 # Logging in on the console unlocks the keyring with the login's password, as a desktop's
 # login screen does, and makes it on the first login; otherwise the first program after each
 # boot to need a kept password asks for the keyring's own.
@@ -244,7 +244,7 @@ grep -q '^auth.*pam_gnome_keyring' /etc/pam.d/login ||
 grep -q '^session.*pam_gnome_keyring' /etc/pam.d/login ||
     sudo sed -i '/^@include common-session$/a session    optional   pam_gnome_keyring.so auto_start' /etc/pam.d/login
 # An override changes only the schemas compiled beside it, and GNOME's are in /usr/share.
-sudo install -Dm 644 -t /usr/share/glib-2.0/schemas "$src/shell/90_nekoland.gschema.override"
+sudo install -Dm 644 -t /usr/share/glib-2.0/schemas "$src/data/config/90_nekoland.gschema.override"
 sudo glib-compile-schemas /usr/share/glib-2.0/schemas
 
 # The boot menu and splash in Nekoland's look, where GRUB is what boots the computer; a board that boots
@@ -253,7 +253,7 @@ sudo glib-compile-schemas /usr/share/glib-2.0/schemas
 case " $unavailable " in *" fonts-ubuntu "*) has_ubuntu_font=false ;; *) has_ubuntu_font=true ;; esac
 if [ -f /etc/default/grub ] && $has_ubuntu_font; then
     say "Installing the GRUB theme and boot splash"
-    sh "$src/shell/grub/install-theme.sh"
+    sh "$src/data/themes/grub/install-theme.sh"
 fi
 
 # Waiting for the network to come up holds the boot back by up to two minutes on Ubuntu Server
@@ -274,7 +274,7 @@ if booted_with_systemd; then
     # where it was installed, hands its profiles over once and is turned off: the two cannot both
     # own the routes, and the logins kept in the keyring go with the profiles' ids.
     say "Starting the VPN helper"
-    sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/shell/nekoland-vpnd.service"
+    sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/data/services/nekoland-vpnd.service"
     sudo systemctl daemon-reload
     if ! sudo test -e /var/lib/nekoland-vpn && sudo test -d /var/lib/plaitway; then
         say "Moving Plaitway's VPN profiles to Nekoland"
@@ -297,8 +297,8 @@ fi
 
 # What the menu bar's power and disk readings need root for, published for all to read.
 say "Starting the sensor readings"
-sudo install -Dm 755 "$src/shell/nekoland-sensors.sh" /usr/local/libexec/nekoland-sensors
-sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/shell/nekoland-sensors.service"
+sudo install -Dm 755 "$src/data/programs/nekoland-sensors.sh" /usr/local/libexec/nekoland-sensors
+sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/data/services/nekoland-sensors.service"
 if booted_with_systemd; then
     sudo systemctl daemon-reload
     sudo systemctl enable nekoland-sensors.service
@@ -337,7 +337,7 @@ nekoland-conform-icons
 config=${XDG_CONFIG_HOME:-$HOME/.config}/nekoland/config.toml
 if [ ! -e "$config" ]; then
     say "Writing $config"
-    install -Dm 644 "$src/shell/config.toml" "$config"
+    install -Dm 644 "$src/data/config/config.toml" "$config"
     # Ubuntu's wallpaper is not in Debian's apt: a colour then, where there would be black.
     [ -e /usr/share/backgrounds/warty-final-ubuntu.png ] ||
         sed -i -e '/^wallpaper = /d' -e 's|^autostart = \[|autostart = [\n    "swaybg -c 3a4a5c",|' "$config"
@@ -352,7 +352,7 @@ marker="# Nekoland: started by logging in on the first console"
 # A zsh login reads ~/.zprofile, not ~/.profile.
 profiles="$HOME/.profile"
 [ "$(basename "$(getent passwd "$(id -un)" | cut -d: -f7)")" != zsh ] || profiles="$profiles $HOME/.zprofile"
-# The login window's session reads it too, and starts Nekoland itself (shell/nekoland-session).
+# The login window's session reads it too, and starts Nekoland itself (data/programs/nekoland-session).
 for profile in $profiles; do
 say "Starting Nekoland from $profile on tty1"
 touch "$profile"

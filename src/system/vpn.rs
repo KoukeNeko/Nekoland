@@ -23,7 +23,7 @@ use crate::{
 const CLI: &str = "nekoland-vpn";
 /// How long a helper that is not running is left before it is asked again.
 const RETRY: Duration = Duration::from_secs(5);
-/// Where the helper's service listens, as `shell/nekoland-vpnd.service` starts it, unless
+/// Where the helper's service listens, as `data/services/nekoland-vpnd.service` starts it, unless
 /// `$PLAITWAY_SOCKET` says otherwise, as it does to the helper. The helper is not started while
 /// there is nothing there, as it would only say so and end, every few seconds.
 const SOCKET: &str = "/run/nekoland-vpn/vpnd.sock";

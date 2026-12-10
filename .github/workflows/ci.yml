@@ -61,9 +61,9 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          python3 shell/test_conform_electron.py
-          python3 shell/koukedrop-engine.py --self-test
-          cargo test --locked --manifest-path quickshare/Cargo.toml
+          python3 data/programs/test_conform_electron.py
+          python3 data/programs/koukedrop-engine.py --self-test
+          cargo test --locked --manifest-path crates/quickshare/Cargo.toml
           # owly's own tests, which Nekoland's changes to it have to keep passing; not its
           # conformance tests, which ask a running owlyd.
           cargo test --locked --manifest-path third_party/owly/Cargo.toml --workspace --lib --bins
@@ -72,9 +72,9 @@ jobs:
       - name: Build as install.sh does
         run: |
           cargo build --release --locked --workspace
-          sh shell/build-shellmenu.sh target/release
-          sh shell/build-vpn.sh target/release
-          sh shell/build-koukedrop.sh target/release
+          sh scripts/build-shellmenu.sh target/release
+          sh scripts/build-vpn.sh target/release
+          sh scripts/build-koukedrop.sh target/release
 
       - name: Package
         # What install.sh installs from target/release, named for this system and processor,

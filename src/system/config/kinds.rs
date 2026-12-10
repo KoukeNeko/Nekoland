@@ -257,7 +257,7 @@ pub enum ClockStyle {
 }
 
 /// How Nekoland's look draws window buttons; the traffic lights' colours are those of
-/// shell/gtk/window-buttons-soft.css and window-buttons-standard.css.
+/// data/themes/gtk/window-buttons-soft.css and window-buttons-standard.css.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowButtons {

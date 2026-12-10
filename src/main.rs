@@ -30,7 +30,7 @@ use smithay::reexports::{
 pub use state::Nekoland;
 
 /// Where a nested Nekoland keeps the outer session's X display, which XWayland's replaces;
-/// `shell/xrdp-clipboard.sh` reads it.
+/// `data/programs/xrdp-clipboard.sh` reads it.
 const HOST_DISPLAY: &str = "NEKOLAND_HOST_DISPLAY";
 
 /// Where the kernel lists the GPUs; one that can draw has a render node, `renderD128` and on.
@@ -40,7 +40,7 @@ const GTK_RENDERER: &str = "GSK_RENDERER";
 const GTK_RENDERER_WITHOUT_GL: &str = "cairo";
 const SESSION_TYPE: &str = "XDG_SESSION_TYPE";
 const SESSION_TYPE_WAYLAND: &str = "wayland";
-/// `shell/nekoland-session.target`, which brings up systemd's graphical session.
+/// `data/services/nekoland-session.target`, which brings up systemd's graphical session.
 const SESSION_TARGET: &str = "nekoland-session.target";
 /// Runs the compositor for Sunshine, with no display: see `headless`.
 const HEADLESS_FLAG: &str = "--headless";
@@ -310,7 +310,7 @@ fn watch_and_serve(
             std::iter::once(directory.to_path_buf()).chain(std::env::split_paths(&path)),
         )?;
         std::env::set_var("PATH", joined);
-        // GTK's submenus open beside their menus, as the Mac's do; see menus/src/lib.rs.
+        // GTK's submenus open beside their menus, as the Mac's do; see crates/menus/src/lib.rs.
         let menus = directory.join("libnekoland_menus.so");
         if menus.exists() {
             let mut preload = menus.into_os_string();
@@ -367,7 +367,7 @@ fn start_programs(data: &mut Nekoland, owns_session: bool, command: Option<&str>
     if data.remote {
         // shortcut: text only, and xrdp's side is looked at twice a second; bridge the
         // selections in the compositor once other kinds of content are wanted across.
-        data.clipboard_services.extend(config::spawned(include_str!("../shell/xrdp-clipboard.sh")));
+        data.clipboard_services.extend(config::spawned(include_str!("../data/programs/xrdp-clipboard.sh")));
     }
     // The launcher's clipboard history; it ends with the display it watches. Without a
     // type, wl-paste takes one from the name of the file its output goes to, and the log

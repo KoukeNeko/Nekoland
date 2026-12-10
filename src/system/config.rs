@@ -82,7 +82,7 @@ pub struct Config {
     /// Whether nekoland-lock shows the wallpaper, and blurs it, rather than the paper alone.
     pub lock_wallpaper: bool,
     pub lock_blur: bool,
-    /// How nekoland-lock looks, read by it alone; see lock/src/main.rs.
+    /// How nekoland-lock looks, read by it alone; see crates/lock/src/main.rs.
     pub lock_style: String,
     pub lock_clock_color: String,
     pub lock_clock_weight: String,
@@ -118,7 +118,7 @@ pub struct Config {
     pub lock_sticker: String,
     pub lock_sticker_at: Vec<f64>,
     pub lock_sticker_size: u32,
-    /// The rest of Good Lock's LockStar and ClockFace; see lock/src/main.rs and the README.
+    /// The rest of Good Lock's LockStar and ClockFace; see crates/lock/src/main.rs and the README.
     pub lock_stickers: Vec<toml::Table>,
     pub lock_wallpaper_folder: String,
     pub lock_lock_icon: String,

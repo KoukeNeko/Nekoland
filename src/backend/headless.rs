@@ -40,7 +40,7 @@ use crate::{
 };
 
 pub const OUTPUT_NAME: &str = "HEADLESS-1";
-/// The user units Settings writes for Sunshine (ui/src/settings/sunshine.rs): one streams the
+/// The user units Settings writes for Sunshine (crates/ui/src/settings/sunshine.rs): one streams the
 /// desktop at the computer, the other runs a session of its own, headless, for it.
 pub const DESKTOP_UNIT: &str = "nekoland-sunshine.service";
 pub const SESSION_UNIT: &str = "nekoland-remote-session.service";

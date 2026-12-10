@@ -4,8 +4,8 @@ description: Nekoland's app icons - restyle the icons of installed apps so they 
 ---
 
 Nekoland's icons are one icon theme, `Nekoland`, in two halves: the hand-drawn
-ones in `shell/icons/apps` (installed to `/usr/local/share/icons/Nekoland`), and
-the ones `shell/conform-icons.py` makes from other apps' own icons, in the
+ones in `data/themes/icons/apps` (installed to `/usr/local/share/icons/Nekoland`), and
+the ones `data/programs/conform-icons.py` makes from other apps' own icons, in the
 person's `~/.local/share/icons/Nekoland/scalable/apps`. The compositor looks in
 it before Yaru; Settings › 外觀 has the switch and the list of both halves.
 While the switch is on, the compositor runs the tool again (`--refresh`) whenever a
@@ -14,7 +14,7 @@ Folders and other places come from Yaru as they are.
 
 ## The rules every icon follows
 
-Settings › 設計語言 › 圖示 shows these as a drawing (`ui/src/icon-sheet.svg`);
+Settings › 設計語言 › 圖示 shows these as a drawing (`crates/ui/src/icon-sheet.svg`);
 its figures are the tool's, so change the two together.
 
 - A 128 canvas; the tile is a superellipse (n = 5) 103 across, 12.5 from the edge.
@@ -36,7 +36,7 @@ edit the generated SVGs.
 
 1. Run it with a sheet, on a machine that has the apps installed:
 
-       /usr/bin/python3 shell/conform-icons.py --sheet /tmp/conform-sheet.html --report
+       /usr/bin/python3 data/programs/conform-icons.py --sheet /tmp/conform-sheet.html --report
 
    It skips every icon that has a hand-drawn one, and prints one JSON entry per
    icon: `mode`, `tile`, `fill` (share of the bounding box covered), `light`
@@ -72,7 +72,7 @@ edit the generated SVGs.
 ## Drawing an icon by hand
 
 For Nekoland's own apps and the common ones worth more than a restyle. Each is
-one SVG in `shell/icons/apps`, named as the app's `Icon=` names it.
+one SVG in `data/themes/icons/apps`, named as the app's `Icon=` names it.
 
 - Show a few versions before replacing anything: render each at 280, 64, 40 and
   24 pixels beside the current icon, and let the person choose. An icon that is

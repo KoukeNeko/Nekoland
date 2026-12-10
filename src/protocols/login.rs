@@ -101,7 +101,7 @@ fn switch_to_login_window() -> zbus::Result<()> {
         }
     }
     // Else a new one, greetd on the next free console; polkit lets whoever is at the
-    // computer start it (shell/polkit/50-nekoland-login.rules).
+    // computer start it (data/system/polkit/50-nekoland-login.rules).
     let systemd = Proxy::new(&bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager")?;
     let instance = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
     let unit = format!("{LOGIN_UNIT}{instance}.service");
