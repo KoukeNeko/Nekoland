@@ -772,7 +772,8 @@ pub struct Dock {
     /// icons, which are many, would be drawn and sent to the screen again each time.
     media_layer: Option<MediaLayer>,
     label: Option<(Key, bool, Picture, Instant)>,
-    held: Option<Picture>,
+    /// The dragged icon, and whether its picture was read: until it is, it is drawn again.
+    held: Option<(Picture, bool)>,
     /// An icon let go off the Dock, fading away where it was let go.
     poof: Option<(Picture, Point<i32, Logical>, Instant)>,
     tag: Option<(bool, Picture)>,

@@ -528,7 +528,7 @@ impl Nekoland {
                 (pos.x - drag.grab.x * HELD_SCALE).round() as i32,
                 (pos.y - drag.grab.y * HELD_SCALE).round() as i32,
             ));
-            self.dock.poof = self.dock.held.take().map(|held| (held, at, Instant::now()));
+            self.dock.poof = self.dock.held.take().map(|(held, _)| (held, at, Instant::now()));
         }
         match drag.what {
             Dragged::App { app_id, .. } => {

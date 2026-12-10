@@ -1193,8 +1193,9 @@ impl Nekoland {
             return;
         };
         let removing = drag.slot.is_none() && drag.kept;
-        if self.dock.held.is_none() {
+        if self.dock.held.as_ref().is_none_or(|(_, read)| !read) {
             let size = (f64::from(self.dock_sizes().art) * HELD_SCALE).round() as i32;
+            let waits = text::icon_waits();
             let (image, name) = match &drag.what {
                 Dragged::App { app_id, icon } => {
                     let (icon, name) = (icon.clone(), app_id.clone());
@@ -1208,7 +1209,7 @@ impl Nekoland {
                     (self.folder_icon(&path, size, dark), folder_stacks::folder_name(&path))
                 }
             };
-            self.dock.held = text::canvas(size, size).ok().and_then(|surface| {
+            let held = text::canvas(size, size).ok().and_then(|surface| {
                 {
                     let cr = Context::new(&surface).ok()?;
                     match &image {
@@ -1221,6 +1222,7 @@ impl Nekoland {
                 }
                 text::picture(surface)
             });
+            self.dock.held = held.map(|held| (held, text::icon_waits() == waits));
         }
         self.dock.tag = match self.dock.tag.take() {
             Some(tag) if removing && tag.0 == dark => Some(tag),
@@ -1304,7 +1306,7 @@ impl Nekoland {
     /// The icon being dragged off the Dock with its tag, and the puff of one let go off it.
     fn dock_drag_overlays<'a>(&'a self, ids: &'a Ids, overlays: &mut Vec<Overlay<'a>>) {
         let pointer = self.seat.get_pointer().map(|pointer| pointer.current_location());
-        if let (Some(drag), Some(held), Some(pos)) = (&self.dock.drag, &self.dock.held, pointer) {
+        if let (Some(drag), Some((held, _)), Some(pos)) = (&self.dock.drag, &self.dock.held, pointer) {
             let at = Point::from((
                 (pos.x - drag.grab.x * HELD_SCALE).round() as i32,
                 (pos.y - drag.grab.y * HELD_SCALE).round() as i32,
