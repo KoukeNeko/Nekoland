@@ -675,6 +675,7 @@ fn wine_wanted() -> bool {
         .application_id("io.github.koukeneko.Nekoland.Wine")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(glib::clone!(
         #[strong]
         wanted,

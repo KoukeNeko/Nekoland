@@ -104,6 +104,7 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.koukeneko.Nekoland.FileOperation")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(move |app| Window::start(app, verb, folder.clone(), sources.clone()));
     app.run_with_args::<&str>(&[])
 }
@@ -184,8 +185,8 @@ impl Window {
         let row = work_row(&folder, (&title, &progress), (&file, &amount), &stop);
         let skip_failed = gtk::Button::with_label("略過");
         let retry = gtk::Button::builder()
-            .label("重試")
             .css_classes(["suggested-action"])
+            .label("重試")
             .build();
         let failure = gtk::Box::builder()
             .spacing(BUTTON_GAP)

@@ -1096,10 +1096,10 @@ fn version_row(title: &str) -> adw::ActionRow {
     if super::carry::is_replaced() {
         row.set_subtitle(tr("已安裝新版本"));
         let restart = gtk::Button::builder()
+            .css_classes(["suggested-action"])
             .label(tr("更新並重新啟動"))
             .action_name("app.update-restart")
             .valign(gtk::Align::Center)
-            .css_classes(["suggested-action"])
             .build();
         row.add_suffix(&restart);
     }

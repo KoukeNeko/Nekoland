@@ -247,6 +247,7 @@ fn main() -> glib::ExitCode {
         // that started it rather than quitting before it arrives.
         .inactivity_timeout(10_000)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     // Started by D-Bus, the caller is often the portal, which waits for the answer and so
     // cannot answer GTK, which asks it its version as Files starts: both would wait out
     // D-Bus's 25 seconds. A thread of its own answers, before GTK starts.

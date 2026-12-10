@@ -126,7 +126,7 @@ impl Window {
 
         let places = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
         let recent = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-        let choose = gtk::Button::builder().label("選擇檔案夾…").css_classes(["flat"]).build();
+        let choose = gtk::Button::builder().css_classes(["flat"]).label("選擇檔案夾…").build();
         let sidebar = sidebar_page(&places, &recent, &choose);
 
         let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("上一頁").sensitive(false).build();
@@ -1548,6 +1548,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|_| {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(css());

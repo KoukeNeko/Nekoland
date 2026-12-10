@@ -70,6 +70,7 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.koukeneko.Nekoland.KeyringPrompt")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(|app| {
         if let Err(err) = serve(app) {
             eprintln!("nekoland-keyring-prompt: {err}");

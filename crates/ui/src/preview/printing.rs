@@ -444,7 +444,7 @@ pub fn show(window: &gtk::Window, source: Source) {
 
     // The header's buttons: cancel and print.
     let cancel = gtk::Button::builder().label("取消").build();
-    let print = gtk::Button::builder().label("列印").css_classes(["suggested-action"]).build();
+    let print = gtk::Button::builder().css_classes(["suggested-action"]).label("列印").build();
 
     let range = {
         let buttons = range_buttons.clone();

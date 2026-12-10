@@ -589,6 +589,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(build);
     app.connect_command_line(|app, line| {
         app.activate();
@@ -1390,7 +1391,7 @@ fn open_editor(state: &Rc<State>, existing: Option<Event>, day: Date, draft: Opt
     }
 
     let cancel = gtk::Button::with_label("取消");
-    let save = gtk::Button::builder().label(if is_new { "新增" } else { "儲存" }).css_classes(["suggested-action"]).build();
+    let save = gtk::Button::builder().css_classes(["suggested-action"]).label(if is_new { "新增" } else { "儲存" }).build();
     let bar = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
     bar.pack_start(&cancel);
     bar.pack_end(&save);
@@ -1464,9 +1465,9 @@ fn open_editor(state: &Rc<State>, existing: Option<Event>, day: Date, draft: Opt
 
 fn delete_button(state: &Rc<State>, event: &Event) -> gtk::Button {
     let button = gtk::Button::builder()
+        .css_classes(["destructive-action"])
         .label("刪除")
         .halign(gtk::Align::Center)
-        .css_classes(["destructive-action"])
         .build();
     let (state, event) = (state.clone(), event.clone());
     button.connect_clicked(move |button| {

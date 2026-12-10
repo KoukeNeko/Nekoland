@@ -423,8 +423,8 @@ pub fn choose(
 
     // The strip of modes along the bottom.
     let take = gtk::Button::builder()
-        .label(take_label(mode))
         .css_classes(["suggested-action"])
+        .label(take_label(mode))
         .build();
     take.set_visible(state.borrow().sel.is_some());
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 2);

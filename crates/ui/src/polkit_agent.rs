@@ -47,6 +47,7 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.koukeneko.Nekoland.PolkitAgent")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(|app| match serve() {
         // The agent stays for the session.
         Ok(()) => std::mem::forget(app.hold()),

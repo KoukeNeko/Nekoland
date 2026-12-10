@@ -265,9 +265,9 @@ fn programs_groups(
         let listed = group(&app_name(app));
         listed.set_description(Some("App 要求的全域快速鍵，在任何視窗中都能使用"));
         let remove = gtk::Button::builder()
+            .css_classes(["flat", "destructive-action"])
             .label("移除")
             .valign(gtk::Align::Center)
-            .css_classes(["flat", "destructive-action"])
             .build();
         listed.set_header_suffix(Some(&remove));
         for (id, granted) in granted {

@@ -2735,6 +2735,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|app| {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(&css());

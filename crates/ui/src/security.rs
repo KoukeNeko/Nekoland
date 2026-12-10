@@ -118,6 +118,7 @@ fn open(app: &adw::Application) {
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|_| {
         // Always dark, over whatever the desktop is.
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);

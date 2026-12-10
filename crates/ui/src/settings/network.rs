@@ -347,9 +347,9 @@ fn ipv4_rows(page: &adw::PreferencesPage, uuid: &str, chosen: usize) -> Ipv4Rows
 /// The Mac's 更新 DHCP 租約: the connection comes up again and asks DHCP anew.
 fn renew_button(uuid: &str) -> gtk::Button {
     let button = gtk::Button::builder()
+        .css_classes(["flat"])
         .label("更新 DHCP 租約")
         .valign(gtk::Align::Center)
-        .css_classes(["flat"])
         .build();
     let uuid = uuid.to_string();
     button.connect_clicked(move |button| {

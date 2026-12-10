@@ -202,6 +202,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     let shown: Rc<RefCell<Weak<Store>>> = Rc::default();
     // The Dock and the app grid ask for an app to be removed by its desktop file's ID; a
     // Market already open is asked through its action.
@@ -1129,7 +1130,7 @@ fn updates_strip(store: &Rc<Store>) -> gtk::Widget {
         .hexpand(true)
         .css_classes(["heading"])
         .build();
-    let open = gtk::Button::builder().label("查看").css_classes(["flat"]).build();
+    let open = gtk::Button::builder().css_classes(["flat"]).label("查看").build();
     strip.append(&text);
     strip.append(&open);
     store
@@ -1944,7 +1945,7 @@ fn render_theme(store: &Rc<Store>, detail: &Rc<ThemeDetail>) {
             detail.actions.append(&chooser(&theme.folders, at, pick));
         }
         if !theme.system && !theme.folders.contains(&using) {
-            let remove = gtk::Button::builder().label("移除").css_classes(["flat"]).build();
+            let remove = gtk::Button::builder().css_classes(["flat"]).label("移除").build();
             remove.connect_clicked(glib::clone!(
                 #[weak]
                 store,
@@ -2566,8 +2567,8 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
     content.append(&loading());
     // Removing deletes the repository's file, so not one that names others too.
     let remove = gtk::Button::builder()
-        .label("移除套件庫")
         .css_classes(["flat", "destructive-action"])
+        .label("移除套件庫")
         .visible(sources::removable(&repo))
         .build();
     remove.connect_clicked(glib::clone!(
@@ -2716,9 +2717,9 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
     let content = column();
     content.append(&loading());
     let all = gtk::Button::builder()
+        .css_classes(["suggested-action"])
         .label("全部更新")
         .sensitive(false)
-        .css_classes(["suggested-action"])
         .build();
     let page = page("更新", &content, Some(all.upcast_ref()));
     background(
@@ -3226,7 +3227,7 @@ fn render_actions(
                 .css_classes(["dim-label"])
                 .build(),
         );
-        let remove = gtk::Button::builder().label("移除").css_classes(["flat"]).build();
+        let remove = gtk::Button::builder().css_classes(["flat"]).label("移除").build();
         let offer = installed.clone();
         remove.connect_clicked(glib::clone!(
             #[weak]

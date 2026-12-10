@@ -388,9 +388,9 @@ fn fixed_rows(shown: &Rc<Page>) {
     ));
     shown.profiles_group.set_header_suffix(Some(&new_profile));
     let rescan = gtk::Button::builder()
+        .css_classes(["flat"])
         .label("重新掃描")
         .valign(gtk::Align::Center)
-        .css_classes(["flat"])
         .build();
     rescan.connect_clicked(glib::clone!(
         #[weak]
@@ -876,7 +876,7 @@ fn layout_picture(shown: &Rc<Page>, selected: &Rc<Cell<usize>>) -> (adw::Prefere
     card.append(&area);
     let picture = group("");
     picture.set_description(Some("拖曳裝置到它在機殼裡的位置；波浪、螢幕邊緣與按鍵漣漪會依位置流過整台電腦"));
-    let auto = gtk::Button::builder().label("自動排列").valign(gtk::Align::Center).css_classes(["flat"]).build();
+    let auto = gtk::Button::builder().css_classes(["flat"]).label("自動排列").valign(gtk::Align::Center).build();
     picture.set_header_suffix(Some(&auto));
     picture.add(&card);
     (picture, area, auto)
@@ -1264,7 +1264,7 @@ fn rules_page(shown: &Rc<Page>) -> adw::PreferencesPage {
 
     let list = group("規則");
     list.set_description(Some("由上往下比對，套用第一條符合的規則"));
-    let add = gtk::Button::builder().label("新增規則").valign(gtk::Align::Center).css_classes(["flat"]).build();
+    let add = gtk::Button::builder().css_classes(["flat"]).label("新增規則").valign(gtk::Align::Center).build();
     add.set_sensitive(!profiles.is_empty());
     list.set_header_suffix(Some(&add));
     page.add(&list);

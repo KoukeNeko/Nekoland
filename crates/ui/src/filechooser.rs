@@ -103,6 +103,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|_| {
         let css = gtk::CssProvider::new();
         css.load_from_string(&format!("{CSS}{}{}", tile_css(), tags::CSS));
@@ -777,8 +778,8 @@ fn save_form(request: &Request) -> (gtk::Entry, gtk::DropDown, gtk::Button, gtk:
 /// The start of the bottom: a new folder and the types, in the bar they and the rest go in.
 fn footer_start(request: &Request) -> (gtk::Button, gtk::DropDown, gtk::Box) {
     let new_folder = gtk::Button::builder()
-        .label("新增檔案夾")
         .css_classes(["flat"])
+        .label("新增檔案夾")
         .build();
     let filter_pick = gtk::DropDown::from_strings(
         &request
@@ -842,9 +843,9 @@ fn add_answer_buttons(footer: &gtk::Box, request: &Request) -> (gtk::Button, gtk
         Mode::Save | Mode::SaveFiles => "儲存",
     };
     let accept = gtk::Button::builder()
+        .css_classes(["suggested-action"])
         .label(request.accept_label.as_deref().unwrap_or(default_label))
         .use_underline(true)
-        .css_classes(["suggested-action"])
         .build();
     footer.append(&cancel);
     footer.append(&accept);

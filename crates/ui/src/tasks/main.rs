@@ -822,9 +822,9 @@ impl Tasks {
         gtk::ToggleButton,
     ) {
         let end = gtk::Button::builder()
+            .css_classes(["suggested-action"])
             .label("結束")
             .action_name("win.end")
-            .css_classes(["suggested-action"])
             .build();
         let show_info = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-right-symbolic")
@@ -1638,9 +1638,9 @@ impl Tasks {
                 .css_classes(["caption", "error"])
                 .build();
             let force = gtk::Button::builder()
+                .css_classes(["destructive-action"])
                 .label("強制結束")
                 .valign(gtk::Align::Center)
-                .css_classes(["destructive-action"])
                 .build();
             let key = key.to_string();
             force.connect_clicked(glib::clone!(
@@ -2103,6 +2103,7 @@ const CSS: &str = "
 
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|_| {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);

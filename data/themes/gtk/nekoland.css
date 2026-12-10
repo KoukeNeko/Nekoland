@@ -94,7 +94,9 @@ popover {
 /* The controls as the design language draws them. GTK puts this file over the theme
  * whatever a rule's selector, so each rule names only what it means to change. */
 
-/* Buttons with words: a control's corners, medium weight. */
+/* Buttons with words: a control's corners, medium weight. Their size is the program's; an
+ * alert's are sized below, and Nekoland's own programs size theirs as an alert's
+ * (crates/ui/src/style.rs). */
 button.text-button:not(.pill):not(.circular),
 button.image-text-button:not(.pill):not(.circular) {
   border-radius: var(--nekoland-radius-control);
@@ -797,7 +799,7 @@ dialog.alert .message-area label.body {
 dialog.alert .response-area,
 dialog.alert.short .response-area {
   padding: 0 20px 20px;
-  border-spacing: 8px;
+  border-spacing: 12px;
 }
 dialog.alert .response-area > button,
 dialog.alert.short .response-area > button {

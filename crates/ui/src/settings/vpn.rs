@@ -1080,9 +1080,9 @@ fn plaitway_page() -> adw::PreferencesPage {
     let helper_row: Rc<RefCell<Option<adw::ActionRow>>> = Rc::default();
     let profiles = group("設定檔");
     let disconnect_all = gtk::Button::builder()
+        .css_classes(["flat"])
         .label("全部中斷連線")
         .valign(gtk::Align::Center)
-        .css_classes(["flat"])
         .visible(false)
         .build();
     let add = gtk::Button::builder()
@@ -2733,9 +2733,9 @@ fn configuration_page(from: &adw::ActionRow, model: &Rc<Model>, id: &str) {
     let revert = gtk::Button::builder().label("還原").sensitive(false).build();
     let save = gtk::Button::builder().label("儲存").sensitive(false).build();
     let save_reconnect = gtk::Button::builder()
+        .css_classes(["suggested-action"])
         .label("儲存並重新連線")
         .sensitive(false)
-        .css_classes(["suggested-action"])
         .build();
     let spacer = gtk::Box::builder().hexpand(true).build();
     let bar = page_bar(&[

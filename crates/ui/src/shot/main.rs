@@ -93,6 +93,7 @@ fn main() -> glib::ExitCode {
         })
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_startup(|app| {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(&css());

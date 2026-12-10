@@ -544,7 +544,7 @@ fn pin_row(page: &adw::PreferencesPage, refresh: Rc<dyn Fn()>) -> adw::ActionRow
     });
     row.add_suffix(&change);
     if set {
-        let remove = gtk::Button::builder().label("移除").valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+        let remove = gtk::Button::builder().css_classes(["destructive-action"]).label("移除").valign(gtk::Align::Center).build();
         let (page, done) = (page.clone(), refresh);
         remove.connect_clicked(move |_| {
             let (page, done) = (page.clone(), done.clone());

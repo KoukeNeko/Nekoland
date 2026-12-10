@@ -397,6 +397,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::SEND_ENVIRONMENT)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(build);
     app.connect_command_line(|app, line| {
         if let Some(page) = line.getenv(PAGE_ENV) {

@@ -43,6 +43,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(choose);
     app.run_with_args::<&str>(&[])
 }
@@ -147,8 +148,8 @@ fn choose(app: &adw::Application) {
 
     let cancel = gtk::Button::with_label("取消");
     let share = gtk::Button::builder()
-        .label("分享")
         .css_classes(["suggested-action"])
+        .label("分享")
         .sensitive(false)
         .build();
     let buttons = gtk::Box::builder()

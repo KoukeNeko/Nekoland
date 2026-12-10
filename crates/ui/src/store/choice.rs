@@ -56,6 +56,7 @@ pub fn run() -> glib::ExitCode {
     }
     shuffle(&mut apps);
     let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     app.connect_activate(move |app| present(app, apps.clone()));
     app.run_with_args(&[PROGRAM])
 }

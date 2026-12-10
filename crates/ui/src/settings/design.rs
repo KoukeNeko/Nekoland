@@ -1,6 +1,7 @@
 //! The design language page, drawn with its own tokens.
 
 use super::*;
+use nekoland_ui::style::{BUTTON_GAP, BUTTON_HEIGHT, BUTTON_SIDE};
 use std::fmt::Write as _;
 
 /// The colours of the design language, by token, with their names and what they are for.
@@ -175,7 +176,6 @@ pub(crate) const DESIGN_CSS: &str = r#"
 .nk-dialog { padding: 15px 20px 20px; background-color: var(--nekoland-sheet); box-shadow: inset 0 0 0 1px var(--nekoland-line), 0 30px 60px -20px rgb(0 0 0 / 50%); }
 .nk-dialog-title { font-size: 16px; font-weight: 600; }
 .nk-dialog .nk-lead { font-size: 14px; line-height: 21px; }
-.nk-dialog button { min-height: 32px; padding: 0 14px; }
 "#;
 
 pub(crate) fn classes(names: &[&str]) -> Vec<String> {
@@ -693,35 +693,19 @@ fn spacing_section() -> gtk::Box {
 
 /// 選單: a menu's measures, the ones the compositor draws menus with.
 fn menu_section() -> gtk::Box {
-    let menu_specs = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .build();
-    {
-        use crate::menu_size::{
-            CHECK_COLUMN, CHECK_INSET, CHECK_MARK, MIN_WIDTH, POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT, SUBMENU_OVERLAP,
-        };
-        use crate::radius::{INNER, MENU, MENU_GAP};
-        for (index, (spec, value)) in [
-            ("四周", format!("{MENU_GAP}，圓角 {MENU} = {INNER} + {MENU_GAP}")),
-            ("列", format!("高 {ROW_HEIGHT}，選取時整列填滿，圓角 {INNER}")),
-            ("文字", format!("{POINTS} 點、粗細 500；快速鍵與子選單箭頭用第三層墨色")),
-            ("勾選欄", format!("每個選單都留左邊 {CHECK_COLUMN}，勾號 {CHECK_MARK}，離列邊 {CHECK_INSET}，左右留白相同")),
-            ("分隔線", format!("一列高 {SEPARATOR_HEIGHT}，線 1，左右各縮 4")),
-            ("寬度", format!("至少 {MIN_WIDTH}")),
-            ("子選單", format!("開在旁邊，第一列對齊打開它的那一列，邊緣疊進 {SUBMENU_OVERLAP}")),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let spec = text(spec, &["nk-spec"]);
-            spec.set_size_request(120, -1);
-            let value = text(value, &[]);
-            value.set_wrap(true);
-            let row = line(16, &[spec.upcast_ref(), value.upcast_ref()]);
-            row.set_css_classes(if index == 0 { &["nk-type-row"] } else { &["nk-type-row", "next"] });
-            menu_specs.append(&row);
-        }
-    }
+    use crate::menu_size::{
+        CHECK_COLUMN, CHECK_INSET, CHECK_MARK, MIN_WIDTH, POINTS, ROW_HEIGHT, SEPARATOR_HEIGHT, SUBMENU_OVERLAP,
+    };
+    use crate::radius::{INNER, MENU, MENU_GAP};
+    let menu_specs = specs(&[
+        ("四周", format!("{MENU_GAP}，圓角 {MENU} = {INNER} + {MENU_GAP}")),
+        ("列", format!("高 {ROW_HEIGHT}，選取時整列填滿，圓角 {INNER}")),
+        ("文字", format!("{POINTS} 點、粗細 500；快速鍵與子選單箭頭用第三層墨色")),
+        ("勾選欄", format!("每個選單都留左邊 {CHECK_COLUMN}，勾號 {CHECK_MARK}，離列邊 {CHECK_INSET}，左右留白相同")),
+        ("分隔線", format!("一列高 {SEPARATOR_HEIGHT}，線 1，左右各縮 4")),
+        ("寬度", format!("至少 {MIN_WIDTH}")),
+        ("子選單", format!("開在旁邊，第一列對齊打開它的那一列，邊緣疊進 {SUBMENU_OVERLAP}")),
+    ]);
     section(
         "選單",
         "選單列、右鍵選單和 GTK 程式的選單都是同一個尺寸，數值與合成器畫選單時用的相同。",
@@ -729,7 +713,22 @@ fn menu_section() -> gtk::Box {
     )
 }
 
-/// 按鈕: each kind of button, and the icon buttons.
+/// Measures, one to a row: what is measured, and how.
+fn specs(rows: &[(&str, String)]) -> gtk::Box {
+    let specs = column(0, &[]);
+    for (index, (spec, value)) in rows.iter().enumerate() {
+        let spec = text(spec, &["nk-spec"]);
+        spec.set_size_request(120, -1);
+        let value = text(value, &[]);
+        value.set_wrap(true);
+        let row = line(16, &[spec.upcast_ref(), value.upcast_ref()]);
+        row.set_css_classes(if index == 0 { &["nk-type-row"] } else { &["nk-type-row", "next"] });
+        specs.append(&row);
+    }
+    specs
+}
+
+/// 按鈕: each kind of button, its measures, and the icon buttons.
 fn buttons_section() -> gtk::Box {
     let disabled = demo_button("儲存", &["suggested-action"]);
     disabled.set_sensitive(false);
@@ -742,7 +741,7 @@ fn buttons_section() -> gtk::Box {
         )
         .build();
     let kinds = line(
-        12,
+        BUTTON_GAP,
         &[
             demo_button("儲存", &["suggested-action"]).upcast_ref(),
             demo_button("取消", &[]).upcast_ref(),
@@ -766,7 +765,7 @@ fn buttons_section() -> gtk::Box {
             .build()
     };
     let icons = line(
-        12,
+        BUTTON_GAP,
         &[
             icon_button("system-search-symbolic", "搜尋").upcast_ref(),
             icon_button("view-more-horizontal-symbolic", "更多").upcast_ref(),
@@ -783,11 +782,18 @@ fn buttons_section() -> gtk::Box {
             ],
         ),
     );
+    let measures = specs(&[
+        ("高度", format!("{BUTTON_HEIGHT}；大按鈕 40")),
+        ("文字", format!("兩側各留 {BUTTON_SIDE}，粗細 500")),
+        ("圓角", crate::radius::CONTROL.to_string()),
+        ("間距", format!("同一列的按鈕相隔 {BUTTON_GAP}")),
+    ]);
     section(
         "按鈕",
         "一個畫面只有一個主要按鈕。按鈕寫出動作本身，不寫「確定」。",
         &[
             card("種類", &kinds).upcast_ref(),
+            card("尺寸", &measures).upcast_ref(),
             cards(240, 4, &[icon_card.upcast_ref()]).upcast_ref(),
         ],
     )
@@ -1074,7 +1080,7 @@ fn alerts_section() -> gtk::Box {
             dialog.append(&field);
             gap = 20;
         }
-        let actions = line(12, &[]);
+        let actions = line(BUTTON_GAP, &[]);
         actions.set_homogeneous(true);
         actions.set_margin_top(gap);
         for (label, names) in responses {
@@ -1129,7 +1135,7 @@ fn alerts_section() -> gtk::Box {
     grid.set_homogeneous(false);
     section(
         "對話框",
-        "問題置中，後果用灰字。四邊和每一列之間都隔 20px，從字算起；按鈕平分一列，相隔 12px。",
+        &format!("問題置中，後果用灰字。四邊和每一列之間都隔 20px，從字算起；按鈕平分一列，相隔 {BUTTON_GAP}px。"),
         &[grid.upcast_ref()],
     )
 }
@@ -1137,8 +1143,8 @@ fn alerts_section() -> gtk::Box {
 /// A button with its label and style classes, as the page shows them.
 fn demo_button(label: &str, names: &[&str]) -> gtk::Button {
     gtk::Button::builder()
-        .label(label)
         .css_classes(classes(names))
+        .label(label)
         .build()
 }
 

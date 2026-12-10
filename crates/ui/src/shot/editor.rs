@@ -354,9 +354,9 @@ impl Ed {
         self.drag_source(&drag_icon);
         foot.append(&drag_icon);
         let save = gtk::Button::builder()
+            .css_classes(["flat"])
             .label("儲存")
             .action_name("win.save")
-            .css_classes(["flat"])
             .build();
         foot.append(&save);
 
@@ -388,8 +388,8 @@ impl Ed {
     fn header_bar(&self) -> adw::HeaderBar {
         let header = adw::HeaderBar::new();
         let copy = gtk::Button::builder()
-            .label("複製")
             .css_classes(["suggested-action"])
+            .label("複製")
             .action_name("win.copy")
             .build();
         header.pack_end(&copy);

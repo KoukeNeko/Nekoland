@@ -367,6 +367,7 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_startup(|_| nekoland_ui::style::load());
     if subcommand == Some(DROP_DOWN_COMMAND) {
         return toggle_drop_down(&app, &args[..1]);
     }

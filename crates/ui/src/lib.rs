@@ -15,6 +15,8 @@ pub mod removal;
 pub mod secrets;
 pub mod selfupdate;
 pub mod split;
+/// The design language's buttons, in Nekoland's own programs.
+pub mod style;
 pub mod themes;
 pub mod web;
 
