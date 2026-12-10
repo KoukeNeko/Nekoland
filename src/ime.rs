@@ -72,6 +72,9 @@ const FCITX_RETRY: Duration = Duration::from_secs(5);
 /// How long Fcitx has to answer a call.
 const FCITX_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// A connection to Fcitx and the input context made on it.
+type Connected = (zbus::blocking::Connection, OwnedObjectPath);
+
 /// When Fcitx was last looked for and not there.
 static MISSED: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -79,6 +82,11 @@ static MISSED: Mutex<Option<Instant>> = Mutex::new(None);
 /// meanwhile and after. None when Fcitx was not there a moment ago. The thread says
 /// `ImeEvent::Gone` when Fcitx is not there or has gone.
 pub fn start(events: Sender<Event>) -> Option<Ime> {
+    start_with(events, connect)
+}
+
+/// start, connecting as connect does.
+fn start_with(events: Sender<Event>, connect: fn(&Sender<Event>) -> Option<Connected>) -> Option<Ime> {
     if MISSED.lock().unwrap().is_some_and(|at| at.elapsed() < FCITX_RETRY) {
         return None;
     }
@@ -114,7 +122,7 @@ fn typed_without(request: &Request, events: &Sender<Event>) {
 }
 
 /// A connection to Fcitx and the input context made on it, whose signals a thread passes on.
-fn connect(events: &Sender<Event>) -> Option<(zbus::blocking::Connection, OwnedObjectPath)> {
+fn connect(events: &Sender<Event>) -> Option<Connected> {
     let connection = zbus::blocking::connection::Builder::session()
         .and_then(|builder| builder.method_timeout(FCITX_TIMEOUT).build())
         .inspect_err(|err| tracing::warn!("input method: {err}"))
@@ -388,5 +396,43 @@ impl crate::state::Nekoland {
             }
             ImeEvent::Gone => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::reexports::calloop::{channel, EventLoop};
+
+    #[test]
+    fn without_fcitx_the_keys_sent_meanwhile_are_typed_in_order_after_it_is_said_gone() {
+        let (send, events) = channel::channel();
+        let ime = start_with(send, |_| None).unwrap();
+        let key = |keysym, release| Request::Key(Key { keysym, keycode: 0, state: 0, release, time: 0 });
+        // Sent whether or not the thread has found Fcitx missing yet.
+        assert!(ime.send(Request::Focus));
+        for keysym in [97, 98] {
+            assert!(ime.send(key(keysym, false)));
+            assert!(ime.send(key(keysym, true)));
+        }
+        let mut event_loop = EventLoop::<Vec<ImeEvent>>::try_new().unwrap();
+        event_loop
+            .handle()
+            .insert_source(events, |event, (), said| {
+                if let channel::Event::Msg(Event::Ime(event)) = event {
+                    said.push(event);
+                }
+            })
+            .unwrap();
+        let mut said = Vec::new();
+        for _ in 0..50 {
+            if said.len() >= 3 {
+                break;
+            }
+            event_loop.dispatch(Duration::from_millis(100), &mut said).unwrap();
+        }
+        assert_eq!(said, [ImeEvent::Gone, ImeEvent::Key(97), ImeEvent::Key(98)]);
+        // Not looked for again at the next key.
+        assert!(MISSED.lock().unwrap().is_some());
     }
 }

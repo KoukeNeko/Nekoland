@@ -4890,6 +4890,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_folders_list_has_each_item_then_a_line_and_the_way_to_open_it() {
+        let dir = std::env::temp_dir().join(format!("nekoland-dock-list-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("inner/note.txt"), "").unwrap();
+        std::fs::write(dir.join("page.txt"), "").unwrap();
+        let items = stacks::read_folder(&dir, Sort::Name);
+        assert_eq!(items.len(), 2);
+        // The folder and the file, a separator, and the folder itself in Files.
+        assert_eq!(Nekoland::list_entries(&items, &dir, "list", Sort::Name).len(), 4);
+        // More than a list shows: as many as it shows, then the same two.
+        let many: Vec<Item> = items.iter().cycle().take(LIST_MAX + 5).cloned().collect();
+        assert_eq!(Nekoland::list_entries(&many, &dir, "list", Sort::Name).len(), LIST_MAX + 2);
+        assert_eq!(Nekoland::list_entries(&[], &dir, "list", Sort::Name).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn icons_grow_most_under_the_pointer_and_not_past_the_range() {
         assert_eq!(magnification(0.0, 1.6), 1.6);
         assert!((magnification(0.5, 1.6) - 1.3).abs() < 1e-9);

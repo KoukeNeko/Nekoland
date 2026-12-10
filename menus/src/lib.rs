@@ -22,14 +22,9 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-// Loaded into every program, so it depends on nothing: the two files of measures are its own.
-#[allow(dead_code)]
-#[path = "../../src/menu_size.rs"]
-mod menu_size;
+// Measures alone are taken from it: nothing else of the crate is linked in.
+use common::{menu_size, radius};
 mod opened;
-#[allow(dead_code)]
-#[path = "../../common/src/radius.rs"]
-mod radius;
 mod segments;
 
 type GType = usize;
@@ -40,25 +35,23 @@ type Constructed = unsafe extern "C" fn(*mut c_void);
 const NESTED: c_uint = 1;
 
 /// The start of GLib's `GParamSpec`, as far as its name.
-#[allow(dead_code)]
 #[repr(C)]
 struct GParamSpec {
-    g_type_instance: *mut c_void,
+    _g_type_instance: *mut c_void,
     name: *const c_char,
 }
 
 /// The start of GLib's `GObjectClass`, as far as `constructed`.
-#[allow(dead_code)]
 #[repr(C)]
 struct GObjectClass {
-    g_type: GType,
-    construct_properties: *mut c_void,
-    constructor: *mut c_void,
-    set_property: *mut c_void,
-    get_property: *mut c_void,
-    dispose: *mut c_void,
-    finalize: *mut c_void,
-    dispatch_properties_changed: *mut c_void,
+    _g_type: GType,
+    _construct_properties: *mut c_void,
+    _constructor: *mut c_void,
+    _set_property: *mut c_void,
+    _get_property: *mut c_void,
+    _dispose: *mut c_void,
+    _finalize: *mut c_void,
+    _dispatch_properties_changed: *mut c_void,
     notify: Option<Notify>,
     constructed: Option<Constructed>,
 }

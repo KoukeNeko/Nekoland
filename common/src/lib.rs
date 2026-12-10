@@ -13,9 +13,6 @@ pub mod lighting {
     pub mod sdk;
 }
 /// The measures of a menu.
-// shortcut: still in the compositor's folder, changed there as this was written; move it
-// beside the others once that is in.
-#[path = "../../src/menu_size.rs"]
 pub mod menu_size;
 /// What is read of processes and the machine.
 pub mod proc;

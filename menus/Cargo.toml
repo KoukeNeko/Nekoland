@@ -10,3 +10,6 @@ crate-type = ["cdylib"]
 
 [lints]
 workspace = true
+
+[dependencies]
+nekoland-common = { path = "../common" }

@@ -24,7 +24,7 @@ mod menu_size_tests {
     /// GTK's look says the same as this file.
     #[test]
     fn gtk_says_the_same() {
-        let css = include_str!("../shell/gtk/nekoland.css");
+        let css = include_str!("../../shell/gtk/nekoland.css");
         let rows = &css[css.find("popover.menu modelbutton {").expect("the look's menu rows")..];
         let rows = &rows[..rows.find('}').expect("the rule ends")];
         assert!(rows.contains(&format!("min-height: {ROW_HEIGHT}px;")), "row height");

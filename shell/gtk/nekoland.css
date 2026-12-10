@@ -6,7 +6,7 @@
  * with what is selected in solid ink, without changing them. Settings imports it when
  * Nekoland's look is turned on.
  *
- * The colours are the tokens of ui/ui/theme.slint; a test in ui/src/settings.rs keeps
+ * The colours are the tokens of ui/ui/theme.slint; a test in ui/src/settings/main.rs keeps
  * them alike. */
 
 :root {
@@ -60,7 +60,7 @@
   --destructive-color: var(--nekoland-danger);
   --error-color: var(--nekoland-danger);
 
-  /* Corners, as src/radius.rs has them (a test there keeps them alike): one for what is
+  /* Corners, as common/src/radius.rs has them (a test there keeps them alike): one for what is
    * inside something else, and whatever holds rounded pieces is rounder by the gap between
    * them, so that the corners share a centre. */
   --nekoland-radius-inner: 6px;

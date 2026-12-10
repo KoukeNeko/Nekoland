@@ -3363,6 +3363,9 @@ dependencies = [
 [[package]]
 name = "nekoland-menus"
 version = "0.1.0"
+dependencies = [
+ "nekoland-common",
+]
 
 [[package]]
 name = "nekoland-shortcuts"
