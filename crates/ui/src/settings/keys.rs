@@ -138,7 +138,8 @@ fn keys_label(shortcuts: &Shortcuts, target: &Target) -> Option<String> {
             _ => None,
         };
     }
-    Some(keys.iter().map(Combo::label).collect::<Vec<_>>().join("、"))
+    // One a line: several side by side would squeeze the title into a column.
+    Some(keys.iter().map(Combo::label).collect::<Vec<_>>().join("\n"))
 }
 
 /// A row for `target`, its keys and the button that puts its own back.
@@ -146,11 +147,8 @@ type Row = (Target, adw::ActionRow, gtk::Label, gtk::Button);
 
 fn row(title: &str, target: Target) -> Row {
     let row = adw::ActionRow::builder().title(title).activatable(true).build();
-    // Several keys wrap onto lines of their own rather than squeeze the title into a column.
     let keys = gtk::Label::builder()
         .css_classes(["dim-label"])
-        .wrap(true)
-        .max_width_chars(30)
         .xalign(1.0)
         .justify(gtk::Justification::Right)
         .build();
