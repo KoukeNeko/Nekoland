@@ -3,7 +3,7 @@
 //! how a date or a free name is said.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -357,6 +357,29 @@ pub fn trash() -> gio::File {
     gio::File::for_uri("trash:///")
 }
 
+thread_local! {
+    /// Whether the trash of any disk held anything when gvfsd-trash last answered.
+    static TRASH_FULL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Asks gvfsd-trash whether the trash holds anything, and runs `changed` when the answer is
+/// not the one before. Not waited for: its count waits on every mount's trash, for minutes
+/// while a network mount is slow to answer, and the window waiting for it stood still.
+pub fn ask_trash(changed: impl FnOnce() + 'static) {
+    trash().query_info_async(
+        "trash::item-count",
+        gio::FileQueryInfoFlags::NONE,
+        glib::Priority::DEFAULT,
+        gio::Cancellable::NONE,
+        move |asked| {
+            let full = asked.is_ok_and(|info| info.attribute_uint32("trash::item-count") > 0);
+            if TRASH_FULL.replace(full) != full {
+                changed();
+            }
+        },
+    );
+}
+
 /// The volumes that can be mounted and are not: the sidebar's rows that mount one, and of
 /// them the computer's own, which Files mounts at login.
 pub fn unmounted_volumes() -> Vec<gio::Volume> {
@@ -403,10 +426,11 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
             first.push(folder(icon, label, path));
         }
     }
-    // The home trash alone, as the Dock reads it: gvfsd-trash's count waits on every mount's
-    // trash, on the window's thread, for minutes while a network mount is slow to answer.
-    let full = std::fs::read_dir(glib::user_data_dir().join("Trash/files"))
-        .is_ok_and(|mut entries| entries.next().is_some());
+    // What gvfsd-trash last answered `ask_trash`, which knows every disk's trash, or the home
+    // trash read here, which is known at once and while gvfsd-trash is slow to answer.
+    let full = TRASH_FULL.get()
+        || std::fs::read_dir(glib::user_data_dir().join("Trash/files"))
+            .is_ok_and(|mut entries| entries.next().is_some());
     let trash_icon = if full { "user-trash-full-symbolic" } else { "user-trash-symbolic" };
     first.push(place(themed(trash_icon), "垃圾桶", Location::Folder(trash())));
     let all: Vec<gio::Mount> = gio::VolumeMonitor::get()

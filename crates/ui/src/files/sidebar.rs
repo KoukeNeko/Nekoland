@@ -403,6 +403,12 @@ impl Sidebar {
         let mut items = Vec::new();
         let shown = Shown::load();
         let sections = places();
+        let weak = Rc::downgrade(self);
+        browse::ask_trash(move || {
+            if let Some(sidebar) = weak.upgrade() {
+                sidebar.fill();
+            }
+        });
         let servers = browse::hamasen_servers();
         for (title, section) in sections {
             if title.and_then(section_key).is_some_and(|key| shown.hides(key)) {
