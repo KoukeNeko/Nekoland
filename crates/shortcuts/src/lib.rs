@@ -387,7 +387,7 @@ const fn moving_system(id: &'static str, title: &'static str, group: Group, keys
 use Group::*;
 
 static ACTIONS: &[Action] = &[
-    system("launcher", "啟動器", General, &["Alt+Space", "Alt+F2"]),
+    system("launcher", "啟動器", General, &["Super+Space", "Alt+F2"]),
     system("apps", "所有應用程式", General, &["Super+A"]),
     system("terminal", "終端機", General, &["Super+Return", "Ctrl+Alt+T"]),
     system("drop-down-terminal", "下拉式終端機", General, &["Super+grave"]),
@@ -400,7 +400,7 @@ static ACTIONS: &[Action] = &[
     system("notification-center", "通知中心", General, &["Super+V"]),
     system("files", "檔案", General, &["Super+E"]),
     system("task-manager", "工作管理員", General, &["Ctrl+Shift+Escape"]),
-    system("input-method", "切換輸入法", General, &["Super+Space"]),
+    system("input-method", "切換輸入法", General, &["Ctrl+Space"]),
     system("log-out", "登出", General, &["Ctrl+Alt+Delete"]),
     system("screen-reader", "螢幕閱讀器", General, &["Alt+Super+S"]),
     system("zoom-toggle", "螢幕放大開關", General, &["Alt+Super+8"]),

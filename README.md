@@ -368,7 +368,7 @@ programs, Wine's among them, are pointed at it with `XMODIFIERS=@im=fcitx` unles
   menu themselves, as 7-Zip does, which a Windows program built with MinGW
   (`crates/ui/src/settings/windows/shellmenu.c`) asks them for. Copy `data/applications/io.github.koukeneko.Nekoland.Settings.desktop` to
   `~/.local/share/applications/` to find it among the applications.
-- The launcher, `nekoland-launcher` from `crates/ui/`, opens with Alt+Space and closes with it
+- The launcher, `nekoland-launcher` from `crates/ui/`, opens with Super+Space and closes with it
   again or when anything else is clicked. It finds applications by name, in the user's
   language too, its own commands, and files in the home folder, and takes an input
   method. It also answers sums, percentages and unit conversions (`5 km to mi`,
@@ -1102,7 +1102,7 @@ application draws itself.
 | Ctrl+Alt+T, Super+Return | Terminal |
 | Alt+Tab | Next window |
 | Ctrl+F2 | Menu bar |
-| Alt+Space | Launcher |
+| Super+Space | Launcher |
 | Super+Left / Right | As Windows' Win+arrows: that half; from it, on to the next display's far half (this one's when there is none), or back to its earlier size from the other side |
 | Super+Up / Down | As Windows': Up maximizes, or takes a half to its top quarter and a bottom quarter to its half; Down restores a maximized window, takes a half to its bottom quarter and a top quarter to its half, and minimizes any other |
 | Super+Shift+Left / Right | To the display that way |
