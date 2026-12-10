@@ -163,6 +163,7 @@ uniform vec2 size;
 uniform float radius;
 uniform float circular;
 uniform float outline;
+uniform float feather;
 void main() {
     vec2 local = (v_coords - uv_origin) / uv_size * size;
     // Corners smooth as the Mac's, as text::rounded_rectangle draws them; one too short for
@@ -176,7 +177,8 @@ void main() {
     float inside = 1.0;
     if (radius > 0.0) {
         float distance = pow(pow(c.x, power) + pow(c.y, power), 1.0 / power) + min(max(q.x, q.y), 0.0) - corner;
-        inside = clamp(0.5 - distance, 0.0, 1.0);
+        // A soft edge comes in over `feather` from where a hard one would be.
+        inside = feather > 0.0 ? smoothstep(0.0, feather, -distance) : clamp(0.5 - distance, 0.0, 1.0);
     }
 
     vec3 color = texture2D(tex, v_coords).rgb;
@@ -241,6 +243,7 @@ impl Glass {
             UniformName::new("radius", UniformType::_1f),
             UniformName::new("circular", UniformType::_1f),
             UniformName::new("outline", UniformType::_1f),
+            UniformName::new("feather", UniformType::_1f),
         ];
         Ok(Self {
             down: renderer.compile_custom_texture_shader(format!("{SAMPLER}{DOWN}"), &pass_uniforms)?,
@@ -580,6 +583,7 @@ impl Blur {
             reshaped: false,
             circular: false,
             outline: false,
+            feather: 0.0,
             parts: None,
         })
     }
@@ -663,6 +667,8 @@ pub struct Pane {
     circular: bool,
     /// Drawn as the grey line of an edge, not as glass.
     outline: bool,
+    /// How far in from its edge it comes to be all there, in pixels; none for a hard edge.
+    feather: f32,
     /// The only parts drawn, from its top left, where the rest is never seen.
     parts: Option<Vec<Rectangle<i32, Physical>>>,
 }
@@ -671,6 +677,11 @@ impl Pane {
     /// The same glass, only partly there, as while it fades in.
     pub fn faded(self, alpha: f32) -> Self {
         Self { alpha, ..self }
+    }
+
+    /// The same glass, coming in over `feather` pixels from its edge rather than ending there.
+    pub fn feathered(self, feather: f32) -> Self {
+        Self { feather, ..self }
     }
 
     /// The same glass as a window's edge, a grey line lighter than what is behind it.
@@ -792,6 +803,7 @@ impl RenderElement<GlesRenderer> for Pane {
                 Uniform::new("radius", self.radius as f32),
                 Uniform::new("circular", if self.circular { 1.0f32 } else { 0.0 }),
                 Uniform::new("outline", if self.outline { 1.0f32 } else { 0.0 }),
+                Uniform::new("feather", self.feather),
             ],
         )
     }

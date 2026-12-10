@@ -189,6 +189,7 @@ pub(super) fn overview_floating(
     }
     overlays.extend(state.overview_overlays());
     overlays.extend(state.dock_overlays());
+    overlays.extend(state.notification_center_backdrop());
     let on_top = OnTop {
         overlays: &overlays,
         sprites: &sprites,

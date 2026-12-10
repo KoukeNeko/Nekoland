@@ -38,6 +38,10 @@ const STACK_INSET: i32 = 10;
 const STACK_SHOWN: usize = 2;
 /// How much there to see each of those is, fading down the stack.
 const UNDER_ALPHA: [f32; STACK_SHOWN] = [0.78, 0.45];
+/// How much of the glass's blur what is behind the column shows through while it is open,
+/// as the Mac blurs what is behind its own, and how far out from the column that fades away.
+const BACKDROP_BLUR: f32 = 0.85;
+const BACKDROP_FEATHER: i32 = 64;
 /// The × on a notification or a stack under the pointer, in the time's place: its radius,
 /// how far its centre is in from the card's top right corner, and how far the arms of its
 /// cross reach from that centre.
@@ -170,6 +174,12 @@ pub struct NotificationCenter {
     laid_out: Option<LayoutKey>,
     /// What it shows, front first, those going after those that stay.
     pieces: Vec<Piece>,
+    /// Nothing to see, over the glass that blurs what is behind the column.
+    backdrop: Option<Picture>,
+    backdrop_id: Id,
+    /// How tall what it holds is, and how tall it was before that last changed and when: the
+    /// blur behind glides from one to the other, as the pieces do.
+    extent: (i32, f64, Instant),
     /// How far in from the right it is while it comes in or goes out, under fingers on the
     /// touchpad or by itself.
     slide: Option<Follow>,
@@ -346,6 +356,9 @@ impl NotificationCenter {
             layout: Layout::default(),
             laid_out: None,
             pieces: Vec::new(),
+            backdrop: text::canvas(1, 1).ok().and_then(text::picture),
+            backdrop_id: Id::new(),
+            extent: (0, 0.0, Instant::now()),
             slide: None,
         }
     }
@@ -613,6 +626,10 @@ impl Nekoland {
         };
         if center.laid_out.as_ref() != Some(&layout_key) {
             center.layout = Layout::new(kept, &center.expanded, previews);
+            let height = center.layout.height;
+            // As tall as that at once when first opened.
+            let from = if center.laid_out.is_some() { shown_top(Some(center.extent)) } else { f64::from(height) };
+            center.extent = (height, from, Instant::now());
             center.laid_out = Some(layout_key);
             center.place_pieces(kept, animated);
         }
@@ -668,6 +685,39 @@ impl Nekoland {
                 })
             })
             .collect()
+    }
+
+    /// The glass that blurs what is behind the column while it is open, fading away around
+    /// what it holds, and under the Dock as under the bar, which stay clear.
+    pub(crate) fn notification_center_backdrop(&self) -> Option<Overlay<'_>> {
+        let output = self.bar_area().filter(|_| self.menu_bar_shown())?;
+        let center = self.menu_bar.notification_center()?;
+        let slide = center.slide.map(|slide| slide.at);
+        let shown = slide.map_or_else(|| self.menu_bar.popup_fade(self.config.animations), |at| at as f32);
+        let away = slide.map_or(0, |at| ((1.0 - at) * f64::from(WIDTH + notices::MARGIN)).round() as i32);
+        // It is all there where the column is, and fades from there: past the top and the
+        // right of the screen, where that is not seen.
+        let column = column_origin(output.size.w);
+        let animated = self.config.animations;
+        let height = if animated { shown_top(Some(center.extent)).round() as i32 } else { center.extent.0 };
+        let bottom = (column.y + height - center.scroll).min(output.size.h);
+        let loc = output.loc + Point::from((column.x - BACKDROP_FEATHER + away, column.y - BACKDROP_FEATHER));
+        let size = (output.size.w - column.x + BACKDROP_FEATHER * 2, bottom - column.y + BACKDROP_FEATHER * 2);
+        Some(Overlay {
+            id: &center.backdrop_id,
+            rect: Rectangle::new(loc, size.into()),
+            glass: Some((Tier::Bar, BACKDROP_FEATHER)),
+            alpha: 1.0,
+            fade: shown * BACKDROP_BLUR,
+            picture: center.backdrop.as_ref()?,
+        })
+    }
+
+    /// How far in from its edge the glass of the overlay `id` comes to be all there, if it is
+    /// the one behind the column.
+    pub(crate) fn notification_center_feather_of(&self, id: &Id) -> Option<i32> {
+        let center = self.menu_bar.notification_center()?;
+        (&center.backdrop_id == id).then_some(BACKDROP_FEATHER)
     }
 
     /// Where a point of the output is in what the column holds, scrolled as it is, if it is

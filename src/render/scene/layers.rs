@@ -278,7 +278,10 @@ pub(super) fn overlay_elements(
             .and_then(|(glass, (tier, radius))| {
                 glass.pane_with(overlay.id.clone(), tier, rect, (f64::from(glass_pixels(radius, scale)) * grown).round() as i32)
             })
-            .map(|pane| SceneElement::Glass(pane.faded(overlay.fade))),
+            .map(|pane| {
+                let feather = state.notification_center_feather_of(overlay.id).map_or(0, |feather| glass_pixels(feather, scale));
+                SceneElement::Glass(pane.faded(overlay.fade).feathered(feather as f32))
+            }),
     );
     // Menus and panels cast a shadow, as the Mac's do; what zooms in is not one.
     if let (None, Some((Tier::Menu, radius))) = (zoom, overlay.glass) {

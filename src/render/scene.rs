@@ -272,6 +272,7 @@ fn desktop_scene(
     overlays.extend(state.menu_bar_overlays());
     overlays.extend(state.notice_overlays());
     overlays.extend(state.dock_overlays());
+    overlays.extend(state.notification_center_backdrop());
     let on_top = OnTop {
         overlays: &overlays,
         sprites: &[],
