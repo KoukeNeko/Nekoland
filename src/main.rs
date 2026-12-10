@@ -383,8 +383,9 @@ fn start_programs(data: &mut Nekoland, owns_session: bool, command: Option<&str>
     // Nekoland comes with no web browser: Market asks for one until there is one or the
     // person skips it, and otherwise ends at once.
     config::spawn("nekoland-store --choose-browser");
-    // The servers set to mount at login; it ends once they are, or after a few minutes.
-    config::spawn("nekoland-files --mount-servers");
+    // The computer's own disks and the servers set to mount at login; it ends once they
+    // are, or after a few minutes.
+    config::spawn("nekoland-files --mount-at-login");
     if data.must_lock {
         data.lock_screen();
         lock::lock_until_locked(&data.loop_handle);

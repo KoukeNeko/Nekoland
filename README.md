@@ -976,7 +976,9 @@ what is chosen; Ctrl+I opens 取得資訊, where the name, the tags, the applica
 and the permissions change. Tags are seven colours kept in the `user.xdg.tags` attribute, so
 other programs see them. Several files are renamed at once by replacing or adding text or by a
 numbered name; files compress into a `.zip`, a picture turns or becomes the wallpaper, and
-連接伺服器 (Ctrl+K) mounts smb, sftp, ftp or WebDAV through GVfs. Copying and moving are
+連接伺服器 (Ctrl+K) mounts smb, sftp, ftp or WebDAV through GVfs. The disks built into the
+computer are mounted at login, which polkit lets the person at the computer do without the
+administrator's password (`data/system/polkit/50-nekoland-disks.rules`). Copying and moving are
 `nekoland-fileop`'s, a drag held over a folder opens it, and pictures, PDFs and videos show
 thumbnails from Files' cache, made with `pdftoppm` and `ffmpeg` when missing. It answers
 `org.freedesktop.FileManager1` when Nautilus does not hold it, so 在檔案中顯示 comes to it;

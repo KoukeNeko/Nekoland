@@ -357,6 +357,16 @@ pub fn trash() -> gio::File {
     gio::File::for_uri("trash:///")
 }
 
+/// The volumes that can be mounted and are not: the sidebar's rows that mount one, and of
+/// them the computer's own, which Files mounts at login.
+pub fn unmounted_volumes() -> Vec<gio::Volume> {
+    gio::VolumeMonitor::get()
+        .volumes()
+        .into_iter()
+        .filter(|volume| volume.get_mount().is_none() && volume.can_mount())
+        .collect()
+}
+
 /// The places the sidebar lists, in sections: recent, the home folders and the trash, the
 /// GTK bookmarks Files keeps too, drives, network shares, and the servers set up in Hamasen.
 pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
@@ -422,16 +432,10 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
             opens: false,
         })
         .partition(|place| place.mount.as_ref().is_some_and(|m| !is_server(m)));
-    drives.extend(
-        gio::VolumeMonitor::get()
-            .volumes()
-            .into_iter()
-            .filter(|volume| volume.get_mount().is_none() && volume.can_mount())
-            .map(|volume| Place {
-                volume: Some(volume.clone()),
-                ..place(volume.symbolic_icon(), &volume.name(), Location::Recent)
-            }),
-    );
+    drives.extend(unmounted_volumes().into_iter().map(|volume| Place {
+        volume: Some(volume.clone()),
+        ..place(volume.symbolic_icon(), &volume.name(), Location::Recent)
+    }));
     network.push(place(
         themed("network-workgroup-symbolic"),
         "網路",

@@ -223,6 +223,9 @@ sudo rm -rf /etc/systemd/system/*.wants/nekoland-owl@*.service /usr/local/lib/sy
 # The sensors' panel sets the fans through it as root, polkit asking for the password.
 sudo install -Dm 755 "$src/data/programs/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
 sudo install -Dm 644 -t /usr/share/polkit-1/actions "$src/data/system/polkit/io.github.koukeneko.Nekoland.fan.policy"
+# Files mounts the computer's own disks at login, which udisks would ask the administrator's
+# password for; this lets whoever sits at the computer.
+sudo install -Dm 644 "$src/data/system/polkit/50-nekoland-disks.rules" /etc/polkit-1/rules.d/50-nekoland-disks.rules
 # The keyring's prompters too, ahead of gcr-prompter's in /usr/share.
 sudo install -Dm 644 -t /usr/local/share/dbus-1/services \
     "$src/data/services/org.freedesktop.impl.portal.desktop.nekoland.service" \

@@ -265,19 +265,20 @@ fn main() -> glib::ExitCode {
                 .expect("a new context is no other thread's");
         });
     }
-    // Started at login: mounts the servers set to mount then, and opens no window.
+    // Started at login: mounts the computer's own disks and the servers set to mount then,
+    // and opens no window.
     let mounting = Rc::new(Cell::new(false));
     app.add_main_option(
-        "mount-servers",
+        "mount-at-login",
         glib::Char::from(0),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        "Mount the servers set to mount at login",
+        "Mount the computer's own disks and the servers set to mount at login",
         None,
     );
     let asked = mounting.clone();
     app.connect_handle_local_options(move |app, options| {
-        if options.contains("mount-servers") {
+        if options.contains("mount-at-login") {
             if let Err(err) = app.register(gio::Cancellable::NONE) {
                 eprintln!("nekoland-files: {err}");
                 return 1;
@@ -327,7 +328,7 @@ fn main() -> glib::ExitCode {
         sidebar::register_bookmark_drag();
     });
     app.connect_activate(move |app| match app.active_window() {
-        _ if mounting.replace(false) => hamasen::mount_at_login(app),
+        _ if mounting.replace(false) => mount_at_login(app),
         Some(window) => window.present(),
         None => {
             Window::open(app, Where::Folder(gio::File::for_path(home())));
@@ -350,6 +351,31 @@ fn main() -> glib::ExitCode {
         glib::ControlFlow::Continue
     });
     app.run()
+}
+
+/// What Files mounts at login: the servers set to, and the disks built into the computer,
+/// which udisks leaves until they are asked for, so that what is kept on them is there as
+/// the home folder is. A disk that cannot be mounted, locked or left hibernating by Windows,
+/// stays a row in the sidebar, and the log says why: nobody asked for it, so nothing is shown.
+fn mount_at_login(app: &adw::Application) {
+    hamasen::mount_at_login(app);
+    let built_in = |volume: &gio::Volume| volume.drive().is_some_and(|drive| !drive.is_removable());
+    for volume in browse::unmounted_volumes().into_iter().filter(built_in) {
+        // Files has no window at login, and would end before the disk is mounted.
+        let hold = app.hold();
+        let name = volume.name();
+        volume.mount(
+            gio::MountMountFlags::NONE,
+            gio::MountOperation::NONE,
+            gio::Cancellable::NONE,
+            move |mounted| {
+                let _held = hold;
+                if let Err(err) = mounted {
+                    eprintln!("nekoland-files: cannot mount {name}: {err}");
+                }
+            },
+        );
+    }
 }
 
 /// Tells the compositor which file is at a point of a window, for its hover panel: the

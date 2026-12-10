@@ -1,0 +1,9 @@
+// The disks built into the computer: whoever sits at it may mount them, as Files does at
+// login, without the administrator's password udisks asks for otherwise. Formatting,
+// unlocking and everything else of udisks' still ask.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.udisks2.filesystem-mount-system" &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});
