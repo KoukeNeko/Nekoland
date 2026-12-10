@@ -47,6 +47,8 @@ standard::is-hidden,standard::is-backup,standard::content-type,standard::size,ti
 
 /// The save window with only the name and the folder.
 const COLLAPSED_WIDTH: i32 = 520;
+/// Above and below the controls of each bar.
+const BAR_EDGE: i32 = 8;
 /// The name a new folder is offered, as the desktop names one.
 const NEW_FOLDER: &str = "未命名檔案夾";
 
@@ -657,8 +659,8 @@ fn path_bar(
 ) -> gtk::Box {
     let bar = gtk::Box::builder()
         .spacing(GAP)
-        .margin_top(EDGE)
-        .margin_bottom(EDGE)
+        .margin_top(BAR_EDGE)
+        .margin_bottom(BAR_EDGE)
         .margin_start(EDGE)
         .margin_end(EDGE)
         .build();
@@ -754,8 +756,8 @@ fn save_form(request: &Request) -> (gtk::Entry, gtk::DropDown, gtk::Button, gtk:
     let form = gtk::Grid::builder()
         .column_spacing(GAP)
         .row_spacing(GAP)
-        .margin_top(EDGE)
-        .margin_bottom(EDGE)
+        .margin_top(BAR_EDGE)
+        .margin_bottom(BAR_EDGE)
         .margin_start(EDGE)
         .margin_end(EDGE)
         .build();
@@ -777,9 +779,11 @@ fn save_form(request: &Request) -> (gtk::Entry, gtk::DropDown, gtk::Button, gtk:
 
 /// The start of the bottom: a new folder and the types, in the bar they and the rest go in.
 fn footer_start(request: &Request) -> (gtk::Button, gtk::DropDown, gtk::Box) {
+    // The buttons centred, or the bar stretches them to a pick's height.
     let new_folder = gtk::Button::builder()
         .css_classes(["flat"])
         .label("新增檔案夾")
+        .valign(gtk::Align::Center)
         .build();
     let filter_pick = gtk::DropDown::from_strings(
         &request
@@ -790,9 +794,10 @@ fn footer_start(request: &Request) -> (gtk::Button, gtk::DropDown, gtk::Box) {
     );
     filter_pick.set_visible(!request.filters.is_empty() && request.mode != Mode::SaveFiles);
     let footer = gtk::Box::builder()
-        .spacing(GAP)
-        .margin_top(EDGE)
-        .margin_bottom(EDGE)
+        // As an alert's buttons are spaced.
+        .spacing(nekoland_ui::style::BUTTON_GAP)
+        .margin_top(BAR_EDGE)
+        .margin_bottom(BAR_EDGE)
         .margin_start(EDGE)
         .margin_end(EDGE)
         .build();
@@ -836,7 +841,10 @@ fn add_choices(footer: &gtk::Box, wanted: &[Choice]) -> Vec<(String, ChoiceWidge
 /// The answer at the end of the bottom: cancelling, and the button named for what is done.
 fn add_answer_buttons(footer: &gtk::Box, request: &Request) -> (gtk::Button, gtk::Button) {
     footer.append(&gtk::Box::builder().hexpand(true).build());
-    let cancel = gtk::Button::with_label("取消");
+    let cancel = gtk::Button::builder()
+        .label("取消")
+        .valign(gtk::Align::Center)
+        .build();
     let default_label = match request.mode {
         Mode::Open if request.directory => "選擇",
         Mode::Open => "打開",
@@ -846,6 +854,7 @@ fn add_answer_buttons(footer: &gtk::Box, request: &Request) -> (gtk::Button, gtk
         .css_classes(["suggested-action"])
         .label(request.accept_label.as_deref().unwrap_or(default_label))
         .use_underline(true)
+        .valign(gtk::Align::Center)
         .build();
     footer.append(&cancel);
     footer.append(&accept);
