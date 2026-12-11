@@ -126,15 +126,22 @@ struct Patterns {
     /// submenu overlap 0, item_vertical_margin 6, item_horizontal_border_padding 12, arrow_size
     /// 16, separator_height 17 and separator_spacing_height 4.
     menu_init: Regex,
+    /// The same on the MenuConfig it is given, as Chromium 159 has it: every store from a
+    /// register, the fields in the displacements.
+    menu_init_this: Regex,
     /// What the constructor stores before it calls InitCommon(), which places the fields after
     /// those: icon_label_spacing 12, footnote_vertical_margin 11, and corner_radius, from a call.
     menu_layout: [(Regex, i64, i64); 3],
+    /// The same from a register, icon_label_spacing from a call.
+    menu_layout_this: [Regex; 3],
     /// InitCommon() takes the menus' font from TypographyProvider::GetFont(CONTEXT_MENU,
     /// STYLE_BODY_3), which sets it regular whatever the system font's weight; Nekoland's menus
     /// are medium, STYLE_BODY_3_MEDIUM, the next style, of the same size.
     menu_font: Regex,
     /// MenuConfig::instance(): if its guard is set, lea MenuConfig(%rip), %rax; ret.
     menu_instance: Regex,
+    /// And where it is not: lea MenuConfig(%rip), %rdi; call MenuConfig::MenuConfig().
+    menu_construct: Regex,
     /// The right of a row is GetTrailingPadding(), the row's border and item_horizontal_padding,
     /// as the left is; nothing tells them apart. So its read of item_horizontal_padding, the
     /// first thing after it calls instance(), is made of touchable_item_horizontal_padding,
@@ -144,7 +151,8 @@ struct Patterns {
     /// minimum_preferred_width_, less twice its insets, which are none: the gap at either side
     /// is its container's. Nothing sets it. Its read of it, the field after
     /// max_minor_text_width_, is made of touchable_menu_min_width, which only ChromeOS's menus
-    /// read. It follows max_minor_text_width_ += item_horizontal_padding, after instance().
+    /// read. It follows max_minor_text_width_ += item_horizontal_padding, after instance(): add
+    /// 0x34(%reg), %reg; mov %reg, disp(%base); and is mov disp+4(%base), %reg, from any base.
     menu_minor: Regex,
     call: Regex,
     load: Regex,
@@ -153,8 +161,9 @@ struct Patterns {
     /// screen's without smoothing: its corners come out in steps at 1.5 and 2. Chromium's own,
     /// NativeTheme::PaintMenuItemBackground(), draws the rounded row on the screen's pixels,
     /// item_corner_radius round, but leaves its edge unsmoothed: so GTK's jumps to it, and its
-    /// cc::PaintFlags are set antialiased once made. Chromium's: cvtsi2ss 4(%r9) (the radius);
-    /// call PaintFlags(); cmp $1, the state; the colour chosen, cmove; call *0x108(%rax).
+    /// cc::PaintFlags are set antialiased once made. Chromium's: cvtsi2ss 4(%r9), or mov
+    /// 4(%r9), %reg, (the radius); call PaintFlags(); cmp $1, the state; the colour chosen,
+    /// cmove; call *0x108(%rax).
     menu_hover: Regex,
     /// GTK's: push %rbp; mov %rsp, %rbp; push %r15, or a jmp over the first five bytes; then
     /// base::StrCat() of three pieces, and PaintWidget(..., false, true): the PaintWidget()
@@ -180,24 +189,34 @@ impl Patterns {
                 r"\xc7\x05(.{4})\x06\x00{3}\xc7\x05(.{4})\x0c\x00{3}\xc7\x05(.{4})\x10\x00{3}",
                 r"\xc7\x05(.{4})\x11\x00{3}\xc7\x05(.{4})\x04\x00{3}\x5d\xc3"
             )),
+            menu_init_this: re(concat!(
+                r"\x66\xc7[\x80-\x87]\x89\x00{3}\x00\x00\x48\xc7[\x40-\x47]\x1c\x00{4}",
+                r"\xc7[\x40-\x47]\x24\x06\x00{3}\xc7[\x40-\x47]\x3c\x0c\x00{3}\xc7[\x40-\x47]\x44\x10\x00{3}",
+                r"\xc7[\x40-\x47]\x4c\x11\x00{3}\xc7[\x40-\x47]\x5c\x04\x00{3}"
+            )),
             menu_layout: [
                 (re(r"\xc7\x05(.{4})\x0c\x00{3}"), 0x8c, 4),
                 (re(r"\xc7\x05(.{4})\x0b\x00{3}"), 0xc0, 4),
                 (re(r"\x89\x05(.{4})"), 0xc8, 0),
             ],
+            menu_layout_this: [
+                re(r"[\x89\xc7][\x80-\xbf]\x8c\x00{3}"),
+                re(r"\xc7[\x80-\x87]\xc0\x00{3}\x0b\x00{3}"),
+                re(r"\x89[\x80-\xbf]\xc8\x00{3}"),
+            ],
             menu_font: re(r"\xbe\x0b\x00{3}\xba(.{4})"),
-            menu_instance: re(r"\x8a\x05.{4}\x84\xc0\x74.\x48\x8d\x05(.{4})\xc3"),
+            menu_instance: re(r"(?:\x8a\x05.{4}\x84\xc0|\x80\x3d.{4}\x00)\x74.\x48\x8d\x05(.{4})\xc3"),
+            menu_construct: re(r"\x48\x8d\x3d(.{4})\xe8(.{4})"),
             menu_trailing: re(
                 r"\xe8(.{4})(?:[\x48\x49]\x89[\xc0-\xc7])?[\x8b\x03][\x40\x48\x50\x58\x60\x68\x70\x78]([\x34\x38])",
             ),
-            menu_minor: re(
-                r"\x03[\x40\x48\x50\x58\x60\x68\x70\x78]\x34([\x40-\x4f]?)\x89([\x80-\xbf])(.{4})",
-            ),
+            menu_minor: re(r"\x03([\x40-\x7f])\x34[\x40-\x4f]?\x89([\x80-\xbf])(.{4})"),
             call: re(r"\xe8(.{4})"),
-            load: re(r"\x8b(.)(.{4})"),
-            menu_hover: re(
-                r"\xf3\x41\x0f\x2a\x41\x04.{0,64}?\xe8(.{4})\x41\x83[\xf8-\xff]\x01.{0,16}?\x0f\x44.{0,96}?\xff\x90\x08\x01\x00\x00",
-            ),
+            load: re(r"\x8b(.)"),
+            menu_hover: re(concat!(
+                r"(?:\xf3\x41\x0f\x2a\x41\x04|\x41\x8b[\x41\x49\x51\x59\x61\x69\x71\x79]\x04)",
+                r".{0,64}?\xe8(.{4})\x41\x83[\xf8-\xff]\x01.{0,16}?\x0f\x44.{0,160}?\xff\x90\x08\x01\x00\x00"
+            )),
             gtk_hover: re(
                 r"(?:\x55\x48\x89\xe5\x41|\xe9(.{4}))\x57.{0,192}?\xba\x03\x00{3}.{0,160}?\x31\xc9\x41\xb8\x01\x00{3}\xe8",
             ),
@@ -542,70 +561,90 @@ fn patch_buttons(image: &Image, patterns: &Patterns, code: &mut Code) -> Result<
 }
 
 /// Where CalculatePreferredSize() reads minimum_preferred_width_, or touchable_menu_min_width
-/// in its place: (where, length, reg), with REX's bit for the register in its 8.
+/// in its place: (where its opcode is, its length from there, the register's low three bits,
+/// whether it is changed already). A REX before it is left as it is: it keeps the register's
+/// high bit, and a base's means nothing to a rip-relative read.
 fn min_width_read(
     patterns: &Patterns,
     code: &Code,
     near: (usize, usize),
     instance: &[i64],
     config: i64,
-) -> Vec<(usize, usize, u8)> {
+) -> Vec<(usize, usize, u8, bool)> {
     let mut found = Vec::new();
     for m in code.find_all(&patterns.menu_minor, near.0, near.1) {
         let lo = m.start.saturating_sub(0x20);
-        if !code
+        let after_instance = code
             .find_all(&patterns.call, lo, m.start)
             .iter()
-            .any(|c| instance.contains(&code.target(c.start_of(0), 4)))
-        {
+            .any(|c| instance.contains(&code.target(c.start_of(0), 4)));
+        // Neither through a SIB byte, which would move the displacement.
+        let plain = |modrm: u8| modrm & 7 != 4;
+        if !after_instance || !plain(code.out[m.start_of(0)]) || !plain(code.out[m.start_of(1)]) {
             continue;
         }
-        let rex = m.group(0).filter(|(s, e)| e > s).map_or(0, |(s, _)| code.out[s]);
-        let base = (rex & 1) << 3 | code.out[m.start_of(1)] & 7;
         let disp = code.i32_at(m.start_of(2)) + 4;
         for r in code.find_all(&patterns.load, m.end, m.end + 0x80) {
-            let at = r.start;
-            let (modrm, value) = (code.out[r.start_of(0)], code.i32_at(r.start_of(1)));
-            let prefix = if (0x40..=0x4f).contains(&code.out[at - 1]) {
-                code.out[at - 1]
-            } else {
-                0
-            };
-            let (rex, reg) =
-                if modrm >> 6 == 2 && modrm & 7 == base & 7 && value == disp && (prefix & 1) << 3 == base & 8
-                {
-                    // Chromium's: mov disp(%base), %reg, with REX if either is r8 or above.
-                    let rex = base >= 8 || prefix & 4 != 0;
-                    (rex, u8::from(rex && prefix & 4 != 0) << 3 | modrm >> 3 & 7)
-                } else if modrm & 0xc7 == 5
-                    && code.address(at + 6) + i64::from(value) == config + MENU_MIN_WIDTH
-                {
-                    // The changed one, as long: mov field(%rip), %reg, with REX where Chromium's had
-                    // it. shortcut: below r8 both, a byte 0x44 before it reads as REX; tell them
-                    // apart if a Chromium is built so.
-                    let rex = (prefix == 0x40 || prefix == 0x44) && (base >= 8 || prefix == 0x44);
-                    (rex, u8::from(rex && prefix == 0x44) << 3 | modrm >> 3 & 7)
-                } else {
+            let (at, modrm) = (r.start, code.out[r.start_of(0)]);
+            let reg = modrm >> 3 & 7;
+            if modrm >> 6 == 2 {
+                // Chromium's: mov disp(%base), %reg, through a SIB byte of no index for r12.
+                let sib = modrm & 7 == 4;
+                if sib && code.out.get(at + 2) != Some(&0x24) {
                     continue;
-                };
-            let start = if rex { at - 1 } else { at };
-            found.push((start, if base >= 8 || reg >= 8 { 7 } else { 6 }, reg));
+                }
+                let length = if sib { 7 } else { 6 };
+                if at + length <= code.out.len() && code.i32_at(at + length - 4) == disp {
+                    found.push((at, length, reg, false));
+                }
+            } else if modrm & 0xc7 == 5
+                && at + 6 <= code.out.len()
+                && code.target(at + 2, 4) == config + MENU_MIN_WIDTH
+            {
+                found.push((at, 6, reg, true));
+            }
         }
     }
     found
 }
 
-/// Sets Chromium's menus as Nekoland's; false when it has no MenuConfig to set.
-fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
-    let mut sites = code.find_all(&patterns.menu_init, 0, code.out.len());
-    let m = match sites.len() {
-        0 => return Ok(false),
-        1 => sites.remove(0),
-        _ => return Err("more than one place looks like Chromium's menu measures".into()),
-    };
+/// Where the static MenuConfig is: from InitCommon()'s stores into it, or, when they are made
+/// on the MenuConfig it is given, as the one instance() makes with the constructor that calls
+/// InitCommon().
+fn menu_config_at(
+    patterns: &Patterns,
+    code: &Code,
+    init: &Found,
+    this_form: bool,
+    near: (usize, usize),
+    init_calls: &[(usize, Option<usize>)],
+) -> Result<i64, String> {
+    if this_form {
+        let mut made: Vec<i64> = Vec::new();
+        for i in code.find_all(&patterns.menu_instance, near.0, near.1) {
+            let config = code.target(i.start_of(0), 4);
+            let constructs = code
+                .find_all(&patterns.menu_construct, i.end, i.end + 0x40)
+                .iter()
+                .any(|c| {
+                    let constructor = code.target(c.start_of(1), 4);
+                    code.target(c.start_of(0), 4) == config
+                        && init_calls
+                            .iter()
+                            .any(|&(at, _)| (constructor..constructor + 0x300).contains(&code.address(at)))
+                });
+            if constructs && !made.contains(&config) {
+                made.push(config);
+            }
+        }
+        let [config] = made[..] else {
+            return Err("Chromium's MenuConfig not found".into());
+        };
+        return Ok(config);
+    }
     // Each store's address is from the end of its instruction, after the value.
     let stores: Vec<i64> = (0..MENU_INIT_FIELDS.len())
-        .map(|i| code.target(m.start_of(i), if i == 0 { 6 } else { 8 }))
+        .map(|i| code.target(init.start_of(i), if i == 0 { 6 } else { 8 }))
         .collect();
     let config = stores[1] - MENU_INIT_FIELDS[1];
     if stores
@@ -615,6 +654,21 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
     {
         return Err("Chromium's MenuConfig is laid out otherwise".into());
     }
+    Ok(config)
+}
+
+/// Sets Chromium's menus as Nekoland's; false when it has no MenuConfig to set.
+fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
+    let mut sites: Vec<_> = code.find_all(&patterns.menu_init, 0, code.out.len());
+    let this_form = sites.is_empty();
+    if this_form {
+        sites = code.find_all(&patterns.menu_init_this, 0, code.out.len());
+    }
+    let m = match sites.len() {
+        0 => return Ok(false),
+        1 => sites.remove(0),
+        _ => return Err("more than one place looks like Chromium's menu measures".into()),
+    };
 
     // InitCommon() itself, and the constructor's call of it, or of the hook.
     let init_at = code
@@ -627,6 +681,8 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
     };
     let font_at = font.start_of(0);
     let near = (init_at.saturating_sub(0x100000), init_at + 0x100000);
+    let init_calls = code.calls_of(init_at);
+    let config = menu_config_at(patterns, code, &m, this_form, near, &init_calls)?;
     let instance: Vec<i64> = code
         .find_all(&patterns.menu_instance, near.0, near.1)
         .iter()
@@ -643,7 +699,7 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
         return Err("the right of Chromium's menu rows not found".into());
     };
     let widths = min_width_read(patterns, code, near, &instance, config);
-    let [(width_at, length, reg)] = widths[..] else {
+    let [(width_at, length, reg, width_changed)] = widths[..] else {
         return Err("the width of Chromium's menus not found".into());
     };
 
@@ -652,14 +708,25 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
             .iter()
             .any(|s| code.target(s.start_of(0), 4) + imm == config + field)
     };
-    let calls: Vec<_> = code
-        .calls_of(init_at)
+    let stored_from_register = |call_at: usize, pattern: &Regex| {
+        !code
+            .find_all(pattern, call_at.saturating_sub(0x200), call_at)
+            .is_empty()
+    };
+    let calls: Vec<_> = init_calls
         .into_iter()
         .filter(|&(at, _)| {
-            patterns
-                .menu_layout
-                .iter()
-                .all(|layout| stored_before(at, layout))
+            if this_form {
+                patterns
+                    .menu_layout_this
+                    .iter()
+                    .all(|layout| stored_from_register(at, layout))
+            } else {
+                patterns
+                    .menu_layout
+                    .iter()
+                    .all(|layout| stored_before(at, layout))
+            }
         })
         .collect();
     let [(call_at, hooked)] = calls[..] else {
@@ -673,14 +740,13 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
     }
     code.put_i32(font_at, i64::from(body_3) + 1);
     code.out[trailing] = 0x38;
-    let mut read = if length == 7 {
-        vec![0x40 | (reg >> 3) << 2]
-    } else {
-        Vec::new()
-    };
-    read.extend([0x8b, (reg & 7) << 3 | 5]);
-    read.extend(rel32(code.address(width_at + length), config + MENU_MIN_WIDTH));
-    code.write(width_at, &read);
+    if !width_changed {
+        // mov field(%rip), %reg, and nop where Chromium's was longer.
+        let mut read = vec![0x8b, reg << 3 | 5];
+        read.extend(rel32(code.address(width_at + 6), config + MENU_MIN_WIDTH));
+        read.resize(length, 0x90);
+        code.write(width_at, &read);
+    }
     let hook_at = match hooked {
         Some(hooked) => hooked,
         None => code.room_for(init_at, size)?,
@@ -927,6 +993,50 @@ mod tests {
         put(file, ANTIALIASED, &code);
     }
 
+    /// The same as Chromium 159 has them: InitCommon() and the constructor on the MenuConfig
+    /// they are given (in %rbx), instance()'s guard compared in memory, the width read from
+    /// another register than it is stored from, through a SIB byte, and the radius loaded, not
+    /// converted, before the rows' PaintFlags are made.
+    fn chromium_159(file: &mut [u8]) {
+        file[INSTANCE..TRAILING].fill(0xcc);
+        file[PREFERRED..MENU_CAVE].fill(0xcc);
+        let mut code = PROLOGUE.to_vec();
+        code.extend(b"\xbe\x0b\0\0\0\xba"); // GetFont(CONTEXT_MENU, STYLE_BODY_3)'s
+        code.extend(BODY_3.to_le_bytes());
+        code.extend(b"\x66\xc7\x83\x89\0\0\0\0\0\x48\xc7\x43\x1c\0\0\0\0\xc7\x43\x24\x06\0\0\0");
+        code.extend(
+            b"\xc7\x43\x3c\x0c\0\0\0\xc7\x43\x44\x10\0\0\0\xc7\x43\x4c\x11\0\0\0\xc7\x43\x5c\x04\0\0\0",
+        );
+        code.extend(b"\x5d\xc3");
+        put(file, INIT, &code);
+
+        // icon_label_spacing and corner_radius from calls, footnote_vertical_margin 11.
+        let mut code = b"\x89\x83\x8c\0\0\0\xc7\x83\xc0\0\0\0\x0b\0\0\0\x89\x83\xc8\0\0\0\xe8".to_vec();
+        code.extend(rel(MENU_CONSTRUCTOR + 27, linked(INIT)));
+        code.push(0xc3);
+        put(file, MENU_CONSTRUCTOR, &code);
+
+        let mut code = b"\x80\x3d".to_vec(); // cmpb $0, its guard
+        code.extend(rel(INSTANCE + 7, CONFIG - 8));
+        code.extend(b"\0\x74\x08\x48\x8d\x05"); // je; lea MenuConfig, %rax; ret
+        code.extend(rel(INSTANCE + 16, CONFIG));
+        code.extend(b"\xc3\x48\x8d\x3d"); // lea MenuConfig, %rdi; call MenuConfig::MenuConfig()
+        code.extend(rel(INSTANCE + 24, CONFIG));
+        code.push(0xe8);
+        code.extend(rel(INSTANCE + 29, linked(MENU_CONSTRUCTOR)));
+        code.push(0xc3);
+        put(file, INSTANCE, &code);
+
+        // instance(); mov %rax, %r13; add 0x34(%r13), %eax; mov %eax, 0x35c(%rcx);
+        // mov 0x360(%r12), %eax
+        let mut code = vec![0xe8];
+        code.extend(rel(PREFERRED + 5, linked(INSTANCE)));
+        code.extend(b"\x49\x89\xc5\x41\x03\x45\x34\x89\x81\x5c\x03\0\0\x41\x8b\x84\x24\x60\x03\0\0\xc3");
+        put(file, PREFERRED, &code);
+
+        put(file, HOVER + 4, b"\x41\x8b\x41\x04\x90\x90"); // mov 4(%r9), %eax
+    }
+
     fn electron(menus: bool) -> Vec<u8> {
         let mut file = vec![0; TEXT_OFF + TEXT_SIZE];
         put(&mut file, BREEZE - 1, b"\0Breeze\0");
@@ -1071,7 +1181,7 @@ mod tests {
         );
         // And its width is read of touchable_menu_min_width: the rows', within the gap at
         // either side.
-        assert_eq!(after[MIN_WIDTH_READ..MIN_WIDTH_READ + 3], *b"\x40\x8b\x1d"); // mov, %ebx
+        assert_eq!(after[MIN_WIDTH_READ..MIN_WIDTH_READ + 3], *b"\x41\x8b\x1d"); // mov, %ebx, REX left
         assert_eq!(
             after[MIN_WIDTH_READ + 3..MIN_WIDTH_READ + 7],
             rel(MIN_WIDTH_READ + 7, CONFIG + 0xa4)
@@ -1105,6 +1215,28 @@ mod tests {
     fn finds_nothing_more_once_changed() {
         let once = changed(&electron(true));
         assert_eq!(changes_in(&once), []);
+    }
+
+    #[test]
+    fn sets_chromium_159s_menus_as_electron_44s() {
+        let mut before = electron(true);
+        chromium_159(&mut before);
+        let after = changed(&before);
+        let call = MENU_CONSTRUCTOR + 22; // after the three stores
+        assert_eq!(after[call + 1..call + 5], rel(call + 5, linked(MENU_CAVE)));
+        assert_eq!(
+            hook_stores(&after, MENU_CAVE),
+            hook_stores(&changed(&electron(true)), MENU_CAVE)
+        );
+        assert_eq!(after[TRAILING + 10], 0x38);
+        let read = PREFERRED + 19; // mov field(%rip), %eax; nop, the REX left
+        assert_eq!(after[read - 1..read + 2], *b"\x41\x8b\x05");
+        assert_eq!(after[read + 2..read + 6], rel(read + 6, CONFIG + 0xa4));
+        assert_eq!(after[read + 6], 0x90);
+        assert_eq!(i32_at(&after, FONT), BODY_3 + 1);
+        assert_eq!(after[GTK_HOVER], 0xe9);
+        assert_ne!(after[HOVER + 14..HOVER + 18], before[HOVER + 14..HOVER + 18]);
+        assert_eq!(changes_in(&after), []);
     }
 
     #[test]
