@@ -851,7 +851,11 @@ toast button {
   background-color: color-mix(in srgb, var(--nekoland-on-ink) 14%, transparent);
   color: var(--nekoland-on-ink);
 }
-tooltip.background {
+/* GTK puts a tooltip's node under its window's, so the second selector outranks a rule
+ * giving a window's children its background back that comes after this file, as Tuneup's
+ * sidebar blur does in gtk.css. */
+tooltip.background,
+window.background:not(.desktopwindow) > tooltip.background:not(.titlebar) {
   padding: 4px 8px;
   border: none;
   border-radius: var(--nekoland-radius-inner);
