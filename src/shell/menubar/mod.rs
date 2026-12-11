@@ -469,6 +469,8 @@ pub struct MenuBar {
     /// The island's list shrinking back once closed, or what is newly used, said for a
     /// moment; neither takes the pointer.
     pub(crate) island_aside: Option<crate::island::Panel>,
+    /// The Notification Center going back out to the right once closed; it takes no pointer.
+    pub(crate) notifications_aside: Option<NotificationCenter>,
     pub(crate) network: Option<Network>,
     vpn: Option<Vec<crate::vpn::Tunnel>>,
     pub(crate) battery: Option<Battery>,
@@ -539,6 +541,7 @@ impl Default for MenuBar {
             island_stepped: Instant::now(),
             island_seen: Default::default(),
             island_aside: None,
+            notifications_aside: None,
             network: None,
             vpn: None,
             battery: None,

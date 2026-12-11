@@ -703,9 +703,13 @@ impl Nekoland {
     /// Closes whatever menu or panel the bar has open, the one place each of them is closed
     /// from, so one opening closes all the others.
     pub fn close_menu(&mut self) {
-        // The island's list goes back into its capsule.
-        if let Some(Popup::Island(panel)) = self.menu_bar.popup.take() {
-            self.menu_bar.island_aside = Some(panel.leave());
+        match self.menu_bar.popup.take() {
+            // The island's list goes back into its capsule.
+            Some(Popup::Island(panel)) => self.menu_bar.island_aside = Some(panel.leave()),
+            Some(Popup::Notifications(center)) if self.config.animations => {
+                self.menu_bar.notifications_aside = Some(center.leave());
+            }
+            _ => {}
         }
     }
 

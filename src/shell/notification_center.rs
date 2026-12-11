@@ -363,6 +363,12 @@ impl NotificationCenter {
         }
     }
 
+    /// Sets off back out to the right from where it is.
+    pub(crate) fn leave(mut self) -> Self {
+        self.slide.get_or_insert_with(|| Follow::held(1.0)).let_go(false, 0.0);
+        self
+    }
+
     /// Takes the pieces to where the layout now has them: those that stay glide there, new
     /// cards come from under their program's newest, and what is no longer there goes, a
     /// notification cleared out to the side and one stacked again under its program's newest.
@@ -551,16 +557,18 @@ impl Nekoland {
     /// Brings the Notification Center in from the right, where the banners stand, or takes
     /// it back out.
     pub(crate) fn toggle_notification_center(&mut self) {
-        // One on its way out comes back in.
-        let going = |center: &NotificationCenter| center.slide.is_some_and(|slide| slide.goal() == 0.0);
-        let open = self.menu_bar.notification_center().is_none_or(going);
-        if self.hold_notification_center().is_some() {
-            self.let_go_notification_center(open, 0.0);
-        } else if open {
-            self.menu_bar.show(Popup::Notifications(NotificationCenter::new()));
-        } else {
+        if self.menu_bar.notification_center().is_some() {
             self.close_menu();
+        } else if self.hold_notification_center().is_some() {
+            self.let_go_notification_center(true, 0.0);
+        } else {
+            self.menu_bar.show(Popup::Notifications(NotificationCenter::new()));
         }
+    }
+
+    /// The Notification Center open, or going back out.
+    pub(crate) fn shown_notification_center(&self) -> Option<&NotificationCenter> {
+        self.menu_bar.notification_center().or(self.menu_bar.notifications_aside.as_ref())
     }
 
     /// Fingers on the touchpad take hold of the panel, to bring it in from the right or take
@@ -570,8 +578,12 @@ impl Nekoland {
             return None;
         }
         if self.menu_bar.notification_center().is_none() {
-            let mut center = NotificationCenter::new();
-            center.slide = Some(Follow::held(0.0));
+            // One on its way out comes back from where it is.
+            let center = self.menu_bar.notifications_aside.take().unwrap_or_else(|| {
+                let mut center = NotificationCenter::new();
+                center.slide = Some(Follow::held(0.0));
+                center
+            });
             self.menu_bar.show(Popup::Notifications(center));
         }
         let slide = self.menu_bar.notification_center_mut()?.slide.get_or_insert_with(|| Follow::held(1.0));
@@ -587,7 +599,13 @@ impl Nekoland {
 
     /// The fingers let go of the panel going `speed` a second: it goes on in, or out and away.
     pub(crate) fn let_go_notification_center(&mut self, open: bool, speed: f64) {
-        if let Some(slide) = self.menu_bar.notification_center_mut().and_then(|center| center.slide.as_mut()) {
+        let center = if open {
+            self.menu_bar.notification_center_mut()
+        } else {
+            self.close_menu();
+            self.menu_bar.notifications_aside.as_mut()
+        };
+        if let Some(slide) = center.and_then(|center| center.slide.as_mut()) {
             slide.let_go(open, speed);
         }
     }
@@ -595,17 +613,15 @@ impl Nekoland {
     /// Lays the column out again when what it holds changed, and draws what shows something
     /// else now.
     pub(crate) fn refresh_notification_center(&mut self) {
+        let aside = &mut self.menu_bar.notifications_aside;
+        if aside.as_mut().is_some_and(|center| center.slide.as_mut().is_none_or(Follow::tick)) {
+            *aside = None;
+        }
         let Some(center) = self.menu_bar.notification_center_mut() else {
             return;
         };
-        if let Some(slide) = &mut center.slide {
-            if slide.tick() {
-                if slide.goal() == 0.0 {
-                    self.close_menu();
-                    return;
-                }
-                center.slide = None;
-            }
+        if center.slide.as_mut().is_some_and(Follow::tick) {
+            center.slide = None;
         }
         let dark = self.menu_bar.dark;
         let waits = text::icon_waits();
@@ -640,7 +656,7 @@ impl Nekoland {
 
     /// What the Notification Center puts on screen, front first.
     pub(crate) fn notification_center_overlays(&self) -> Vec<Overlay<'_>> {
-        let (Some(output), Some(center)) = (self.bar_area(), self.menu_bar.notification_center()) else {
+        let (Some(output), Some(center)) = (self.bar_area(), self.shown_notification_center()) else {
             return Vec::new();
         };
         let animated = self.config.animations;
@@ -691,7 +707,7 @@ impl Nekoland {
     /// what it holds, and under the Dock as under the bar, which stay clear.
     pub(crate) fn notification_center_backdrop(&self) -> Option<Overlay<'_>> {
         let output = self.bar_area().filter(|_| self.menu_bar_shown())?;
-        let center = self.menu_bar.notification_center()?;
+        let center = self.shown_notification_center()?;
         let slide = center.slide.map(|slide| slide.at);
         let shown = slide.map_or_else(|| self.menu_bar.popup_fade(self.config.animations), |at| at as f32);
         let away = slide.map_or(0, |at| ((1.0 - at) * f64::from(WIDTH + notices::MARGIN)).round() as i32);
@@ -716,7 +732,7 @@ impl Nekoland {
     /// How far in from its edge the glass of the overlay `id` comes to be all there, if it is
     /// the one behind the column.
     pub(crate) fn notification_center_feather_of(&self, id: &Id) -> Option<i32> {
-        let center = self.menu_bar.notification_center()?;
+        let center = self.shown_notification_center()?;
         (&center.backdrop_id == id).then_some(BACKDROP_FEATHER)
     }
 
@@ -788,7 +804,7 @@ impl Nekoland {
         match part {
             // As on the Mac, the panel goes as the program comes forward.
             Part::Notice(id) => {
-                self.menu_bar.popup = None;
+                self.close_menu();
                 self.activate_notice(id);
                 return;
             }
