@@ -72,6 +72,9 @@ if [[ -n "$autostart" ]]; then
     fi
 fi
 # The daemon now running carries on with the old code until it is started again.
-pkill -f "^$DAEMON" 2>/dev/null || true
-setsid $DAEMON >/dev/null 2>&1 < /dev/null &
+# systemd-run started the daemon as /usr/bin/gjs, autostart as gjs.
+pkill -f "^([^ ]*/)?$DAEMON" 2>/dev/null || true
+# In a scope of its own: in the cgroup of whatever ran this (an agent, Settings' update) it would
+# be stopped along with that.
+setsid systemd-run --user --scope --quiet --collect $DAEMON >/dev/null 2>&1 < /dev/null &
 echo "Installed. Open “Paper Engine” from the launcher to pick a wallpaper."

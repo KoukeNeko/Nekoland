@@ -19,7 +19,8 @@ case "${1:-}" in
     *) echo "Usage: $0 [--all]" >&2; exit 2 ;;
 esac
 
-pkill -f "^$DAEMON" 2>/dev/null || true
+# systemd-run started the daemon as /usr/bin/gjs, autostart as gjs.
+pkill -f "^([^ ]*/)?$DAEMON" 2>/dev/null || true
 if config="$(nekoland msg config 2>/dev/null)"; then
     autostart="$(python3 -c '
 import json, sys, tomllib
