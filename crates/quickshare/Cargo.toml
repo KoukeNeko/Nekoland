@@ -1,6 +1,6 @@
 [package]
 name = "koukedrop-quickshare"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "KoukeDrop's Quick Share engine: Android devices nearby, through rquickshare's library, spoken to in the JSON lines nekoland-koukedrop reads"

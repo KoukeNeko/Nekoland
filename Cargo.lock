@@ -3294,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "nekoland"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "nekoland-agent"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "nekoland-common",
@@ -3338,14 +3338,14 @@ dependencies = [
 
 [[package]]
 name = "nekoland-calendar-data"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "nekoland-common"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "libc",
  "serde",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "nekoland-lock"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "cairo-rs",
  "gdk-pixbuf",
@@ -3374,7 +3374,7 @@ dependencies = [
 
 [[package]]
 name = "nekoland-menus"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "nekoland-common",
  "regex",
@@ -3382,14 +3382,14 @@ dependencies = [
 
 [[package]]
 name = "nekoland-shortcuts"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "nekoland-ui"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes",
  "async-channel",

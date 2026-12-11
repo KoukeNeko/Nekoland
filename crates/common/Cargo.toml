@@ -1,6 +1,6 @@
 [package]
 name = "nekoland-common"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 description = "What the compositor and Nekoland's own programs share: the corners and a menu's measures, what is read of processes and the GPU, the lights, a program's own files written whole, and the talk over the compositor's socket"
 
