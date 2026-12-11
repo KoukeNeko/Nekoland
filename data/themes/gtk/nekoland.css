@@ -125,6 +125,11 @@ entry {
 dropdown > button {
   min-height: 26px;
 }
+/* In a row of Nekoland's own buttons (crates/ui/src/style.rs) a pick is as high as they are.
+ * Here, as this file outranks a program's own stylesheet. */
+.nk-buttons > dropdown > button {
+  min-height: 22px;
+}
 /* A search field is as low as the Mac's, a sidebar row's height. */
 entry.search {
   min-height: 28px;

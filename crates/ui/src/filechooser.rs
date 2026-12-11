@@ -795,6 +795,7 @@ fn footer_start(request: &Request) -> (gtk::Button, gtk::DropDown, gtk::Box) {
     );
     filter_pick.set_visible(!request.filters.is_empty() && request.mode != Mode::SaveFiles);
     let footer = gtk::Box::builder()
+        .css_classes([nekoland_ui::style::BUTTONS])
         // As an alert's buttons are spaced.
         .spacing(nekoland_ui::style::BUTTON_GAP)
         .margin_top(BAR_EDGE)

@@ -9,6 +9,8 @@ use gtk::gdk;
 pub const BUTTON_HEIGHT: i32 = 32;
 pub const BUTTON_SIDE: i32 = 14;
 pub const BUTTON_GAP: i32 = 12;
+/// A row of such buttons, in which the look makes a pick as high as they are.
+pub const BUTTONS: &str = "nk-buttons";
 
 /// Gives this program's buttons with words the design language's size, under the program's
 /// own stylesheet, which still has the last word on its own buttons when added after this.
@@ -42,5 +44,8 @@ mod tests {
         assert!(buttons.contains(&format!("min-height: {BUTTON_HEIGHT}px;")), "height");
         assert!(buttons.contains(&format!("padding: 0 {BUTTON_SIDE}px;")), "sides");
         assert!(rule("dialog.alert .response-area,").contains(&format!("border-spacing: {BUTTON_GAP}px;")), "gap");
+        // A pick's button has 5 above and below its content.
+        let pick = rule(&format!(".{BUTTONS} > dropdown > button"));
+        assert!(pick.contains(&format!("min-height: {}px;", BUTTON_HEIGHT - 10)), "pick");
     }
 }
