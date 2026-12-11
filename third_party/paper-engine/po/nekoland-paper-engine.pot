@@ -1,0 +1,718 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the nekoland-paper-engine package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: nekoland-paper-engine\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-23 21:13+0800\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: src/daemon.js:392
+#, javascript-format
+msgid "No wallpaper project found in %s"
+msgstr ""
+
+#: src/daemon.js:410
+#, javascript-format
+msgid "“%s” is a “%s” wallpaper, which is not supported"
+msgstr ""
+
+#: src/daemon.js:413
+#, javascript-format
+msgid "Could not start the wallpaper renderer: %s"
+msgstr ""
+
+#: src/daemon.js:441
+msgid ""
+"Scene wallpapers need the scene renderer. Install it from the Paper Engine "
+"window."
+msgstr ""
+
+#: src/daemon.js:446
+msgid ""
+"Scene wallpapers need the scene assets. Download them from the Paper Engine "
+"window."
+msgstr ""
+
+#: src/daemon.js:511
+msgid "The wallpaper renderer keeps crashing; giving up on this wallpaper."
+msgstr ""
+
+#: src/picker.js:48 src/picker.js:67
+msgid "Scene"
+msgstr ""
+
+#: src/picker.js:48 src/picker.js:68
+msgid "Video"
+msgstr ""
+
+#: src/picker.js:48 src/picker.js:69
+msgid "Web"
+msgstr ""
+
+#: src/picker.js:49
+msgid "Fill (crop)"
+msgstr ""
+
+#: src/picker.js:49
+msgid "Fit (letterbox)"
+msgstr ""
+
+#: src/picker.js:49
+msgid "Stretch"
+msgstr ""
+
+#: src/picker.js:51 src/picker.js:1592
+msgid "System default"
+msgstr ""
+
+#: src/picker.js:52
+msgid "Keep running"
+msgstr ""
+
+#: src/picker.js:52 src/picker.js:1536
+msgid "Mute"
+msgstr ""
+
+#: src/picker.js:52 src/picker.js:1534
+msgid "Pause"
+msgstr ""
+
+#: src/picker.js:52
+msgid "Stop (free memory)"
+msgstr ""
+
+#: src/picker.js:55
+msgid "Window on screen"
+msgstr ""
+
+#: src/picker.js:56
+msgid "Window maximized"
+msgstr ""
+
+#: src/picker.js:57
+msgid "Window fullscreen"
+msgstr ""
+
+#: src/picker.js:58
+msgid "Other app playing audio"
+msgstr ""
+
+#: src/picker.js:59
+msgid "On battery power"
+msgstr ""
+
+#: src/picker.js:66
+msgid "All"
+msgstr ""
+
+#: src/picker.js:70 src/picker.js:87 src/picker.js:1604
+msgid "Playlist"
+msgstr ""
+
+#: src/picker.js:73
+msgid "Trending this week"
+msgstr ""
+
+#: src/picker.js:74
+msgid "Most recent"
+msgstr ""
+
+#: src/picker.js:75
+msgid "Most subscribed"
+msgstr ""
+
+#: src/picker.js:79
+msgid "Steam did not accept the sign-in"
+msgstr ""
+
+#: src/picker.js:80
+msgid "Steam is limiting sign-ins. Try again later."
+msgstr ""
+
+#: src/picker.js:81
+msgid "This Steam account does not own Wallpaper Engine"
+msgstr ""
+
+#: src/picker.js:83 src/picker.js:1176
+msgid "Subscribed"
+msgstr ""
+
+#: src/picker.js:84 src/picker.js:89
+msgid "Playback and performance"
+msgstr ""
+
+#: src/picker.js:86
+msgid "All wallpapers"
+msgstr ""
+
+#: src/picker.js:86
+msgid "Scene wallpapers"
+msgstr ""
+
+#: src/picker.js:86
+msgid "Video wallpapers"
+msgstr ""
+
+#: src/picker.js:87
+msgid "Web wallpapers"
+msgstr ""
+
+#: src/picker.js:87
+msgid "Subscribed wallpapers"
+msgstr ""
+
+#: src/picker.js:88
+msgid "Workshop · Trending this week"
+msgstr ""
+
+#: src/picker.js:88
+msgid "Workshop · Most recent"
+msgstr ""
+
+#: src/picker.js:89
+msgid "Workshop · Most subscribed"
+msgstr ""
+
+#: src/picker.js:93
+msgid "Anime"
+msgstr ""
+
+#: src/picker.js:93
+msgid "Game"
+msgstr ""
+
+#: src/picker.js:93
+msgid "Landscape"
+msgstr ""
+
+#: src/picker.js:94
+msgid "Cyberpunk"
+msgstr ""
+
+#: src/picker.js:94
+msgid "Animal"
+msgstr ""
+
+#: src/picker.js:115
+msgid "Scheme color"
+msgstr ""
+
+#: src/picker.js:330
+msgid "Library"
+msgstr ""
+
+#: src/picker.js:331 src/picker.js:1250
+msgid "Steam Workshop"
+msgstr ""
+
+#: src/picker.js:332
+msgid "Preferences"
+msgstr ""
+
+#: src/picker.js:350 src/picker.js:494
+msgid "Search wallpapers"
+msgstr ""
+
+#: src/picker.js:352
+msgid "Refresh"
+msgstr ""
+
+#: src/picker.js:389
+msgid "A newer version of Paper Engine is installed"
+msgstr ""
+
+#: src/picker.js:390
+msgid "Restart"
+msgstr ""
+
+#: src/picker.js:434
+msgid "Load more"
+msgstr ""
+
+#: src/picker.js:472
+msgid "Details"
+msgstr ""
+
+#: src/picker.js:494
+msgid "Search the Workshop"
+msgstr ""
+
+#: src/picker.js:501
+msgid "Adjust playback, volume and when to pause."
+msgstr ""
+
+#: src/picker.js:542
+msgid "Scene wallpapers need the scene renderer"
+msgstr ""
+
+#: src/picker.js:542 src/picker.js:588
+msgid "Install"
+msgstr ""
+
+#: src/picker.js:546
+msgid "Scene wallpapers need the scene assets"
+msgstr ""
+
+#: src/picker.js:546 src/picker.js:654
+msgid "Download"
+msgstr ""
+
+#: src/picker.js:550
+msgid "The scene renderer needs updating"
+msgstr ""
+
+#: src/picker.js:550 src/picker.js:588
+msgid "Update"
+msgstr ""
+
+#: src/picker.js:584
+msgid "Update the scene renderer?"
+msgstr ""
+
+#: src/picker.js:584
+msgid "Install the scene renderer?"
+msgstr ""
+
+#: src/picker.js:585
+msgid ""
+"Downloads about 1 GB and builds for a few minutes. Nothing is installed "
+"system-wide."
+msgstr ""
+
+#: src/picker.js:587 src/picker.js:653 src/picker.js:683 src/picker.js:959
+#: src/picker.js:1005 src/picker.js:1662
+msgid "Cancel"
+msgstr ""
+
+#: src/picker.js:612
+msgid "The scene renderer could not be installed"
+msgstr ""
+
+#: src/picker.js:612 src/picker.js:734 src/picker.js:931
+msgid "Show log"
+msgstr ""
+
+#: src/picker.js:617
+msgid "Installing the scene renderer"
+msgstr ""
+
+#: src/picker.js:645 src/picker.js:955
+msgid "Steam account name"
+msgstr ""
+
+#: src/picker.js:649
+msgid "Download the scene assets?"
+msgstr ""
+
+#: src/picker.js:650
+msgid ""
+"Signs in to Steam with SteamCMD and downloads the Windows version of "
+"Wallpaper Engine, about 800 MB, keeping only its assets. The account must "
+"own Wallpaper Engine."
+msgstr ""
+
+#: src/picker.js:674
+msgid "Password"
+msgstr ""
+
+#: src/picker.js:675
+msgid "Code"
+msgstr ""
+
+#: src/picker.js:679
+msgid "Steam password"
+msgstr ""
+
+#: src/picker.js:679
+msgid "Steam Guard code"
+msgstr ""
+
+#: src/picker.js:680
+msgid "Enter the code from the Steam Mobile app or from the email Steam sent."
+msgstr ""
+
+#: src/picker.js:684 src/picker.js:960 src/picker.js:1634
+msgid "Sign in"
+msgstr ""
+
+#: src/picker.js:710
+msgid "Installing SteamCMD"
+msgstr ""
+
+#: src/picker.js:711
+msgid "Signing in to Steam"
+msgstr ""
+
+#: src/picker.js:712 src/picker.js:916
+msgid "Approve the sign-in in the Steam Mobile app"
+msgstr ""
+
+#: src/picker.js:713
+msgid "Downloading the scene assets"
+msgstr ""
+
+#: src/picker.js:714
+msgid "Installing the scene assets"
+msgstr ""
+
+#: src/picker.js:734
+msgid "The scene assets could not be downloaded"
+msgstr ""
+
+#: src/picker.js:786
+msgid "Steam did not sign in"
+msgstr ""
+
+#: src/picker.js:815
+msgid "Steam ended the sign-in. Sign in again."
+msgstr ""
+
+#: src/picker.js:858
+#, javascript-format
+msgid "Downloading subscriptions (%s/%s)"
+msgstr ""
+
+#: src/picker.js:865
+msgid "Reading the subscriptions"
+msgstr ""
+
+#: src/picker.js:871
+msgid "The subscriptions could not be read"
+msgstr ""
+
+#: src/picker.js:930
+msgid "The wallpaper could not be downloaded"
+msgstr ""
+
+#: src/picker.js:958
+msgid "Sign in to download"
+msgstr ""
+
+#: src/picker.js:990
+msgid "Steam did not subscribe to this wallpaper"
+msgstr ""
+
+#: src/picker.js:1002
+msgid "Unsubscribe from this wallpaper?"
+msgstr ""
+
+#: src/picker.js:1003
+msgid "It is also removed from this device."
+msgstr ""
+
+#: src/picker.js:1006 src/picker.js:1307
+msgid "Unsubscribe"
+msgstr ""
+
+#: src/picker.js:1016
+msgid "Steam did not unsubscribe from this wallpaper"
+msgstr ""
+
+#: src/picker.js:1022 src/picker.js:1073 src/picker.js:1091
+msgid "Select a wallpaper to see its details."
+msgstr ""
+
+#: src/picker.js:1063
+#, javascript-format
+msgid "%s wallpapers"
+msgstr ""
+
+#: src/picker.js:1067
+msgid "No wallpapers here yet"
+msgstr ""
+
+#: src/picker.js:1070
+msgid "Browse the Workshop"
+msgstr ""
+
+#: src/picker.js:1071 src/picker.js:1271 src/steamSignIn.js:25
+msgid "Sign in to Steam"
+msgstr ""
+
+#: src/picker.js:1106
+msgid "Could not load the Workshop"
+msgstr ""
+
+#: src/picker.js:1108
+msgid "Retry"
+msgstr ""
+
+#: src/picker.js:1117
+msgid "No matching wallpapers"
+msgstr ""
+
+#: src/picker.js:1118
+msgid "Try another keyword or tag."
+msgstr ""
+
+#: src/picker.js:1122
+#, javascript-format
+msgid "%s subscribers"
+msgstr ""
+
+#: src/picker.js:1172 src/picker.js:1251
+msgid "In use"
+msgstr ""
+
+#: src/picker.js:1174
+msgid "Not supported"
+msgstr ""
+
+#: src/picker.js:1250
+msgid "Local wallpaper"
+msgstr ""
+
+#: src/picker.js:1255
+#, javascript-format
+msgid "%s ratings"
+msgstr ""
+
+#: src/picker.js:1259
+msgid "Cannot be applied"
+msgstr ""
+
+#: src/picker.js:1260
+msgid ""
+"This scene uses a 3D perspective camera, which the scene renderer cannot "
+"show yet."
+msgstr ""
+
+#: src/picker.js:1262 src/picker.js:1538
+msgid "Stop wallpaper"
+msgstr ""
+
+#: src/picker.js:1264
+msgid "Apply wallpaper"
+msgstr ""
+
+#: src/picker.js:1266
+msgid "Downloading"
+msgstr ""
+
+#: src/picker.js:1268
+#, javascript-format
+msgid "Subscribe (%s)"
+msgstr ""
+
+#: src/picker.js:1287
+#, javascript-format
+msgid "Apply to %s only"
+msgstr ""
+
+#: src/picker.js:1296
+msgid "Remove from playlist"
+msgstr ""
+
+#: src/picker.js:1296
+msgid "Add to playlist"
+msgstr ""
+
+#: src/picker.js:1304
+msgid "Open Workshop page"
+msgstr ""
+
+#: src/picker.js:1311
+msgid "About this wallpaper"
+msgstr ""
+
+#: src/picker.js:1313
+msgid "Subscribers"
+msgstr ""
+
+#: src/picker.js:1314
+msgid "Favorites"
+msgstr ""
+
+#: src/picker.js:1315
+msgid "Updated"
+msgstr ""
+
+#: src/picker.js:1316
+msgid "Tags"
+msgstr ""
+
+#: src/picker.js:1323
+msgid "Description"
+msgstr ""
+
+#: src/picker.js:1346
+msgid "Options"
+msgstr ""
+
+#: src/picker.js:1367
+#, javascript-format
+msgid "%s options"
+msgstr ""
+
+#: src/picker.js:1368
+#, javascript-format
+msgid "Show all %s options"
+msgstr ""
+
+#: src/picker.js:1509
+msgid "No live wallpaper applied"
+msgstr ""
+
+#: src/picker.js:1516
+msgid "Paused"
+msgstr ""
+
+#: src/picker.js:1516
+msgid "Playing"
+msgstr ""
+
+#: src/picker.js:1534
+msgid "Resume"
+msgstr ""
+
+#: src/picker.js:1536
+msgid "Unmute"
+msgstr ""
+
+#: src/picker.js:1548
+msgid "Playback"
+msgstr ""
+
+#: src/picker.js:1551
+msgid "Mute wallpaper audio"
+msgstr ""
+
+#: src/picker.js:1556
+msgid "Volume"
+msgstr ""
+
+#: src/picker.js:1562
+msgid "Scaling"
+msgstr ""
+
+#: src/picker.js:1565
+msgid "Still image as Nekoland wallpaper"
+msgstr ""
+
+#: src/picker.js:1566
+msgid ""
+"Shown on the lock screen, in the overview, and while the live wallpaper is "
+"not running"
+msgstr ""
+
+#: src/picker.js:1571
+msgid "Playback rules"
+msgstr ""
+
+#: src/picker.js:1576
+msgid "Quality"
+msgstr ""
+
+#: src/picker.js:1579
+msgid "Frame rate limit"
+msgstr ""
+
+#: src/picker.js:1584
+msgid "Scene resolution"
+msgstr ""
+
+#: src/picker.js:1591
+msgid "Graphics card"
+msgstr ""
+
+#: src/picker.js:1599
+msgid "Scene particles"
+msgstr ""
+
+#: src/picker.js:1605
+msgid ""
+"Add wallpapers to the playlist from their details, then let them rotate."
+msgstr ""
+
+#: src/picker.js:1609
+msgid "Change wallpaper every"
+msgstr ""
+
+#: src/picker.js:1610
+msgid "Minutes; 0 turns rotation off"
+msgstr ""
+
+#: src/picker.js:1615
+msgid "Shuffle"
+msgstr ""
+
+#: src/picker.js:1619
+msgid "Interface"
+msgstr ""
+
+#: src/picker.js:1621
+msgid "Language"
+msgstr ""
+
+#: src/picker.js:1622
+msgid "Takes effect the next time this window is opened"
+msgstr ""
+
+#: src/picker.js:1625
+msgid "Steam account"
+msgstr ""
+
+#: src/picker.js:1628
+msgid "Workshop subscriptions"
+msgstr ""
+
+#: src/picker.js:1633
+msgid "Signed in"
+msgstr ""
+
+#: src/picker.js:1633 src/picker.js:1654
+msgid "Not signed in"
+msgstr ""
+
+#: src/picker.js:1634 src/picker.js:1649 src/picker.js:1663
+msgid "Sign out"
+msgstr ""
+
+#: src/picker.js:1643 src/picker.js:1670
+msgid "Could not sign out of Steam"
+msgstr ""
+
+#: src/picker.js:1648
+msgid "Downloads"
+msgstr ""
+
+#: src/picker.js:1659
+msgid "Sign out of Steam?"
+msgstr ""
+
+#: src/picker.js:1660
+msgid "The saved sign-in is removed. Downloading again asks for the password."
+msgstr ""
+
+#: src/picker.js:1678
+msgid "Other wallpaper folders"
+msgstr ""
+
+#: src/picker.js:1679
+msgid ""
+"Each sub-folder is one wallpaper (with a project.json). Steam libraries are "
+"found automatically."
+msgstr ""
+
+#: src/picker.js:1683
+msgid "Add folder"
+msgstr ""
+
+#: src/picker.js:1685
+msgid "Choose a wallpaper folder"
+msgstr ""
+
+#: src/picker.js:1706
+msgid "Remove"
+msgstr ""

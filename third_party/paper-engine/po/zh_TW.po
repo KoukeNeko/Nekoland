@@ -1,0 +1,718 @@
+# Traditional Chinese (Taiwan) translation for Paper Engine for Nekoland.
+msgid ""
+msgstr ""
+"Project-Id-Version: nekoland-paper-engine\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-23 21:13+0800\n"
+"PO-Revision-Date: 2026-11-12 02:00+0800\n"
+"Last-Translator: KoukeNeko\n"
+"Language-Team: Chinese (Traditional)\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: src/daemon.js:392
+#, javascript-format
+msgid "No wallpaper project found in %s"
+msgstr "在 %s 找不到桌布專案"
+
+#: src/daemon.js:410
+#, javascript-format
+msgid "“%s” is a “%s” wallpaper, which is not supported"
+msgstr "「%s」是「%s」類型的桌布，目前不支援"
+
+#: src/daemon.js:413
+#, javascript-format
+msgid "Could not start the wallpaper renderer: %s"
+msgstr "無法啟動桌布渲染器：%s"
+
+#: src/daemon.js:441
+msgid ""
+"Scene wallpapers need the scene renderer. Install it from the Paper Engine "
+"window."
+msgstr "場景桌布需要場景渲染器，請在 Paper Engine 視窗中安裝。"
+
+#: src/daemon.js:446
+msgid ""
+"Scene wallpapers need the scene assets. Download them from the Paper Engine "
+"window."
+msgstr "場景桌布需要場景素材，請在 Paper Engine 視窗中下載。"
+
+#: src/daemon.js:511
+msgid "The wallpaper renderer keeps crashing; giving up on this wallpaper."
+msgstr "桌布渲染器不斷當掉，已停止嘗試這張桌布。"
+
+#: src/picker.js:48 src/picker.js:67
+msgid "Scene"
+msgstr "場景"
+
+#: src/picker.js:48 src/picker.js:68
+msgid "Video"
+msgstr "影片"
+
+#: src/picker.js:48 src/picker.js:69
+msgid "Web"
+msgstr "網頁"
+
+#: src/picker.js:49
+msgid "Fill (crop)"
+msgstr "填滿（裁切）"
+
+#: src/picker.js:49
+msgid "Fit (letterbox)"
+msgstr "完整顯示（留邊）"
+
+#: src/picker.js:49
+msgid "Stretch"
+msgstr "延展"
+
+#: src/picker.js:51 src/picker.js:1592
+msgid "System default"
+msgstr "系統預設"
+
+#: src/picker.js:52
+msgid "Keep running"
+msgstr "繼續播放"
+
+#: src/picker.js:52 src/picker.js:1536
+msgid "Mute"
+msgstr "靜音"
+
+#: src/picker.js:52 src/picker.js:1534
+msgid "Pause"
+msgstr "暫停"
+
+#: src/picker.js:52
+msgid "Stop (free memory)"
+msgstr "停止（釋放記憶體）"
+
+#: src/picker.js:55
+msgid "Window on screen"
+msgstr "畫面上有視窗"
+
+#: src/picker.js:56
+msgid "Window maximized"
+msgstr "視窗最大化"
+
+#: src/picker.js:57
+msgid "Window fullscreen"
+msgstr "視窗全螢幕"
+
+#: src/picker.js:58
+msgid "Other app playing audio"
+msgstr "其他應用程式播放音訊"
+
+#: src/picker.js:59
+msgid "On battery power"
+msgstr "使用電池"
+
+#: src/picker.js:66
+msgid "All"
+msgstr "全部"
+
+#: src/picker.js:70 src/picker.js:87 src/picker.js:1604
+msgid "Playlist"
+msgstr "播放清單"
+
+#: src/picker.js:73
+msgid "Trending this week"
+msgstr "本週熱門"
+
+#: src/picker.js:74
+msgid "Most recent"
+msgstr "最新上傳"
+
+#: src/picker.js:75
+msgid "Most subscribed"
+msgstr "最多訂閱"
+
+#: src/picker.js:79
+msgid "Steam did not accept the sign-in"
+msgstr "Steam 登入失敗"
+
+#: src/picker.js:80
+msgid "Steam is limiting sign-ins. Try again later."
+msgstr "Steam 暫時限制登入，請稍後再試。"
+
+#: src/picker.js:81
+msgid "This Steam account does not own Wallpaper Engine"
+msgstr "這個 Steam 帳號沒有 Wallpaper Engine"
+
+#: src/picker.js:83 src/picker.js:1176
+msgid "Subscribed"
+msgstr "已訂閱"
+
+#: src/picker.js:84 src/picker.js:89
+msgid "Playback and performance"
+msgstr "播放與效能"
+
+#: src/picker.js:86
+msgid "All wallpapers"
+msgstr "全部桌布"
+
+#: src/picker.js:86
+msgid "Scene wallpapers"
+msgstr "場景桌布"
+
+#: src/picker.js:86
+msgid "Video wallpapers"
+msgstr "影片桌布"
+
+#: src/picker.js:87
+msgid "Web wallpapers"
+msgstr "網頁桌布"
+
+#: src/picker.js:87
+msgid "Subscribed wallpapers"
+msgstr "已訂閱的桌布"
+
+#: src/picker.js:88
+msgid "Workshop · Trending this week"
+msgstr "工作坊・本週熱門"
+
+#: src/picker.js:88
+msgid "Workshop · Most recent"
+msgstr "工作坊・最新上傳"
+
+#: src/picker.js:89
+msgid "Workshop · Most subscribed"
+msgstr "工作坊・最多訂閱"
+
+#: src/picker.js:93
+msgid "Anime"
+msgstr "動漫"
+
+#: src/picker.js:93
+msgid "Game"
+msgstr "遊戲"
+
+#: src/picker.js:93
+msgid "Landscape"
+msgstr "風景"
+
+#: src/picker.js:94
+msgid "Cyberpunk"
+msgstr "賽博龐克"
+
+#: src/picker.js:94
+msgid "Animal"
+msgstr "動物"
+
+#: src/picker.js:115
+msgid "Scheme color"
+msgstr "主題色"
+
+#: src/picker.js:330
+msgid "Library"
+msgstr "桌布庫"
+
+#: src/picker.js:331 src/picker.js:1250
+msgid "Steam Workshop"
+msgstr "Steam 工作坊"
+
+#: src/picker.js:332
+msgid "Preferences"
+msgstr "偏好設定"
+
+#: src/picker.js:350 src/picker.js:494
+msgid "Search wallpapers"
+msgstr "搜尋桌布"
+
+#: src/picker.js:352
+msgid "Refresh"
+msgstr "重新整理"
+
+#: src/picker.js:389
+msgid "A newer version of Paper Engine is installed"
+msgstr "已安裝新版的 Paper Engine"
+
+#: src/picker.js:390
+msgid "Restart"
+msgstr "重新啟動"
+
+#: src/picker.js:434
+msgid "Load more"
+msgstr "載入更多"
+
+#: src/picker.js:472
+msgid "Details"
+msgstr "詳細資訊"
+
+#: src/picker.js:494
+msgid "Search the Workshop"
+msgstr "搜尋工作坊"
+
+#: src/picker.js:501
+msgid "Adjust playback, volume and when to pause."
+msgstr "調整播放、音量與暫停時機。"
+
+#: src/picker.js:542
+msgid "Scene wallpapers need the scene renderer"
+msgstr "場景桌布需要場景渲染器"
+
+#: src/picker.js:542 src/picker.js:588
+msgid "Install"
+msgstr "安裝"
+
+#: src/picker.js:546
+msgid "Scene wallpapers need the scene assets"
+msgstr "場景桌布需要場景素材"
+
+#: src/picker.js:546 src/picker.js:654
+msgid "Download"
+msgstr "下載"
+
+#: src/picker.js:550
+msgid "The scene renderer needs updating"
+msgstr "場景渲染器需要更新"
+
+#: src/picker.js:550 src/picker.js:588
+msgid "Update"
+msgstr "更新"
+
+#: src/picker.js:584
+msgid "Update the scene renderer?"
+msgstr "更新場景渲染器？"
+
+#: src/picker.js:584
+msgid "Install the scene renderer?"
+msgstr "安裝場景渲染器？"
+
+#: src/picker.js:585
+msgid ""
+"Downloads about 1 GB and builds for a few minutes. Nothing is installed "
+"system-wide."
+msgstr "將下載約 1 GB 並建置數分鐘，不會安裝到系統目錄。"
+
+#: src/picker.js:587 src/picker.js:653 src/picker.js:683 src/picker.js:959
+#: src/picker.js:1005 src/picker.js:1662
+msgid "Cancel"
+msgstr "取消"
+
+#: src/picker.js:612
+msgid "The scene renderer could not be installed"
+msgstr "無法安裝場景渲染器"
+
+#: src/picker.js:612 src/picker.js:734 src/picker.js:931
+msgid "Show log"
+msgstr "顯示記錄"
+
+#: src/picker.js:617
+msgid "Installing the scene renderer"
+msgstr "正在安裝場景渲染器"
+
+#: src/picker.js:645 src/picker.js:955
+msgid "Steam account name"
+msgstr "Steam 帳號名稱"
+
+#: src/picker.js:649
+msgid "Download the scene assets?"
+msgstr "下載場景素材？"
+
+#: src/picker.js:650
+msgid ""
+"Signs in to Steam with SteamCMD and downloads the Windows version of "
+"Wallpaper Engine, about 800 MB, keeping only its assets. The account must "
+"own Wallpaper Engine."
+msgstr ""
+"將以 SteamCMD 登入 Steam，下載 Windows 版 Wallpaper Engine（約 800 MB），只保"
+"留其中的素材。帳號必須擁有 Wallpaper Engine。"
+
+#: src/picker.js:674
+msgid "Password"
+msgstr "密碼"
+
+#: src/picker.js:675
+msgid "Code"
+msgstr "驗證碼"
+
+#: src/picker.js:679
+msgid "Steam password"
+msgstr "Steam 密碼"
+
+#: src/picker.js:679
+msgid "Steam Guard code"
+msgstr "Steam Guard 驗證碼"
+
+#: src/picker.js:680
+msgid "Enter the code from the Steam Mobile app or from the email Steam sent."
+msgstr "請輸入 Steam 行動應用程式或 Steam 寄送的電子郵件中的驗證碼。"
+
+#: src/picker.js:684 src/picker.js:960 src/picker.js:1634
+msgid "Sign in"
+msgstr "登入"
+
+#: src/picker.js:710
+msgid "Installing SteamCMD"
+msgstr "正在安裝 SteamCMD"
+
+#: src/picker.js:711
+msgid "Signing in to Steam"
+msgstr "正在登入 Steam"
+
+#: src/picker.js:712 src/picker.js:916
+msgid "Approve the sign-in in the Steam Mobile app"
+msgstr "請在 Steam 行動應用程式中核准登入"
+
+#: src/picker.js:713
+msgid "Downloading the scene assets"
+msgstr "正在下載場景素材"
+
+#: src/picker.js:714
+msgid "Installing the scene assets"
+msgstr "正在安裝場景素材"
+
+#: src/picker.js:734
+msgid "The scene assets could not be downloaded"
+msgstr "無法下載場景素材"
+
+#: src/picker.js:786
+msgid "Steam did not sign in"
+msgstr "Steam 未完成登入"
+
+#: src/picker.js:815
+msgid "Steam ended the sign-in. Sign in again."
+msgstr "Steam 已結束登入，請重新登入。"
+
+#: src/picker.js:858
+#, javascript-format
+msgid "Downloading subscriptions (%s/%s)"
+msgstr "正在下載訂閱項目（%s／%s）"
+
+#: src/picker.js:865
+msgid "Reading the subscriptions"
+msgstr "正在讀取訂閱項目"
+
+#: src/picker.js:871
+msgid "The subscriptions could not be read"
+msgstr "無法讀取訂閱項目"
+
+#: src/picker.js:930
+msgid "The wallpaper could not be downloaded"
+msgstr "無法下載桌布"
+
+#: src/picker.js:958
+msgid "Sign in to download"
+msgstr "登入以下載"
+
+#: src/picker.js:990
+msgid "Steam did not subscribe to this wallpaper"
+msgstr "Steam 未訂閱這張桌布"
+
+#: src/picker.js:1002
+msgid "Unsubscribe from this wallpaper?"
+msgstr "取消訂閱這張桌布？"
+
+#: src/picker.js:1003
+msgid "It is also removed from this device."
+msgstr "也會從這部裝置移除。"
+
+#: src/picker.js:1006 src/picker.js:1307
+msgid "Unsubscribe"
+msgstr "取消訂閱"
+
+#: src/picker.js:1016
+msgid "Steam did not unsubscribe from this wallpaper"
+msgstr "Steam 未取消訂閱這張桌布"
+
+#: src/picker.js:1022 src/picker.js:1073 src/picker.js:1091
+msgid "Select a wallpaper to see its details."
+msgstr "選一張桌布來查看詳細資訊。"
+
+#: src/picker.js:1063
+#, javascript-format
+msgid "%s wallpapers"
+msgstr "%s 張"
+
+#: src/picker.js:1067
+msgid "No wallpapers here yet"
+msgstr "這裡還沒有桌布"
+
+#: src/picker.js:1070
+msgid "Browse the Workshop"
+msgstr "瀏覽工作坊"
+
+#: src/picker.js:1071 src/picker.js:1271 src/steamSignIn.js:25
+msgid "Sign in to Steam"
+msgstr "登入 Steam"
+
+#: src/picker.js:1106
+msgid "Could not load the Workshop"
+msgstr "無法載入工作坊"
+
+#: src/picker.js:1108
+msgid "Retry"
+msgstr "重試"
+
+#: src/picker.js:1117
+msgid "No matching wallpapers"
+msgstr "找不到符合的桌布"
+
+#: src/picker.js:1118
+msgid "Try another keyword or tag."
+msgstr "換個關鍵字或標籤試試。"
+
+#: src/picker.js:1122
+#, javascript-format
+msgid "%s subscribers"
+msgstr "%s 人訂閱"
+
+#: src/picker.js:1172 src/picker.js:1251
+msgid "In use"
+msgstr "使用中"
+
+#: src/picker.js:1174
+msgid "Not supported"
+msgstr "無法顯示"
+
+#: src/picker.js:1250
+msgid "Local wallpaper"
+msgstr "本機桌布"
+
+#: src/picker.js:1255
+#, javascript-format
+msgid "%s ratings"
+msgstr "%s 則評價"
+
+#: src/picker.js:1259
+msgid "Cannot be applied"
+msgstr "無法套用"
+
+#: src/picker.js:1260
+msgid ""
+"This scene uses a 3D perspective camera, which the scene renderer cannot "
+"show yet."
+msgstr "這張場景使用 3D 透視攝影機，目前的場景渲染器還無法顯示。"
+
+#: src/picker.js:1262 src/picker.js:1538
+msgid "Stop wallpaper"
+msgstr "停止桌布"
+
+#: src/picker.js:1264
+msgid "Apply wallpaper"
+msgstr "套用桌布"
+
+#: src/picker.js:1266
+msgid "Downloading"
+msgstr "正在下載"
+
+#: src/picker.js:1268
+#, javascript-format
+msgid "Subscribe (%s)"
+msgstr "訂閱（%s）"
+
+#: src/picker.js:1287
+#, javascript-format
+msgid "Apply to %s only"
+msgstr "只套用到 %s"
+
+#: src/picker.js:1296
+msgid "Remove from playlist"
+msgstr "從播放清單移除"
+
+#: src/picker.js:1296
+msgid "Add to playlist"
+msgstr "加入播放清單"
+
+#: src/picker.js:1304
+msgid "Open Workshop page"
+msgstr "開啟工作坊頁面"
+
+#: src/picker.js:1311
+msgid "About this wallpaper"
+msgstr "作品資訊"
+
+#: src/picker.js:1313
+msgid "Subscribers"
+msgstr "訂閱人數"
+
+#: src/picker.js:1314
+msgid "Favorites"
+msgstr "收藏人數"
+
+#: src/picker.js:1315
+msgid "Updated"
+msgstr "更新日期"
+
+#: src/picker.js:1316
+msgid "Tags"
+msgstr "標籤"
+
+#: src/picker.js:1323
+msgid "Description"
+msgstr "作者說明"
+
+#: src/picker.js:1346
+msgid "Options"
+msgstr "自訂選項"
+
+#: src/picker.js:1367
+#, javascript-format
+msgid "%s options"
+msgstr "%s 項"
+
+#: src/picker.js:1368
+#, javascript-format
+msgid "Show all %s options"
+msgstr "顯示全部 %s 項"
+
+#: src/picker.js:1509
+msgid "No live wallpaper applied"
+msgstr "未套用動態桌布"
+
+#: src/picker.js:1516
+msgid "Paused"
+msgstr "已暫停"
+
+#: src/picker.js:1516
+msgid "Playing"
+msgstr "播放中"
+
+#: src/picker.js:1534
+msgid "Resume"
+msgstr "繼續播放"
+
+#: src/picker.js:1536
+msgid "Unmute"
+msgstr "取消靜音"
+
+#: src/picker.js:1548
+msgid "Playback"
+msgstr "播放"
+
+#: src/picker.js:1551
+msgid "Mute wallpaper audio"
+msgstr "桌布靜音"
+
+#: src/picker.js:1556
+msgid "Volume"
+msgstr "音量"
+
+#: src/picker.js:1562
+msgid "Scaling"
+msgstr "縮放方式"
+
+#: src/picker.js:1565
+msgid "Still image as Nekoland wallpaper"
+msgstr "以靜態畫面作為 Nekoland 桌布"
+
+#: src/picker.js:1566
+msgid ""
+"Shown on the lock screen, in the overview, and while the live wallpaper is "
+"not running"
+msgstr "顯示於鎖定畫面、總覽，以及動態桌布未執行時"
+
+#: src/picker.js:1571
+msgid "Playback rules"
+msgstr "播放規則"
+
+#: src/picker.js:1576
+msgid "Quality"
+msgstr "畫質"
+
+#: src/picker.js:1579
+msgid "Frame rate limit"
+msgstr "影格率上限"
+
+#: src/picker.js:1584
+msgid "Scene resolution"
+msgstr "場景解析度"
+
+#: src/picker.js:1591
+msgid "Graphics card"
+msgstr "顯示卡"
+
+#: src/picker.js:1599
+msgid "Scene particles"
+msgstr "場景粒子效果"
+
+#: src/picker.js:1605
+msgid ""
+"Add wallpapers to the playlist from their details, then let them rotate."
+msgstr "在桌布的詳細資訊裡加入播放清單，就能定時輪播。"
+
+#: src/picker.js:1609
+msgid "Change wallpaper every"
+msgstr "每隔多久換一張桌布"
+
+#: src/picker.js:1610
+msgid "Minutes; 0 turns rotation off"
+msgstr "單位為分鐘；0 表示不輪播"
+
+#: src/picker.js:1615
+msgid "Shuffle"
+msgstr "隨機順序"
+
+#: src/picker.js:1619
+msgid "Interface"
+msgstr "介面"
+
+#: src/picker.js:1621
+msgid "Language"
+msgstr "語言"
+
+#: src/picker.js:1622
+msgid "Takes effect the next time this window is opened"
+msgstr "下次開啟這個視窗時生效"
+
+#: src/picker.js:1625
+msgid "Steam account"
+msgstr "Steam 帳號"
+
+#: src/picker.js:1628
+msgid "Workshop subscriptions"
+msgstr "工作坊訂閱"
+
+#: src/picker.js:1633
+msgid "Signed in"
+msgstr "已登入"
+
+#: src/picker.js:1633 src/picker.js:1654
+msgid "Not signed in"
+msgstr "未登入"
+
+#: src/picker.js:1634 src/picker.js:1649 src/picker.js:1663
+msgid "Sign out"
+msgstr "登出"
+
+#: src/picker.js:1643 src/picker.js:1670
+msgid "Could not sign out of Steam"
+msgstr "無法登出 Steam"
+
+#: src/picker.js:1648
+msgid "Downloads"
+msgstr "下載"
+
+#: src/picker.js:1659
+msgid "Sign out of Steam?"
+msgstr "登出 Steam？"
+
+#: src/picker.js:1660
+msgid "The saved sign-in is removed. Downloading again asks for the password."
+msgstr "將移除已儲存的登入資訊，再次下載時需重新輸入密碼。"
+
+#: src/picker.js:1678
+msgid "Other wallpaper folders"
+msgstr "其他桌布資料夾"
+
+#: src/picker.js:1679
+msgid ""
+"Each sub-folder is one wallpaper (with a project.json). Steam libraries are "
+"found automatically."
+msgstr ""
+"資料夾內每個子資料夾是一張桌布（含 project.json）。Steam 收藏庫會自動找到，不"
+"必加入。"
+
+#: src/picker.js:1683
+msgid "Add folder"
+msgstr "加入資料夾"
+
+#: src/picker.js:1685
+msgid "Choose a wallpaper folder"
+msgstr "選擇桌布資料夾"
+
+#: src/picker.js:1706
+msgid "Remove"
+msgstr "移除"

@@ -1833,6 +1833,7 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
                 .expect("the wallpaper in use is listed first"),
         );
     }
+    let live_wallpaper_on = paper_engine_on(&autostart.borrow());
     let autostart = autostart.clone();
     let use_wallpaper: Rc<dyn Fn(&Path)> = Rc::new(move |path: &Path| {
         set(&format!("wallpaper = {}", toml_string(&path.to_string_lossy())));
@@ -1859,7 +1860,97 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
     pick.add(&flow);
     page.add(&pick);
     page.add(&wallpaper_options(config, mode, preview));
+    if Path::new(PAPER_ENGINE).exists() {
+        page.add(&live_wallpaper_group(live_wallpaper_on));
+    }
     page
+}
+
+/// Where install.sh puts Paper Engine (third_party/paper-engine), which plays Wallpaper Engine's
+/// wallpapers as the desktop.
+const PAPER_ENGINE: &str = "/usr/local/share/nekoland/paper-engine";
+
+/// Paper Engine's program, which its install.sh puts in the person's data.
+fn paper_engine_app() -> PathBuf {
+    glib::user_data_dir().join("nekoland-paper-engine").join("app")
+}
+
+/// Whether Paper Engine is on: its install.sh adds its daemon to autostart last, so an install
+/// that failed partway has not, and its uninstall.sh takes it out first.
+fn paper_engine_on(autostart: &[String]) -> bool {
+    autostart.contains(&format!(
+        "gjs -m {}",
+        paper_engine_app().join("daemon.js").display()
+    ))
+}
+
+/// 動態桌布: Paper Engine turned on and off by its own install.sh and uninstall.sh, which also
+/// add its daemon to autostart and take it out, and its picker opened, which is not left to a
+/// launcher entry.
+fn live_wallpaper_group(on: bool) -> adw::PreferencesGroup {
+    let live = adw::SwitchRow::builder().title("動態桌布").active(on).build();
+    let picker = adw::ActionRow::builder()
+        .title("Paper Engine")
+        .visible(on)
+        .build();
+    let open = sunshine::text_button("開啟");
+    picker.add_suffix(&open);
+    picker.set_activatable_widget(Some(&open));
+    open.connect_clicked(|_| {
+        let picker = paper_engine_app().join("picker.js");
+        let argv = ["gjs".as_ref(), "-m".as_ref(), picker.as_os_str()];
+        if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+            eprintln!("{}: {err}", picker.display());
+        }
+    });
+    // Set while the switch is put back as Paper Engine is, which is no change of the person's.
+    let putting_back = Rc::new(Cell::new(false));
+    live.connect_active_notify(glib::clone!(
+        #[weak]
+        picker,
+        move |live| {
+            if putting_back.get() {
+                return;
+            }
+            let (script, doing, failure) = if live.is_active() {
+                ("install.sh", "正在開啟", "無法開啟動態桌布")
+            } else {
+                ("uninstall.sh", "正在關閉", "無法關閉動態桌布")
+            };
+            live.set_sensitive(false);
+            live.set_subtitle(doing);
+            let (live, putting_back) = (live.clone(), putting_back.clone());
+            glib::spawn_future_local(async move {
+                // install.sh asks sudo for the packages it runs with that are missing. Not in a
+                // terminal: the daemon it starts in the background would be hung up with it.
+                let mut command = Command::new("bash");
+                command.arg(Path::new(PAPER_ENGINE).join(script));
+                let done = gio::spawn_blocking(move || {
+                    let ran = selfupdate::run_asking_sudo(&mut command, "開啟動態桌布");
+                    (ran, paper_engine_on(&Config::load().autostart()))
+                })
+                .await;
+                live.set_sensitive(true);
+                live.set_subtitle("");
+                let (err, on) = match done {
+                    Ok((ran, on)) => (ran.err(), on),
+                    Err(_) => (Some(String::new()), false),
+                };
+                putting_back.set(true);
+                live.set_active(on);
+                putting_back.set(false);
+                picker.set_visible(live.is_active());
+                let Some(err) = err else {
+                    return;
+                };
+                alert::notice(&live, failure, Some(err.as_str()).filter(|err| !err.is_empty()));
+            });
+        }
+    ));
+    let live_group = group("");
+    live_group.add(&live);
+    live_group.add(&picker);
+    live_group
 }
 
 /// The last tile of the wallpapers, after the ones offered, which adds another picture and

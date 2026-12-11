@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="io.github.koukeneko.Nekoland.PaperEngine.Fit">
+    <value nick="cover" value="0"/>
+    <value nick="contain" value="1"/>
+    <value nick="fill" value="2"/>
+  </enum>
+  <!-- Weakest first: when several conditions hold, the strongest action wins. -->
+  <enum id="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+    <value nick="keep" value="0"/>
+    <value nick="mute" value="1"/>
+    <value nick="pause" value="2"/>
+    <value nick="stop" value="3"/>
+  </enum>
+  <enum id="io.github.koukeneko.Nekoland.PaperEngine.RenderScale">
+    <value nick="100" value="100"/>
+    <value nick="75" value="75"/>
+    <value nick="50" value="50"/>
+  </enum>
+  <schema id="io.github.koukeneko.Nekoland.PaperEngine"
+          path="/io/github/koukeneko/Nekoland/PaperEngine/">
+    <key name="wallpaper" type="s">
+      <default>''</default>
+      <summary>Directory of the active Wallpaper Engine project (contains project.json)</summary>
+    </key>
+    <key name="monitor-wallpapers" type="s">
+      <default>'{}'</default>
+      <summary>JSON object of project directories for individual displays, keyed by connector name; other displays show the default wallpaper</summary>
+    </key>
+    <key name="muted" type="b">
+      <default>false</default>
+    </key>
+    <key name="volume" type="i">
+      <range min="0" max="100"/>
+      <default>50</default>
+    </key>
+    <key name="fit" enum="io.github.koukeneko.Nekoland.PaperEngine.Fit">
+      <default>'cover'</default>
+      <summary>How video and scene wallpapers are scaled to the display</summary>
+    </key>
+    <key name="when-focused" enum="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+      <default>'keep'</default>
+      <summary>What playback does while a window is on screen</summary>
+    </key>
+    <key name="when-maximized" enum="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+      <default>'pause'</default>
+      <summary>What playback does while every display is covered by a window that fills most of it</summary>
+    </key>
+    <key name="when-fullscreen" enum="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+      <default>'pause'</default>
+      <summary>What playback does while every display is covered by a window that fills all of it</summary>
+    </key>
+    <key name="when-audio" enum="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+      <default>'keep'</default>
+      <summary>What playback does while another application plays audio</summary>
+    </key>
+    <key name="when-on-battery" enum="io.github.koukeneko.Nekoland.PaperEngine.PlaybackAction">
+      <default>'keep'</default>
+      <summary>What playback does while the computer runs on battery power</summary>
+    </key>
+    <key name="gpu" type="s">
+      <default>''</default>
+      <summary>Name of the GPU wallpapers are rendered on, as switcheroo-control reports it; empty for the default</summary>
+    </key>
+    <key name="fps" type="i">
+      <range min="10" max="240"/>
+      <default>30</default>
+      <summary>Frame rate limit of scene and web wallpapers</summary>
+    </key>
+    <key name="render-scale" enum="io.github.koukeneko.Nekoland.PaperEngine.RenderScale">
+      <default>'100'</default>
+      <summary>Resolution scene wallpapers are rendered at, in percent of their own</summary>
+    </key>
+    <key name="particles" type="b">
+      <default>true</default>
+      <summary>Draw the particle effects of scene wallpapers</summary>
+    </key>
+    <key name="system-background" type="b">
+      <default>true</default>
+      <summary>Set a still of the wallpaper as Nekoland's wallpaper, for the lock screen, the overview and the menu bar</summary>
+    </key>
+    <key name="previous-background" type="ms">
+      <default>nothing</default>
+      <summary>Nekoland's wallpaper setting to put back when the wallpaper stops: a path, an empty string for none, or nothing while none is kept</summary>
+    </key>
+    <key name="playlist" type="as">
+      <default>[]</default>
+      <summary>Project directories of the wallpapers to rotate through</summary>
+    </key>
+    <key name="rotation-interval" type="i">
+      <range min="0" max="1440"/>
+      <default>0</default>
+      <summary>Minutes between playlist wallpapers; 0 turns rotation off</summary>
+    </key>
+    <key name="rotation-shuffle" type="b">
+      <default>false</default>
+      <summary>Pick the next playlist wallpaper at random</summary>
+    </key>
+    <key name="language" type="s">
+      <default>''</default>
+      <summary>Language of the picker window; empty to follow the system</summary>
+    </key>
+    <key name="paused" type="b">
+      <default>false</default>
+      <summary>Playback is paused by the user</summary>
+    </key>
+    <key name="extra-dirs" type="as">
+      <default>[]</default>
+      <summary>Additional directories scanned for wallpaper projects</summary>
+    </key>
+    <key name="scene-renderer" type="s">
+      <default>''</default>
+      <summary>Path to the linux-wallpaperengine binary; empty to look it up in PATH</summary>
+    </key>
+    <key name="user-properties" type="s">
+      <default>'{}'</default>
+      <summary>JSON object of per-wallpaper property overrides, keyed by project directory</summary>
+    </key>
+  </schema>
+</schemalist>

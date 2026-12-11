@@ -59,13 +59,26 @@ fn update() -> Result<(), String> {
         .map(|text| text.trim().to_string())
         .map_err(|_| "找不到安裝 Nekoland 的原始碼。請在原始碼中執行 install.sh。".to_string())?;
     run(Command::new("git").args(["-C", &source, "pull", "--ff-only", "-q", REMOTE, BRANCH]))?;
+    let install = glib::shell_quote(format!("{source}/install.sh"));
+    // The terminal `script` gives install.sh and the scripts it runs lets sudo remember the
+    // password across them.
+    run_asking_sudo(
+        Command::new("script").args(["-qec", &format!("sh {}", install.to_string_lossy()), "/dev/null"]),
+        "更新 Nekoland",
+    )
+}
+
+/// Runs `command` to its end, blocking, where the plain sudo it calls asks for the password with
+/// Nekoland's askpass, saying `reason`. On a failure, the last line it said.
+pub fn run_asking_sudo(command: &mut Command, reason: &str) -> Result<(), String> {
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let askpass = crate::program::path("nekoland-askpass");
-    // install.sh and the scripts it runs call plain sudo: a sudo first on PATH asks with askpass,
-    // and the terminal `script` gives them all lets sudo remember the password across them.
+    // Scripts call plain sudo: a sudo first on PATH asks with askpass.
     // In the person's own runtime folder, made new and theirs alone: a sudo someone else put first
     // on PATH would be given the password.
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let wrapper = glib::user_runtime_dir().join(format!("nekoland-update-{}", std::process::id()));
+    let run_id = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let wrapper = glib::user_runtime_dir().join(format!("nekoland-sudo-{}-{run_id}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&wrapper)
@@ -85,23 +98,18 @@ fn update() -> Result<(), String> {
         wrapper.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let installed = run(Command::new("script")
-        .args([
-            "-qec",
-            &format!("sh {}", glib::shell_quote(format!("{source}/install.sh")).to_string_lossy()),
-            "/dev/null",
-        ])
+    let ran = run(command
         .env("PATH", path)
         .env("SUDO_ASKPASS", askpass)
-        .env("NEKOLAND_ASKPASS_REASON", "更新 Nekoland"));
+        .env("NEKOLAND_ASKPASS_REASON", reason));
     if let Err(err) = std::fs::remove_dir_all(&wrapper) {
         eprintln!("selfupdate: {}: {err}", wrapper.display());
     }
-    installed
+    ran
 }
 
-/// Runs a command to its end; on a failure, the last line it said (under `script`, its output and
-/// errors are one).
+/// Runs a command to its end; on a failure, the last line it said, of its errors when it said
+/// any (under `script`, its output and errors are one).
 fn run(command: &mut Command) -> Result<(), String> {
     let out = command
         .stdin(Stdio::null())
@@ -110,7 +118,7 @@ fn run(command: &mut Command) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr) + String::from_utf8_lossy(&out.stdout);
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
     eprintln!("selfupdate: {}", said.trim());
     Err(said
         .lines()
@@ -216,5 +224,16 @@ mod tests {
         assert!(status(Some("abc")).is_current());
         assert!(!status(Some("def")).is_current());
         assert!(!status(None).is_current());
+    }
+
+    #[test]
+    fn a_failure_says_its_last_error_over_its_output() {
+        let failing = |script| run(Command::new("sh").args(["-c", script]));
+        assert_eq!(
+            failing("echo failed >&2; echo 0 upgraded; exit 1"),
+            Err("failed".into())
+        );
+        assert_eq!(failing("echo said; exit 1"), Err("said".into()));
+        assert_eq!(failing("echo fine"), Ok(()));
     }
 }

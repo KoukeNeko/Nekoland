@@ -174,6 +174,16 @@ fi
 sudo install -d /usr/local/share/nekoland
 git -C "$src" rev-parse HEAD | sudo tee /usr/local/share/nekoland/COMMIT >/dev/null
 printf '%s\n' "$src" | sudo tee /usr/local/share/nekoland/SOURCE >/dev/null
+# Paper Engine, which Settings' 動態桌布 installs for the person from here, by its own
+# install.sh; installed again for one who has it on, so that its update reaches them.
+sudo rm -rf /usr/local/share/nekoland/paper-engine
+sudo cp -r "$src/third_party/paper-engine" /usr/local/share/nekoland/paper-engine
+# On while its daemon is in autostart, as Settings has it.
+if grep -qsF "${XDG_DATA_HOME:-$HOME/.local/share}/nekoland-paper-engine/app/daemon.js" "${XDG_CONFIG_HOME:-$HOME/.config}/nekoland/config.toml"; then
+    say "Updating Paper Engine"
+    bash /usr/local/share/nekoland/paper-engine/install.sh ||
+        echo "Paper Engine was not updated: turn 動態桌布 off and on in Settings." >&2
+fi
 sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/*.desktop
 # Folders open in Files, not in whichever installed program also lists them first, unless the
 # person picked another (GIO reads this for XDG_CURRENT_DESKTOP=Nekoland).
