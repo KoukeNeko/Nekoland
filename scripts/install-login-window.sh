@@ -52,6 +52,8 @@ cat >/etc/systemd/system/greetd.service.d/nekoland.conf <<EOF
 [Unit]
 Conflicts=getty@tty1.service
 After=getty@tty1.service plymouth-quit.service
+# Should greetd itself give up starting, the text login has the first console again.
+OnFailure=getty@tty1.service
 EOF
 systemctl disable getty@tty1.service >/dev/null 2>&1 || true
 systemctl daemon-reload
