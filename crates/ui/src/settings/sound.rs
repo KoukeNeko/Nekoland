@@ -169,6 +169,7 @@ pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice]) {
         row.set_subtitle(&if open.is_empty() { "閒置".to_string() } else { open.join(" · ") });
     }
     let Some(row) = shown.clock.borrow().clone() else { return };
+    let output = nodes.iter().find(|node| node.class == "Audio/Sink" && node.default).map(|node| node.name.clone());
     let argv = ["pw-top", "--batch-mode", "--iterations", "2"].map(std::ffi::OsStr::new);
     let child = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
         Ok(child) => child,
@@ -182,7 +183,7 @@ pub(crate) fn show_status(shown: &SoundPage, nodes: &[AudioDevice]) {
         match child.communicate_utf8_future(None).await {
             Ok((Some(text), _)) => {
                 if let Some(row) = row.upgrade() {
-                    row.set_subtitle(&running_clock(&text).map_or_else(|| "閒置".to_string(), clock_text));
+                    row.set_subtitle(&running_clock(&text, output.as_deref()).map_or_else(|| "閒置".to_string(), clock_text));
                 }
             }
             Ok((None, _)) => {}
@@ -199,17 +200,28 @@ pub(crate) fn clock_text((rate, quantum): (u64, u64)) -> String {
 
 /// The rate and buffer the first device driving PipeWire runs with, in `pw-top`'s last
 /// look; None when nothing plays or records. A driver's line is the one not marked as
-/// following another with "+" or "=", and one at a rate of 0 drives nothing.
-pub(crate) fn running_clock(text: &str) -> Option<(u64, u64)> {
+/// following another with "+" or "=", and one at a rate of 0 drives nothing. The one
+/// `output` plays through is preferred, as each device may run at a rate of its own.
+pub(crate) fn running_clock(text: &str, output: Option<&str>) -> Option<(u64, u64)> {
     let last = text.rsplit_once("QUANT")?.1;
-    last.lines().find_map(|line| {
+    let (mut first, mut driving) = (None, None);
+    for line in last.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.first() != Some(&"R") || fields.iter().any(|field| *field == "+" || *field == "=") {
-            return None;
+        if fields.first() != Some(&"R") {
+            continue;
         }
-        let clock: (u64, u64) = (fields.get(3)?.parse().ok()?, fields.get(2)?.parse().ok()?);
-        (clock.0 > 0 && clock.1 > 0).then_some(clock)
-    })
+        if !fields.iter().any(|field| *field == "+" || *field == "=") {
+            let clock: Option<(u64, u64)> = fields.get(3).zip(fields.get(2)).and_then(|(rate, quantum)| {
+                Some((rate.parse().ok()?, quantum.parse().ok()?))
+            });
+            driving = clock.filter(|(rate, quantum)| *rate > 0 && *quantum > 0);
+            first = first.or(driving);
+        }
+        if driving.is_some() && output.is_some() && fields.last() == output.as_ref() {
+            return driving;
+        }
+    }
+    first
 }
 
 /// What PipeWire knows the output that plays on several at once by.

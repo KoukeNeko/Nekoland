@@ -4374,12 +4374,19 @@ mod tests {
         let idle = "S   39      0      0    ---     ---   ---   ---     0                  alsa_output.x\n";
         let playing = "R   39   1024  48000  11.0us  11.4us  0.00  0.00    0    S16LE 2 48000 alsa_output.x\n\
                        R   62    256  44100  37.1us  17.7us  0.00  0.00    0    S16LE 2 44100  = pw-play\n";
-        assert_eq!(running_clock(&format!("{header}{playing}{header}{idle}")), None);
-        assert_eq!(running_clock(&format!("{header}{idle}{header}{playing}")), Some((48000, 1024)));
+        assert_eq!(running_clock(&format!("{header}{playing}{header}{idle}"), None), None);
+        assert_eq!(running_clock(&format!("{header}{idle}{header}{playing}"), None), Some((48000, 1024)));
         // A device open with nothing on it runs as a driver of nothing, at no rate.
         let unclocked = "R   60      0      0   0.0us   0.0us  ???   ???     0    S24LE 2 96000 alsa_input.mic\n";
-        assert_eq!(running_clock(&format!("{header}{unclocked}{playing}")), Some((48000, 1024)));
-        assert_eq!(running_clock(&format!("{header}{unclocked}")), None);
+        assert_eq!(running_clock(&format!("{header}{unclocked}{playing}"), None), Some((48000, 1024)));
+        assert_eq!(running_clock(&format!("{header}{unclocked}"), None), None);
+        // Each device may run at its own rate; the one the output follows is the one shown.
+        let card = "R   88   1024 192000 119.8us   0.5us  0.02  0.00    1   S32LE 4 192000 alsa_input.card\n\
+                    R   47      0      0   4.1us  56.8us  0.00  0.01    0   S32LE 4 192000  + alsa_output.card\n";
+        let both = format!("{header}{playing}{card}");
+        assert_eq!(running_clock(&both, Some("alsa_output.card")), Some((192000, 1024)));
+        assert_eq!(running_clock(&both, Some("alsa_output.x")), Some((48000, 1024)));
+        assert_eq!(running_clock(&both, Some("alsa_output.gone")), Some((48000, 1024)));
         assert_eq!(clock_text((48000, 1024)), "48000 Hz · 緩衝區 1024 個取樣（21.3 毫秒）");
     }
 
