@@ -539,6 +539,7 @@ struct Dialog {
     filter_index: Cell<usize>,
     places: gtk::ListBox,
     place_targets: RefCell<Vec<Target>>,
+    bookmarks: Rc<browse::Bookmarks>,
     crumbs: gtk::Box,
     path_stack: gtk::Stack,
     path_entry: gtk::Entry,
@@ -928,6 +929,7 @@ impl Dialog {
             selection,
             places,
             place_targets: RefCell::new(Vec::new()),
+            bookmarks: Rc::default(),
             crumbs,
             path_stack,
             path_entry,
@@ -963,7 +965,7 @@ impl Dialog {
 
     /// Fills the places, goes where the dialog starts, and shows it with the name or the files focused.
     fn show_first(self: &Rc<Self>, column_view: &gtk::ColumnView, save: bool) {
-        self.fill_places();
+        self.refresh_places();
         self.show_expanded(self.browser.reveals_child());
         self.update_status();
 
@@ -1571,7 +1573,7 @@ impl Dialog {
             let Some(dialog) = weak.upgrade() else { return };
             match mounted {
                 Ok(()) => {
-                    dialog.fill_places();
+                    dialog.refresh_places();
                     if let Some(mount) = kept.get_mount() {
                         dialog.go(&Location::Folder(mount.root()), true);
                     }
@@ -1590,7 +1592,7 @@ impl Dialog {
             let Some(dialog) = weak.upgrade() else { return };
             match mounted {
                 Ok(()) if mount::is_mounted(&server) => {
-                    dialog.fill_places();
+                    dialog.refresh_places();
                     dialog.go(&Location::Folder(server.location.clone()), true);
                 }
                 Ok(()) => {}
@@ -1662,6 +1664,17 @@ impl Dialog {
         }
     }
 
+    fn refresh_places(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.bookmarks.reload(move || {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.fill_places();
+                dialog.fill_location();
+            }
+        });
+        self.fill_places();
+    }
+
     fn fill_places(&self) {
         self.places.remove_all();
         let mut targets = Vec::new();
@@ -1679,7 +1692,7 @@ impl Dialog {
             );
             self.places.append(&line);
         };
-        for (title, section) in places() {
+        for (title, section) in places(&self.bookmarks) {
             // A file or an application in the bookmarks is nowhere to look in or save to.
             let section: Vec<_> = section.into_iter().filter(|place| !place.opens).collect();
             match title {
@@ -1750,7 +1763,7 @@ impl Dialog {
     fn fill_location(&self) {
         let mut files: Vec<gio::File> = Vec::new();
         let mut labels: Vec<String> = Vec::new();
-        for (_, section) in places() {
+        for (_, section) in places(&self.bookmarks) {
             for place in section {
                 if place.opens || place.hamasen.is_some() && place.mount.is_none() {
                     continue;

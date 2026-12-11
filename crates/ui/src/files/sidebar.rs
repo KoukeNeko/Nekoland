@@ -17,6 +17,10 @@ use crate::{
     tags, Window,
 };
 
+thread_local! {
+    static BOOKMARKS: Rc<browse::Bookmarks> = Rc::default();
+}
+
 /// Where between two bookmarks a drop over one goes.
 #[derive(Clone, Copy)]
 enum Edge {
@@ -208,7 +212,9 @@ mod tests {
 pub fn refresh_all() {
     let windows = crate::WINDOWS.with_borrow(Vec::clone);
     for win in windows {
-        win.places_changed();
+        if let Some(sidebar) = win.sidebar.borrow().as_ref() {
+            sidebar.fill();
+        }
     }
 }
 
@@ -332,9 +338,9 @@ impl Sidebar {
             }
         }));
         let monitor = &sidebar.volumes;
-        monitor.connect_mount_added(on!(&sidebar, |s, _m, _x| s.fill()));
-        monitor.connect_mount_removed(on!(&sidebar, |s, _m, _x| s.fill()));
-        monitor.connect_mount_changed(on!(&sidebar, |s, _m, _x| s.fill()));
+        monitor.connect_mount_added(on!(&sidebar, |s, _m, _x| s.refresh_places()));
+        monitor.connect_mount_removed(on!(&sidebar, |s, _m, _x| s.refresh_places()));
+        monitor.connect_mount_changed(on!(&sidebar, |s, _m, _x| s.refresh_places()));
         monitor.connect_volume_added(on!(&sidebar, |s, _m, _x| s.fill()));
         monitor.connect_volume_removed(on!(&sidebar, |s, _m, _x| s.fill()));
         // The bookmarks file, the servers and the trash change from elsewhere too.
@@ -346,7 +352,7 @@ impl Sidebar {
             trash().monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE),
         ];
         for monitor in watched.into_iter().flatten() {
-            monitor.connect_changed(on!(&sidebar, |s, _m, _a, _b, _e| s.fill()));
+            monitor.connect_changed(on!(&sidebar, |s, _m, _a, _b, _e| s.refresh_places()));
             sidebar.monitors.borrow_mut().push(monitor);
         }
         // Dropped on no folder of the sidebar: kept last among its bookmarks.
@@ -357,7 +363,7 @@ impl Sidebar {
         sidebar.root.add_controller(drop);
         let weak = Rc::downgrade(&sidebar);
         ops::watch_transfers(move || weak.upgrade().map(|s| s.show_transfers()).is_some());
-        sidebar.fill();
+        sidebar.refresh_places();
         sidebar
     }
 
@@ -378,7 +384,12 @@ impl Sidebar {
         }
     }
 
-    pub fn fill(self: &Rc<Self>) {
+    pub fn refresh_places(self: &Rc<Self>) {
+        BOOKMARKS.with(|bookmarks| bookmarks.reload(refresh_all));
+        self.fill();
+    }
+
+    fn fill(self: &Rc<Self>) {
         // Signals arrive in bursts as a drive mounts; one refill for them.
         if self.refilling.replace(true) {
             return;
@@ -402,7 +413,7 @@ impl Sidebar {
         let mut bookmarks = Vec::new();
         let mut items = Vec::new();
         let shown = Shown::load();
-        let sections = places();
+        let sections = BOOKMARKS.with(|bookmarks| places(bookmarks));
         let weak = Rc::downgrade(self);
         browse::ask_trash(move || {
             if let Some(sidebar) = weak.upgrade() {
@@ -615,7 +626,8 @@ impl Sidebar {
         self.list.append(&line);
         let Some(row) = line.parent() else { return };
         if let Where::Folder(folder) = to {
-            if folder.path().is_some() {
+            // Mapping the network browser to a local path would start discovery and wait for it.
+            if folder.uri_scheme().as_deref() != Some("network") && folder.path().is_some() {
                 let (drop, edge) = self.folder_drop(folder, &row);
                 self.add_bookmark_drag(folder, &row);
                 let (to, win, near) = (to.clone(), self.win.clone(), edge);

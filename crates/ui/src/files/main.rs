@@ -1895,7 +1895,7 @@ impl Window {
 
     pub fn places_changed(&self) {
         if let Some(sidebar) = self.sidebar.borrow().as_ref() {
-            sidebar.fill();
+            sidebar.refresh_places();
         }
     }
 

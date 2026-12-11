@@ -6,8 +6,7 @@ use std::{
     collections::HashMap,
     ffi::OsStr,
     future::Future,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use gtk::prelude::*;
@@ -47,14 +46,7 @@ pub fn is_mounted(server: &Server) -> bool {
     if server.gvfs {
         return server.location.find_enclosing_mount(gio::Cancellable::NONE).is_ok();
     }
-    server.location.path().is_some_and(|path| is_mount_point(&path))
-}
-
-fn is_mount_point(path: &Path) -> bool {
-    match (std::fs::metadata(path), std::fs::metadata(path.join(".."))) {
-        (Ok(here), Ok(up)) => here.dev() != up.dev() || here.ino() == up.ino(),
-        _ => false,
-    }
+    server.location.path().is_some_and(|path| browse::is_mount_point(&path))
 }
 
 pub fn rclone() -> PathBuf {

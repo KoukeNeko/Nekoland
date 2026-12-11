@@ -991,35 +991,10 @@ fn mount_in(path: &Path) -> Option<PathBuf> {
     Some(path.join(mount.strip_prefix(&real).ok()?))
 }
 
-/// The first mount point in `mountinfo` that is `folder` or inside it. The fifth field of a
-/// line is the mount point, a space, a tab, a line break or a backslash in it written `\ooo`.
-/// Read as bytes, as other bytes of a name are written as they are, UTF-8 or not.
+/// The first mount point in `mountinfo` that is `folder` or inside it.
 fn mount_under(mountinfo: &[u8], folder: &Path) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    mountinfo.split(|&b| b == b'\n').find_map(|line| {
-        let field = line.split(|&b| b == b' ').nth(4)?;
-        let mut point = Vec::with_capacity(field.len());
-        let mut i = 0;
-        while i < field.len() {
-            let octal = field
-                .get(i + 1..i + 4)
-                .and_then(|digits| std::str::from_utf8(digits).ok())
-                .and_then(|digits| u8::from_str_radix(digits, 8).ok());
-            match octal {
-                Some(byte) if field[i] == b'\\' => {
-                    point.push(byte);
-                    i += 4;
-                }
-                _ => {
-                    point.push(field[i]);
-                    i += 1;
-                }
-            }
-        }
-        let point = PathBuf::from(std::ffi::OsString::from_vec(point));
-        // Whole folders compared: /a/bc is not in /a/b.
-        point.starts_with(folder).then_some(point)
-    })
+    crate::browse::mount_entries(mountinfo)
+        .find_map(|(point, _)| point.starts_with(folder).then_some(point))
 }
 
 // Making things.

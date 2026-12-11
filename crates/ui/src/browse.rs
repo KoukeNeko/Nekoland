@@ -6,6 +6,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     path::{Path, PathBuf},
+    rc::Rc,
     time::{Duration, SystemTime},
 };
 
@@ -390,9 +391,51 @@ pub fn unmounted_volumes() -> Vec<gio::Volume> {
         .collect()
 }
 
+/// The last bookmark scan and at most one scan in progress. A bookmark may be on a mount
+/// that has stopped answering, so the rest of the places are shown from the last scan.
+#[derive(Default)]
+pub struct Bookmarks {
+    entries: RefCell<Vec<Bookmark>>,
+    loading: Cell<bool>,
+    reload: Cell<bool>,
+}
+
+impl Bookmarks {
+    pub fn reload(self: &Rc<Self>, changed: impl FnOnce() + 'static) {
+        if self.loading.replace(true) {
+            self.reload.set(true);
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            loop {
+                let mounts: Vec<_> = gio::VolumeMonitor::get()
+                    .mounts()
+                    .into_iter()
+                    .filter(|mount| !mount.is_shadowed())
+                    .map(|mount| mount.root())
+                    .collect();
+                let scanned = gio::spawn_blocking(move || read_bookmarks(&mounts)).await;
+                let Some(bookmarks) = weak.upgrade() else { return };
+                if bookmarks.reload.replace(false) {
+                    continue;
+                }
+                bookmarks.loading.set(false);
+                if let Ok(entries) = scanned {
+                    if *bookmarks.entries.borrow() != entries {
+                        bookmarks.entries.replace(entries);
+                        changed();
+                    }
+                }
+                break;
+            }
+        });
+    }
+}
+
 /// The places the sidebar lists, in sections: recent, the home folders and the trash, the
 /// GTK bookmarks Files keeps too, drives, network shares, and the servers set up in Hamasen.
-pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
+pub fn places(bookmarks: &Bookmarks) -> Vec<(Option<&'static str>, Vec<Place>)> {
     let themed = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
     let place = |icon: gio::Icon, label: &str, location: Location| Place {
         icon,
@@ -466,9 +509,29 @@ pub fn places() -> Vec<(Option<&'static str>, Vec<Place>)> {
         "網路",
         Location::Folder(gio::File::for_uri("network:///")),
     ));
-    let mut bookmarks = bookmark_places(&all);
-    // GTK bookmarks the home folders the first section lists already, as Nautilus leaves out.
-    bookmarks.retain(|bookmark| !first.iter().any(|place| place.location == bookmark.location));
+    let bookmarks = bookmarks
+        .entries
+        .borrow()
+        .iter()
+        .filter_map(|bookmark| {
+            let file = gio::File::for_uri(&bookmark.uri);
+            if all.iter().any(|mount| mount.root().equal(&file)) {
+                return None;
+            }
+            let location = Location::Folder(file);
+            // GTK can also keep bookmarks for the home folders listed above.
+            if first.iter().any(|place| place.location == location) {
+                return None;
+            }
+            let fallback = if bookmark.opens { "text-x-generic-symbolic" } else { "folder-symbolic" };
+            let icon = bookmark
+                .icon
+                .as_ref()
+                .and_then(gio::Icon::deserialize)
+                .unwrap_or_else(|| themed(fallback));
+            Some(Place { opens: bookmark.opens, ..place(icon, &bookmark.label, location) })
+        })
+        .collect();
     vec![
         (None, first),
         (Some("書籤"), bookmarks),
@@ -499,9 +562,16 @@ fn server_places(all: &[gio::Mount], claimed: &mut Vec<gio::Mount>) -> Vec<Place
         .collect()
 }
 
-/// The GTK bookmarks that still exist, leaving out the folders among `all` mounts.
-fn bookmark_places(all: &[gio::Mount]) -> Vec<Place> {
-    let themed = |name: &str| gio::ThemedIcon::new(name).upcast::<gio::Icon>();
+#[derive(PartialEq)]
+struct Bookmark {
+    uri: String,
+    label: String,
+    icon: Option<glib::Variant>,
+    opens: bool,
+}
+
+/// Resolves bookmark files and application icons off the GTK thread.
+fn read_bookmarks(mounts: &[gio::File]) -> Vec<Bookmark> {
     std::fs::read_to_string(bookmarks_path())
         .map(|text| parse_bookmarks(&text))
         .unwrap_or_default()
@@ -509,32 +579,25 @@ fn bookmark_places(all: &[gio::Mount]) -> Vec<Place> {
         .filter_map(|(uri, label)| {
             let file = gio::File::for_uri(&uri);
             // Hamasen bookmarks the folders it mounts, which its section lists already.
-            let mounted = all.iter().any(|mount| mount.root().equal(&file));
-            let path = file.path().filter(|p| !mounted && p.exists())?;
-            let opens = !path.is_dir();
+            let path = file.path().filter(|_| !mounts.iter().any(|root| root.equal(&file)))?;
+            let opens = !std::fs::metadata(&path).ok()?.is_dir();
             // An application by its own name and icon, as the Finder's sidebar shows one.
             let app = opens.then(|| kept_app(&path)).flatten();
             let label = label
                 .or_else(|| app.as_ref().map(|app| app.display_name().into()))
                 .or_else(|| file.basename().map(|b| b.to_string_lossy().into_owned()))?;
             let icon = match (&app, opens) {
-                (Some(app), _) => app.icon().unwrap_or_else(|| themed("application-x-executable-symbolic")),
+                (Some(app), _) => Some(
+                    app.icon()
+                        .unwrap_or_else(|| gio::ThemedIcon::new("application-x-executable-symbolic").upcast()),
+                ),
                 (None, true) => file
                     .query_info("standard::symbolic-icon", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
                     .ok()
-                    .and_then(|info| info.symbolic_icon())
-                    .unwrap_or_else(|| themed("text-x-generic-symbolic")),
-                (None, false) => themed("folder-symbolic"),
+                    .and_then(|info| info.symbolic_icon()),
+                (None, false) => None,
             };
-            Some(Place {
-                icon,
-                label,
-                location: Location::Folder(file),
-                mount: None,
-                hamasen: None,
-                volume: None,
-                opens,
-            })
+            Some(Bookmark { uri, label, icon: icon.and_then(|icon| icon.serialize()), opens })
         })
         .collect()
 }
@@ -620,21 +683,31 @@ pub fn listing(folder: &gio::File, attributes: &str) -> gtk::DirectoryList {
 /// Whether `path` is under a FUSE or network file system's mount, as the kernel's mount
 /// table says, which is read without asking the mount anything.
 fn on_network_mount(path: &Path) -> bool {
-    let Ok(table) = std::fs::read_to_string("/proc/self/mountinfo") else {
+    let Ok(table) = std::fs::read("/proc/self/mountinfo") else {
         return false;
     };
     mount_is_network(&table, path)
 }
 
-fn mount_is_network(table: &str, path: &Path) -> bool {
-    let mount = table
-        .lines()
-        .filter_map(|line| {
-            let (before, after) = line.split_once(" - ")?;
-            let point = PathBuf::from(unescape_mount(before.split(' ').nth(4)?));
-            let kind = after.split(' ').next()?;
-            path.starts_with(&point).then_some((point, kind))
-        })
+/// A mount can still be registered with the kernel when its server stops answering.
+pub(crate) fn is_mount_point(path: &Path) -> bool {
+    std::fs::read("/proc/self/mountinfo")
+        .is_ok_and(|table| mount_entries(&table).any(|(point, _)| point == path))
+}
+
+pub fn mount_entries(table: &[u8]) -> impl Iterator<Item = (PathBuf, &str)> {
+    table.split(|&byte| byte == b'\n').filter_map(|line| {
+        let mut fields = line.split(|&byte| byte == b' ');
+        let point = PathBuf::from(unescape_mount(fields.nth(4)?));
+        fields.find(|&field| field == b"-")?;
+        let kind = std::str::from_utf8(fields.next()?).ok()?;
+        Some((point, kind))
+    })
+}
+
+fn mount_is_network(table: &[u8], path: &Path) -> bool {
+    let mount = mount_entries(table)
+        .filter(|(point, _)| path.starts_with(point))
         .max_by_key(|(point, _)| point.as_os_str().len());
     mount.is_some_and(|(_, kind)| {
         kind.starts_with("fuse.")
@@ -645,28 +718,29 @@ fn mount_is_network(table: &str, path: &Path) -> bool {
     })
 }
 
-/// The kernel writes a space, tab, newline or backslash in a mount point as `\ooo`.
-fn unescape_mount(field: &str) -> String {
-    let mut out = String::new();
-    let mut rest = field;
-    while let Some(at) = rest.find('\\') {
-        out.push_str(&rest[..at]);
-        let code = rest
-            .get(at + 1..at + 4)
-            .and_then(|o| u8::from_str_radix(o, 8).ok());
-        match code {
-            Some(byte) => {
-                out.push(byte as char);
-                rest = &rest[at + 4..];
+/// The kernel escapes spaces, tabs, newlines and backslashes, and writes other bytes as-is.
+fn unescape_mount(field: &[u8]) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut point = Vec::with_capacity(field.len());
+    let mut i = 0;
+    while i < field.len() {
+        let octal = field
+            .get(i + 1..i + 4)
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        match octal {
+            Some(byte) if field[i] == b'\\' => {
+                point.push(byte);
+                i += 4;
             }
-            None => {
-                out.push('\\');
-                rest = &rest[at + 1..];
+            _ => {
+                point.push(field[i]);
+                i += 1;
             }
         }
     }
-    out.push_str(rest);
-    out
+    std::ffi::OsString::from_vec(point)
 }
 
 /// Reads a folder anew the next time it is listed.
@@ -699,10 +773,11 @@ mod tests {
 
     #[test]
     fn network_mounts_are_told_by_the_innermost_mount() {
-        let table = "46 1 259:5 / / rw - ext4 /dev/nvme1n1p5 rw\n\
+        let table = b"46 1 259:5 / / rw - ext4 /dev/nvme1n1p5 rw\n\
 3445 260 0:91 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n\
 3446 46 0:92 / /home/neko/My\\040NAS rw - fuse.rclone nas: rw\n\
-3447 3446 259:6 / /home/neko/My\\040NAS/disk rw - ext4 /dev/sda1 rw\n";
+3447 3446 259:6 / /home/neko/My\\040NAS/disk rw - ext4 /dev/sda1 rw\n\
+3448 46 0:93 / /tmp/\xFF rw - tmpfs tmpfs rw\n";
         assert!(!mount_is_network(table, Path::new("/home/neko/Documents")));
         assert!(mount_is_network(
             table,
@@ -710,6 +785,8 @@ mod tests {
         ));
         assert!(mount_is_network(table, Path::new("/home/neko/My NAS/x")));
         assert!(!mount_is_network(table, Path::new("/home/neko/My NAS/disk/x")));
+        assert!(mount_entries(table).any(|(point, _)| point == Path::new("/home/neko/My NAS")));
+        assert!(!mount_entries(table).any(|(point, _)| point == Path::new("/home/neko/My NAS/x")));
     }
 
     #[test]
