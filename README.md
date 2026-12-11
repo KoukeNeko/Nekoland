@@ -496,9 +496,9 @@ remembered in `desktop-places.toml` beside the configuration.
 
 Settings › 桌布 › 動態桌布 plays the video, web and scene wallpapers of a Steam copy of
 Wallpaper Engine as the desktop, through Paper Engine (`third_party/paper-engine`,
-GPL-3.0-or-later): turned on, it installs Paper Engine for the person and
-the packages it needs, and Paper Engine's picker, opened from there or the launcher, chooses the
-wallpaper and browses the Steam Workshop. Scene wallpapers follow the pointer for parallax over
+GPL-3.0-or-later), which install.sh installs with Nekoland: turned on, Paper Engine plays from
+then and at login, and its picker, opened from there, chooses the wallpaper and browses the Steam
+Workshop. Scene wallpapers follow the pointer for parallax over
 the windows too, asking `nekoland msg cursor` where it is. A still of the wallpaper becomes
 `wallpaper`, for the lock screen and the overview; turned off, the picture before comes back.
 

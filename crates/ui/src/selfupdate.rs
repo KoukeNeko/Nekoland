@@ -70,7 +70,7 @@ fn update() -> Result<(), String> {
 
 /// Runs `command` to its end, blocking, where the plain sudo it calls asks for the password with
 /// Nekoland's askpass, saying `reason`. On a failure, the last line it said.
-pub fn run_asking_sudo(command: &mut Command, reason: &str) -> Result<(), String> {
+fn run_asking_sudo(command: &mut Command, reason: &str) -> Result<(), String> {
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let askpass = crate::program::path("nekoland-askpass");
     // Scripts call plain sudo: a sudo first on PATH asks with askpass.

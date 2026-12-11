@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Paper Engine
+Comment=Choose the live wallpaper
+Comment[zh_TW]=選擇動態桌布
+Exec=gjs -m /usr/local/share/nekoland/paper-engine/src/picker.js
+Icon=nekoland-paper-engine
+NoDisplay=true

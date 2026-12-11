@@ -1833,7 +1833,7 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
                 .expect("the wallpaper in use is listed first"),
         );
     }
-    let live_wallpaper_on = paper_engine_on(&autostart.borrow());
+    let live_wallpaper = Path::new(PAPER_ENGINE).exists().then(|| live_wallpaper_group(autostart));
     let autostart = autostart.clone();
     let use_wallpaper: Rc<dyn Fn(&Path)> = Rc::new(move |path: &Path| {
         set(&format!("wallpaper = {}", toml_string(&path.to_string_lossy())));
@@ -1860,34 +1860,25 @@ fn wallpaper_page(config: &Config, autostart: &Rc<RefCell<Vec<String>>>) -> adw:
     pick.add(&flow);
     page.add(&pick);
     page.add(&wallpaper_options(config, mode, preview));
-    if Path::new(PAPER_ENGINE).exists() {
-        page.add(&live_wallpaper_group(live_wallpaper_on));
+    if let Some(live_wallpaper) = &live_wallpaper {
+        page.add(live_wallpaper);
     }
     page
 }
 
 /// Where install.sh puts Paper Engine (third_party/paper-engine), which plays Wallpaper Engine's
-/// wallpapers as the desktop.
+/// wallpapers as the desktop; it runs from its src.
 const PAPER_ENGINE: &str = "/usr/local/share/nekoland/paper-engine";
 
-/// Paper Engine's program, which its install.sh puts in the person's data.
-fn paper_engine_app() -> PathBuf {
-    glib::user_data_dir().join("nekoland-paper-engine").join("app")
-}
+/// Paper Engine's daemon, which plays the wallpaper, as autostart starts it.
+const PAPER_ENGINE_DAEMON: &str = "gjs -m /usr/local/share/nekoland/paper-engine/src/daemon.js";
 
-/// Whether Paper Engine is on: its install.sh adds its daemon to autostart last, so an install
-/// that failed partway has not, and its uninstall.sh takes it out first.
-fn paper_engine_on(autostart: &[String]) -> bool {
-    autostart.contains(&format!(
-        "gjs -m {}",
-        paper_engine_app().join("daemon.js").display()
-    ))
-}
-
-/// 動態桌布: Paper Engine turned on and off by its own install.sh and uninstall.sh, which also
-/// add its daemon to autostart and take it out, and its picker opened, which is not left to a
-/// launcher entry.
-fn live_wallpaper_group(on: bool) -> adw::PreferencesGroup {
+/// 動態桌布: Paper Engine's daemon started now and at login, or stopped, and its picker opened.
+fn live_wallpaper_group(autostart: &Rc<RefCell<Vec<String>>>) -> adw::PreferencesGroup {
+    let on = autostart
+        .borrow()
+        .iter()
+        .any(|command| command == PAPER_ENGINE_DAEMON);
     let live = adw::SwitchRow::builder().title("動態桌布").active(on).build();
     let picker = adw::ActionRow::builder()
         .title("Paper Engine")
@@ -1897,60 +1888,90 @@ fn live_wallpaper_group(on: bool) -> adw::PreferencesGroup {
     picker.add_suffix(&open);
     picker.set_activatable_widget(Some(&open));
     open.connect_clicked(|_| {
-        let picker = paper_engine_app().join("picker.js");
-        let argv = ["gjs".as_ref(), "-m".as_ref(), picker.as_os_str()];
+        let picker = format!("{PAPER_ENGINE}/src/picker.js");
+        let argv = ["gjs", "-m", &picker].map(std::ffi::OsStr::new);
         if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-            eprintln!("{}: {err}", picker.display());
+            eprintln!("{picker}: {err}");
         }
     });
-    // Set while the switch is put back as Paper Engine is, which is no change of the person's.
-    let putting_back = Rc::new(Cell::new(false));
+    let autostart = autostart.clone();
     live.connect_active_notify(glib::clone!(
         #[weak]
         picker,
         move |live| {
-            if putting_back.get() {
-                return;
+            let on = live.is_active();
+            picker.set_visible(on);
+            let mut commands = autostart.borrow_mut();
+            commands.retain(|command| command != PAPER_ENGINE_DAEMON);
+            if on {
+                commands.push(PAPER_ENGINE_DAEMON.to_string());
             }
-            let (script, doing, failure) = if live.is_active() {
-                ("install.sh", "正在開啟", "無法開啟動態桌布")
+            save_autostart(&commands);
+            if on {
+                // In a scope of its own: in Settings', it would be stopped with whatever
+                // started Settings.
+                let argv: Vec<&std::ffi::OsStr> =
+                    ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
+                        .into_iter()
+                        .chain(PAPER_ENGINE_DAEMON.split_whitespace())
+                        .map(std::ffi::OsStr::new)
+                        .collect();
+                if let Err(err) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+                    eprintln!("{PAPER_ENGINE_DAEMON}: {err}");
+                }
             } else {
-                ("uninstall.sh", "正在關閉", "無法關閉動態桌布")
-            };
-            live.set_sensitive(false);
-            live.set_subtitle(doing);
-            let (live, putting_back) = (live.clone(), putting_back.clone());
-            glib::spawn_future_local(async move {
-                // install.sh asks sudo for the packages it runs with that are missing. Not in a
-                // terminal: the daemon it starts in the background would be hung up with it.
-                let mut command = Command::new("bash");
-                command.arg(Path::new(PAPER_ENGINE).join(script));
-                let done = gio::spawn_blocking(move || {
-                    let ran = selfupdate::run_asking_sudo(&mut command, "開啟動態桌布");
-                    (ran, paper_engine_on(&Config::load().autostart()))
-                })
-                .await;
-                live.set_sensitive(true);
-                live.set_subtitle("");
-                let (err, on) = match done {
-                    Ok((ran, on)) => (ran.err(), on),
-                    Err(_) => (Some(String::new()), false),
-                };
-                putting_back.set(true);
-                live.set_active(on);
-                putting_back.set(false);
-                picker.set_visible(live.is_active());
-                let Some(err) = err else {
-                    return;
-                };
-                alert::notice(&live, failure, Some(err.as_str()).filter(|err| !err.is_empty()));
-            });
+                stop_paper_engine();
+            }
         }
     ));
     let live_group = group("");
     live_group.add(&live);
     live_group.add(&picker);
     live_group
+}
+
+/// Stops Paper Engine's daemon and puts back the wallpaper its still replaced, which the
+/// daemon kept, as Paper Engine's uninstall.sh does.
+fn stop_paper_engine() {
+    let previous = take_paper_engine_previous_wallpaper();
+    // systemd-run started it as /usr/bin/gjs, autostart as gjs.
+    let daemon = format!("^([^ ]*/)?{PAPER_ENGINE_DAEMON}");
+    if let Err(err) = Command::new("pkill").args(["-f", &daemon]).status() {
+        eprintln!("pkill: {err}");
+    }
+    let still = glib::user_data_dir().join("nekoland-paper-engine").join("still-");
+    let config = Config::load();
+    let shown = config.0.get("wallpaper").and_then(toml::Value::as_str);
+    if !shown.is_some_and(|shown| shown.starts_with(&*still.to_string_lossy())) {
+        return;
+    }
+    match previous {
+        Some(previous) if !previous.is_empty() => set(&format!("wallpaper = {}", toml_string(&previous))),
+        _ => unset("wallpaper"),
+    }
+}
+
+/// Takes Paper Engine's previous-background, the wallpaper setting before its still, empty for
+/// none: the daemon, stopping, puts it back too when it has it, and might forget it first.
+fn take_paper_engine_previous_wallpaper() -> Option<String> {
+    let source = gio::SettingsSchemaSource::from_directory(
+        format!("{PAPER_ENGINE}/src/schemas"),
+        gio::SettingsSchemaSource::default().as_ref(),
+        false,
+    )
+    .inspect_err(|err| eprintln!("{PAPER_ENGINE}: {err}"))
+    .ok()?;
+    let schema = source.lookup("io.github.koukeneko.Nekoland.PaperEngine", false)?;
+    let settings = gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None);
+    let previous = settings
+        .value("previous-background")
+        .get::<Option<String>>()
+        .flatten();
+    if let Err(err) = settings.set_value("previous-background", &None::<String>.to_variant()) {
+        eprintln!("previous-background: {err}");
+    }
+    gio::Settings::sync();
+    previous
 }
 
 /// The last tile of the wallpapers, after the ones offered, which adds another picture and

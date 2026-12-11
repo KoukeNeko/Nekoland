@@ -33,8 +33,8 @@ build_packages="build-essential pkg-config clang libclang-dev git curl ca-certif
 # icons, Kvantum for Qt programs to take the look, the input method, the applications the
 # example configuration keeps in the Dock, what Files mounts servers with: GVfs, rclone
 # and the keyring their passwords are kept in, notify-send, which programs that have no
-# window of their own say what they are doing with, and WordNet, which the launcher defines
-# English words from.
+# window of their own say what they are doing with, WordNet, which the launcher defines
+# English words from, and what Paper Engine plays the live wallpaper with (gettext to install it).
 run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-drivers
     libseat1 libinput10 xwayland xsettingsd swaylock swaybg foot grim wf-recorder
     wl-clipboard xclip dbus-user-session dconf-gsettings-backend gsettings-desktop-schemas
@@ -49,7 +49,9 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     tesseract-ocr tesseract-ocr-chi-tra tesseract-ocr-eng zbar-tools libnotify-bin wordnet
     udisks2 parted e2fsprogs btrfs-progs xfsprogs exfatprogs ntfs-3g dosfstools smartmontools zstd
     gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 openrgb
-    iw hostapd"
+    iw hostapd
+    gjs gettext gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit2-4.1 gir1.2-soup-3.0
+    gir1.2-gtklayershell-0.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-pulseaudio"
 # Intel's video decoding, for the GPUs Intel makes, which are on amd64 only; Mesa's covers the rest.
 [ "$(dpkg --print-architecture)" != amd64 ] || run_packages="$run_packages intel-media-va-driver"
 # The login window, greetd's, and AccountsService, which keeps the pictures it shows; not under
@@ -174,15 +176,23 @@ fi
 sudo install -d /usr/local/share/nekoland
 git -C "$src" rev-parse HEAD | sudo tee /usr/local/share/nekoland/COMMIT >/dev/null
 printf '%s\n' "$src" | sudo tee /usr/local/share/nekoland/SOURCE >/dev/null
-# Paper Engine, which Settings' 動態桌布 installs for the person from here, by its own
-# install.sh; installed again for one who has it on, so that its update reaches them.
-sudo rm -rf /usr/local/share/nekoland/paper-engine
-sudo cp -r "$src/third_party/paper-engine" /usr/local/share/nekoland/paper-engine
-# On while its daemon is in autostart, as Settings has it.
-if grep -qsF "${XDG_DATA_HOME:-$HOME/.local/share}/nekoland-paper-engine/app/daemon.js" "${XDG_CONFIG_HOME:-$HOME/.config}/nekoland/config.toml"; then
-    say "Updating Paper Engine"
-    bash /usr/local/share/nekoland/paper-engine/install.sh ||
-        echo "Paper Engine was not updated: turn 動態桌布 off and on in Settings." >&2
+# Paper Engine, which plays Settings' 動態桌布: run from here, with its schemas and
+# translations made next to it. Its daemon running now carries on with the old code until it
+# is started again, in a scope of its own: in this one's it would end with whatever ran this.
+paper_engine=/usr/local/share/nekoland/paper-engine
+sudo rm -rf "$paper_engine"
+sudo cp -r "$src/third_party/paper-engine" "$paper_engine"
+sudo glib-compile-schemas --strict "$paper_engine/src/schemas"
+for catalogue in "$paper_engine"/po/*.po; do
+    language=$(basename "$catalogue" .po)
+    sudo install -d "$paper_engine/src/locale/$language/LC_MESSAGES"
+    sudo msgfmt --check -o "$paper_engine/src/locale/$language/LC_MESSAGES/nekoland-paper-engine.mo" "$catalogue"
+done
+sudo install -Dm 644 -t /usr/local/share/icons/hicolor/scalable/apps "$paper_engine/icons/nekoland-paper-engine.svg"
+paper_engine_daemon="gjs -m $paper_engine/src/daemon.js"
+if pkill -f "^([^ ]*/)?$paper_engine_daemon"; then
+    # shellcheck disable=SC2086 # the command is meant to split into words
+    setsid systemd-run --user --scope --quiet --collect $paper_engine_daemon >/dev/null 2>&1 </dev/null &
 fi
 sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/*.desktop
 # Folders open in Files, not in whichever installed program also lists them first, unless the
