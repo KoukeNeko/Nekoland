@@ -17,8 +17,8 @@ impl Nekoland {
         }
     }
 
-    /// The item under `pos` while nothing goes on there: no window over it, no press, box
-    /// or drag, no name being typed and no Quick Look.
+    /// The item under `pos` while nothing goes on there: no window, menu bar panel, banner
+    /// or Dock over it, no press, box or drag, no name being typed and no Quick Look.
     pub(crate) fn desktop_resting_item(&self, pos: Point<f64, Logical>) -> Option<Item> {
         let desktop = &self.desktop;
         let busy = desktop.press.is_some()
@@ -26,7 +26,12 @@ impl Nekoland {
             || desktop.drag_picture.is_some()
             || desktop.renaming.is_some()
             || desktop.looking;
-        if busy || self.space.element_under(pos).is_some() {
+        if busy
+            || self.space.element_under(pos).is_some()
+            || self.menu_bar_covers(pos)
+            || self.notice_covers(pos)
+            || self.dock_covers(pos)
+        {
             return None;
         }
         self.desktop_item_at(pos)
