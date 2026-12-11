@@ -5,6 +5,7 @@
 //! together when it stops.
 
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -174,10 +175,11 @@ impl Recording {
         }
         let list = glib::user_runtime_dir().join("nekoland-record.txt");
         // The concat demuxer's quoting: a quote ends, is escaped, and starts again.
-        let lines: String = parts
-            .iter()
-            .map(|part| format!("file '{}'\n", part.display().to_string().replace('\'', r"'\''")))
-            .collect();
+        let mut lines = String::new();
+        for part in &parts {
+            let name = part.display().to_string().replace('\'', r"'\''");
+            let _ = writeln!(lines, "file '{name}'");
+        }
         std::fs::write(&list, lines).map_err(|err| err.to_string())?;
         let mut command = Command::new("ffmpeg");
         command
@@ -335,7 +337,7 @@ pub fn start(area: Option<(f64, f64, f64, f64)>) {
         recording.args = capture
             .iter()
             .cloned()
-            .chain(encoder.iter().map(|arg| arg.to_string()))
+            .chain(encoder.iter().map(ToString::to_string))
             .collect();
         match recording.record_part() {
             Ok(()) => break,
