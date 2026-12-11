@@ -19,6 +19,7 @@ pub(crate) struct TextInput {
     instances: Vec<Instance>,
     focus: Option<WlSurface>,
     active_text_input_id: Option<ObjectId>,
+    has_preedit: bool,
 }
 
 impl TextInput {
@@ -31,7 +32,6 @@ impl TextInput {
                 let instance_id = text_input.instance.id();
                 if instance_id.same_client_as(&surface.id()) {
                     f(&text_input.instance, surface, text_input.serial);
-                    break;
                 }
             }
         };
@@ -110,6 +110,7 @@ impl TextInputHandle {
         let mut inner = self.inner.lock().unwrap();
         // Leaving clears the active text input.
         inner.active_text_input_id = None;
+        inner.has_preedit = false;
         // NOTE: we implement it in a symmetrical way with `enter`.
         inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
             text_input.leave(focus);
@@ -127,6 +128,16 @@ impl TextInputHandle {
         });
     }
 
+    /// Send `enter` on a single text-input instance for the currently focused surface.
+    pub(super) fn enter_instance(&self, instance: &ZwpTextInputV3) {
+        let inner = self.inner.lock().unwrap();
+        if let Some(surface) = inner.focus.as_ref().filter(|surface| surface.is_alive()) {
+            if instance.id().same_client_as(&surface.id()) {
+                instance.enter(surface);
+            }
+        }
+    }
+
     /// The `discard_state` is used when the input-method signaled that
     /// the state should be discarded and wrong serial sent.
     pub fn done(&self, discard_state: bool) {
@@ -140,6 +151,35 @@ impl TextInputHandle {
                 text_input.done(serial);
             }
         });
+    }
+
+    /// Atomically forward buffered input-method events, emit `done(serial)` on the active
+    /// text-input, and update `has_preedit`.
+    pub(crate) fn commit_im_state(
+        &self,
+        commit_string: Option<String>,
+        preedit_string: Option<(String, i32, i32)>,
+        delete_surrounding_text: Option<(u32, u32)>,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        let next_has_preedit = preedit_string
+            .as_ref()
+            .is_some_and(|(text, _, _)| !text.is_empty());
+        let mut committed = false;
+        inner.with_active_text_input(|ti, _, serial| {
+            if let Some((before_length, after_length)) = delete_surrounding_text {
+                ti.delete_surrounding_text(before_length, after_length);
+            }
+            if let Some(text) = &commit_string {
+                ti.commit_string(Some(text.clone()));
+            }
+            if let Some((text, cursor_begin, cursor_end)) = &preedit_string {
+                ti.preedit_string(Some(text.clone()), *cursor_begin, *cursor_end);
+            }
+            ti.done(serial);
+            committed = true;
+        });
+        inner.has_preedit = committed && next_has_preedit;
     }
 
     /// Access the text-input instance for the currently focused surface.
@@ -224,14 +264,14 @@ where
         };
 
         let mut guard = data.handle.inner.lock().unwrap();
-        let pending_state = match guard.instances.iter_mut().find_map(|instance| {
+        let (serial, pending_state) = match guard.instances.iter_mut().find_map(|instance| {
             if instance.instance == *resource {
-                Some(&mut instance.pending_state)
+                Some((instance.serial, &mut instance.pending_state))
             } else {
                 None
             }
         }) {
-            Some(pending_state) => pending_state,
+            Some(found) => found,
             None => {
                 debug!("got request for untracked text-input");
                 return;
@@ -261,51 +301,67 @@ where
             zwp_text_input_v3::Request::Commit => {
                 let mut new_state = mem::take(pending_state);
                 let _ = pending_state;
-                let active_text_input_id = &mut guard.active_text_input_id;
+                let mut im_state_changed = false;
+                let should_send_done;
 
-                if active_text_input_id.is_some() && *active_text_input_id != Some(resource.id()) {
+                if guard.active_text_input_id.is_some()
+                    && guard.active_text_input_id != Some(resource.id())
+                {
                     debug!("discarding text_input request since we already have an active one");
                     return;
                 }
 
                 match new_state.enable {
                     Some(true) => {
-                        *active_text_input_id = Some(resource.id());
+                        guard.active_text_input_id = Some(resource.id());
+                        // Spec: `enable` resets any existing preedit state.
+                        guard.has_preedit = false;
+                        im_state_changed = true;
+                        should_send_done = true;
+                        let initial_cursor_rect = new_state.cursor_rectangle.take();
                         // Drop the guard before calling to other subsystem.
                         drop(guard);
-                        data.input_method_handle.activate_input_method(state, &focus);
+                        data.input_method_handle
+                            .activate_input_method(state, &focus, initial_cursor_rect);
                     }
                     Some(false) => {
-                        *active_text_input_id = None;
+                        guard.active_text_input_id = None;
+                        guard.has_preedit = false;
                         // Drop the guard before calling to other subsystem.
                         drop(guard);
                         data.input_method_handle.deactivate_input_method(state);
                         return;
                     }
                     None => {
-                        if *active_text_input_id != Some(resource.id()) {
+                        if guard.active_text_input_id != Some(resource.id()) {
                             debug!("discarding text_input requests before enabling it");
                             return;
                         }
 
+                        // Never send a bare `done` while preedit is active, because `done`
+                        // without `preedit_string` clears active preedit in clients.
+                        should_send_done = !guard.has_preedit;
                         // Drop the guard before calling to other subsystems later on.
                         drop(guard);
                     }
                 }
 
                 if let Some((text, cursor, anchor)) = new_state.surrounding_text.take() {
+                    im_state_changed = true;
                     data.input_method_handle.with_instance(move |input_method| {
                         input_method.object.surrounding_text(text, cursor, anchor)
                     });
                 }
 
                 if let Some(cause) = new_state.text_change_cause.take() {
+                    im_state_changed = true;
                     data.input_method_handle.with_instance(move |input_method| {
                         input_method.object.text_change_cause(cause);
                     });
                 }
 
                 if let Some((hint, purpose)) = new_state.content_type.take() {
+                    im_state_changed = true;
                     data.input_method_handle.with_instance(move |input_method| {
                         input_method.object.content_type(hint, purpose);
                     });
@@ -316,9 +372,15 @@ where
                         .set_text_input_rectangle::<D>(state, rect);
                 }
 
-                data.input_method_handle.with_instance(|input_method| {
-                    input_method.done();
-                });
+                if im_state_changed {
+                    data.input_method_handle.with_instance(|input_method| {
+                        input_method.done();
+                    });
+                }
+
+                if should_send_done {
+                    resource.done(serial);
+                }
             }
             zwp_text_input_v3::Request::Destroy => {
                 // Nothing to do
@@ -332,19 +394,25 @@ where
         let deactivate_im = {
             let mut inner = data.handle.inner.lock().unwrap();
             inner.instances.retain(|inst| inst.instance.id() != destroyed_id);
+            let destroyed_active = inner.active_text_input_id.as_ref() == Some(&destroyed_id);
+            if destroyed_active {
+                inner.active_text_input_id = None;
+                inner.has_preedit = false;
+            }
             let destroyed_focused = inner
                 .focus
                 .as_ref()
                 .map(|focus| focus.id().same_client_as(&destroyed_id))
                 .unwrap_or(true);
 
-            // Deactivate IM when we either lost focus entirely or destroyed text-input for the
-            // currently focused client.
-            destroyed_focused
-                && !inner
-                    .instances
-                    .iter()
-                    .any(|inst| inst.instance.id().same_client_as(&destroyed_id))
+            // Deactivate IM when we destroyed the active text-input, lost focus entirely,
+            // or destroyed the last text-input for the currently focused client.
+            destroyed_active
+                || (destroyed_focused
+                    && !inner
+                        .instances
+                        .iter()
+                        .any(|inst| inst.instance.id().same_client_as(&destroyed_id)))
         };
 
         if deactivate_im {

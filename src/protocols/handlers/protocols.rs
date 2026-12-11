@@ -293,7 +293,7 @@ impl InputMethodHandler for Nekoland {
         }
     }
 
-    // smithay has just moved the popup to the caret and sent the input method the caret as is.
+    // smithay has updated the popup's cursor rectangle; place_input_popup computes and sends popup-relative coords.
     fn popup_repositioned(&mut self, surface: ImePopupSurface) {
         self.place_input_popup(&surface, true);
     }
@@ -360,3 +360,662 @@ delegate_relative_pointer!(Nekoland);
 
 delegate_viewporter!(Nekoland);
 delegate_single_pixel_buffer!(Nekoland);
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        io::{ErrorKind, Read, Write},
+        os::unix::net::UnixStream,
+        sync::Arc,
+    };
+
+    use smithay::{
+        delegate_compositor, delegate_input_method_manager, delegate_seat, delegate_text_input_manager,
+        input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
+        reexports::wayland_server::{
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+            Client, Display,
+        },
+        utils::{Logical, Rectangle, SERIAL_COUNTER},
+        wayland::{
+            compositor::{CompositorClientState, CompositorHandler, CompositorState},
+            input_method::{InputMethodHandler, InputMethodManagerState, PopupSurface as ImePopupSurface},
+            text_input::TextInputManagerState,
+        },
+    };
+
+    struct TestClientData(CompositorClientState);
+
+    impl ClientData for TestClientData {
+        fn initialized(&self, _client_id: ClientId) {}
+        fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    }
+
+    struct TestState {
+        compositor_state: CompositorState,
+        seat_state: SeatState<Self>,
+        surfaces: Vec<WlSurface>,
+        new_popups: Vec<Rectangle<i32, Logical>>,
+        repositioned_popups: Vec<Rectangle<i32, Logical>>,
+        dismissed_count: usize,
+        last_popup: Option<ImePopupSurface>,
+    }
+
+    impl CompositorHandler for TestState {
+        fn compositor_state(&mut self) -> &mut CompositorState {
+            &mut self.compositor_state
+        }
+
+        fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+            &client.get_data::<TestClientData>().unwrap().0
+        }
+
+        fn new_surface(&mut self, surface: &WlSurface) {
+            self.surfaces.push(surface.clone());
+        }
+
+        fn commit(&mut self, _surface: &WlSurface) {}
+    }
+
+    impl SeatHandler for TestState {
+        type KeyboardFocus = WlSurface;
+        type PointerFocus = WlSurface;
+        type TouchFocus = WlSurface;
+
+        fn seat_state(&mut self) -> &mut SeatState<Self> {
+            &mut self.seat_state
+        }
+
+        fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
+        fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}
+    }
+
+    impl InputMethodHandler for TestState {
+        fn new_popup(&mut self, surface: ImePopupSurface) {
+            self.new_popups.push(surface.text_input_rectangle());
+            self.last_popup = Some(surface);
+        }
+
+        fn dismiss_popup(&mut self, _surface: ImePopupSurface) {
+            self.dismissed_count += 1;
+        }
+
+        fn popup_repositioned(&mut self, surface: ImePopupSurface) {
+            self.repositioned_popups.push(surface.text_input_rectangle());
+            self.last_popup = Some(surface);
+        }
+
+        fn parent_geometry(&self, _parent: &WlSurface) -> Rectangle<i32, Logical> {
+            Rectangle::default()
+        }
+    }
+
+    delegate_compositor!(TestState);
+    delegate_seat!(TestState);
+    delegate_text_input_manager!(TestState);
+    delegate_input_method_manager!(TestState);
+
+    enum WireArg<'a> {
+        U32(u32),
+        I32(i32),
+        Str(&'a str),
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct WireEvent {
+        object_id: u32,
+        opcode: u16,
+        payload: Vec<u8>,
+    }
+
+    impl WireEvent {
+        fn u32_at(&self, offset: usize) -> u32 {
+            u32::from_ne_bytes(self.payload[offset..offset + 4].try_into().unwrap())
+        }
+
+        fn string_at(&self, offset: usize) -> String {
+            let len = self.u32_at(offset) as usize;
+            if len == 0 {
+                return String::new();
+            }
+            let bytes = &self.payload[offset + 4..offset + 4 + len - 1];
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+    }
+
+    fn encode_message(object_id: u32, opcode: u16, args: &[WireArg<'_>]) -> Vec<u8> {
+        let mut msg = Vec::with_capacity(32);
+        msg.extend_from_slice(&object_id.to_ne_bytes());
+        msg.extend_from_slice(&0u32.to_ne_bytes());
+        for arg in args {
+            match arg {
+                WireArg::U32(value) => msg.extend_from_slice(&value.to_ne_bytes()),
+                WireArg::I32(value) => msg.extend_from_slice(&value.to_ne_bytes()),
+                WireArg::Str(text) => {
+                    let len = u32::try_from(text.len() + 1).unwrap();
+                    msg.extend_from_slice(&len.to_ne_bytes());
+                    msg.extend_from_slice(text.as_bytes());
+                    msg.push(0);
+                    while !msg.len().is_multiple_of(4) {
+                        msg.push(0);
+                    }
+                }
+            }
+        }
+        let header_word = ((u32::try_from(msg.len()).unwrap()) << 16) | u32::from(opcode);
+        msg[4..8].copy_from_slice(&header_word.to_ne_bytes());
+        msg
+    }
+
+    struct WireClient {
+        stream: UnixStream,
+        next_id: u32,
+        registry_id: u32,
+        globals: HashMap<String, (u32, u32)>,
+        rx_buf: Vec<u8>,
+        events: Vec<WireEvent>,
+    }
+
+    impl WireClient {
+        fn connect(display: &Display<TestState>) -> Self {
+            let (server_stream, client_stream) = UnixStream::pair().unwrap();
+            display
+                .handle()
+                .insert_client(server_stream, Arc::new(TestClientData(CompositorClientState::default())))
+                .unwrap();
+            let mut client = Self {
+                stream: client_stream,
+                next_id: 2,
+                registry_id: 0,
+                globals: HashMap::new(),
+                rx_buf: Vec::new(),
+                events: Vec::new(),
+            };
+            let registry_id = client.alloc_id();
+            client.registry_id = registry_id;
+            // wl_display.get_registry
+            client.send(1, 1, &[WireArg::U32(registry_id)]);
+            client
+        }
+
+        fn alloc_id(&mut self) -> u32 {
+            let id = self.next_id;
+            self.next_id += 1;
+            id
+        }
+
+        fn send(&mut self, object_id: u32, opcode: u16, args: &[WireArg<'_>]) {
+            let bytes = encode_message(object_id, opcode, args);
+            self.stream.write_all(&bytes).unwrap();
+        }
+
+        fn read_available(&mut self) -> Vec<WireEvent> {
+            self.stream.set_nonblocking(true).unwrap();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => self.rx_buf.extend_from_slice(&chunk[..count]),
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("failed reading wire events: {err}"),
+                }
+            }
+            self.stream.set_nonblocking(false).unwrap();
+
+            let mut parsed = Vec::new();
+            let mut cursor = 0;
+            while self.rx_buf.len().saturating_sub(cursor) >= 8 {
+                let object_id = u32::from_ne_bytes(self.rx_buf[cursor..cursor + 4].try_into().unwrap());
+                let size_opcode =
+                    u32::from_ne_bytes(self.rx_buf[cursor + 4..cursor + 8].try_into().unwrap());
+                let size = (size_opcode >> 16) as usize;
+                let opcode = (size_opcode & 0xffff) as u16;
+                if size < 8 || self.rx_buf.len() - cursor < size {
+                    break;
+                }
+                let payload = self.rx_buf[cursor + 8..cursor + size].to_vec();
+                cursor += size;
+                if object_id == 1 && opcode == 0 {
+                    let event = WireEvent {
+                        object_id,
+                        opcode,
+                        payload,
+                    };
+                    let target = event.u32_at(0);
+                    let code = event.u32_at(4);
+                    let msg = event.string_at(8);
+                    panic!("wl_display.error on object {target} (code {code}): {msg}");
+                }
+                parsed.push(WireEvent {
+                    object_id,
+                    opcode,
+                    payload,
+                });
+            }
+            self.rx_buf.drain(..cursor);
+            parsed
+        }
+
+        fn roundtrip(&mut self, display: &mut Display<TestState>, state: &mut TestState) {
+            let sync_id = self.alloc_id();
+            // wl_display.sync
+            self.send(1, 0, &[WireArg::U32(sync_id)]);
+            for _ in 0..100 {
+                display.dispatch_clients(state).unwrap();
+                display.flush_clients().unwrap();
+                let mut seen_sync = false;
+                for event in self.read_available() {
+                    if event.object_id == sync_id && event.opcode == 0 {
+                        seen_sync = true;
+                        continue;
+                    }
+                    if event.object_id == 1 && event.opcode == 1 {
+                        continue;
+                    }
+                    if event.object_id == self.registry_id && event.opcode == 0 {
+                        let name = event.u32_at(0);
+                        let iface = event.string_at(4);
+                        let aligned_len = ((event.u32_at(4) as usize) + 3) & !3;
+                        let version = event.u32_at(8 + aligned_len);
+                        self.globals.insert(iface, (name, version));
+                        continue;
+                    }
+                    self.events.push(event);
+                }
+                if seen_sync {
+                    return;
+                }
+            }
+            panic!("roundtrip did not complete within 100 iterations");
+        }
+
+        fn bind(&mut self, interface: &str, max_version: u32) -> u32 {
+            let (name, offered_version) = *self
+                .globals
+                .get(interface)
+                .unwrap_or_else(|| panic!("missing global {interface}"));
+            let version = offered_version.min(max_version);
+            let new_id = self.alloc_id();
+            // wl_registry.bind(name, iface, version, new_id)
+            self.send(
+                self.registry_id,
+                0,
+                &[
+                    WireArg::U32(name),
+                    WireArg::Str(interface),
+                    WireArg::U32(version),
+                    WireArg::U32(new_id),
+                ],
+            );
+            new_id
+        }
+
+        fn take_events(&mut self) -> Vec<WireEvent> {
+            std::mem::take(&mut self.events)
+        }
+    }
+
+    struct Harness {
+        display: Display<TestState>,
+        state: TestState,
+        seat: Seat<TestState>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let display: Display<TestState> = Display::new().unwrap();
+            let dh = display.handle();
+            let compositor_state = CompositorState::new::<TestState>(&dh);
+            let mut seat_state = SeatState::<TestState>::new();
+            let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+            seat.add_keyboard(XkbConfig::default(), 200, 25).unwrap();
+            TextInputManagerState::new::<TestState>(&dh);
+            InputMethodManagerState::new::<TestState, _>(&dh, |_| true);
+            let state = TestState {
+                compositor_state,
+                seat_state,
+                surfaces: Vec::new(),
+                new_popups: Vec::new(),
+                repositioned_popups: Vec::new(),
+                dismissed_count: 0,
+                last_popup: None,
+            };
+            Self {
+                display,
+                state,
+                seat,
+            }
+        }
+
+        fn connect(&mut self) -> WireClient {
+            let mut client = WireClient::connect(&self.display);
+            client.roundtrip(&mut self.display, &mut self.state);
+            client
+        }
+
+        fn roundtrip(&mut self, client: &mut WireClient) {
+            client.roundtrip(&mut self.display, &mut self.state);
+        }
+
+        fn sync_both(&mut self, a: &mut WireClient, b: &mut WireClient) {
+            self.roundtrip(a);
+            self.roundtrip(b);
+        }
+
+        fn setup_app_and_ime(&mut self) -> (WireClient, u32, WireClient, u32, u32, WlSurface) {
+            let mut app = self.connect();
+            let compositor = app.bind("wl_compositor", 4);
+            let app_seat = app.bind("wl_seat", 5);
+            let ti_mgr = app.bind("zwp_text_input_manager_v3", 1);
+            let surface_id = app.alloc_id();
+            app.send(compositor, 0, &[WireArg::U32(surface_id)]);
+            let ti_id = app.alloc_id();
+            app.send(ti_mgr, 1, &[WireArg::U32(ti_id), WireArg::U32(app_seat)]);
+            self.roundtrip(&mut app);
+
+            let app_surface = self.state.surfaces.pop().unwrap();
+            self.seat
+                .get_keyboard()
+                .unwrap()
+                .set_focus(&mut self.state, Some(app_surface.clone()), SERIAL_COUNTER.next_serial());
+
+            let mut ime = self.connect();
+            let ime_compositor = ime.bind("wl_compositor", 4);
+            let ime_seat = ime.bind("wl_seat", 5);
+            let im_mgr = ime.bind("zwp_input_method_manager_v2", 1);
+            let im_id = ime.alloc_id();
+            ime.send(im_mgr, 0, &[WireArg::U32(ime_seat), WireArg::U32(im_id)]);
+            let popup_surface_id = ime.alloc_id();
+            ime.send(ime_compositor, 0, &[WireArg::U32(popup_surface_id)]);
+            let popup_id = ime.alloc_id();
+            ime.send(im_id, 4, &[WireArg::U32(popup_id), WireArg::U32(popup_surface_id)]);
+
+            self.sync_both(&mut app, &mut ime);
+            app.take_events();
+            ime.take_events();
+            (app, ti_id, ime, im_id, popup_id, app_surface)
+        }
+    }
+
+    fn ti_done_serials(events: &[WireEvent], ti_id: u32) -> Vec<u32> {
+        events
+            .iter()
+            .filter(|ev| ev.object_id == ti_id && ev.opcode == 5)
+            .map(|ev| ev.u32_at(0))
+            .collect()
+    }
+
+    fn im_opcodes(events: &[WireEvent], im_id: u32) -> Vec<u16> {
+        events
+            .iter()
+            .filter(|ev| ev.object_id == im_id)
+            .map(|ev| ev.opcode)
+            .collect()
+    }
+
+    #[test]
+    fn enable_and_cursor_rect_commits_ack_serial_without_bumping_im_done() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, popup, _) = h.setup_app_and_ime();
+
+        // Chromium 152 Activate(): enable + set_content_type + commit (without cursor rect).
+        app.send(ti, 1, &[]);
+        app.send(ti, 5, &[WireArg::U32(0), WireArg::U32(0)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+
+        assert_eq!(ti_done_serials(&app.take_events(), ti), vec![1]);
+        assert_eq!(im_opcodes(&ime.take_events(), im), vec![0, 4, 5]);
+
+        h.state.repositioned_popups.clear();
+
+        // Follow-up cursor rectangle update: updates popup, acks serial 2, sends no IM done
+        // and no raw app-relative `zwp_input_popup_surface_v2.text_input_rectangle`.
+        app.send(ti, 6, &[WireArg::I32(390), WireArg::I32(395), WireArg::I32(1), WireArg::I32(16)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+
+        assert_eq!(ti_done_serials(&app.take_events(), ti), vec![2]);
+        let ime_ev = ime.take_events();
+        assert!(im_opcodes(&ime_ev, im).is_empty());
+        assert!(!ime_ev.iter().any(|ev| ev.object_id == popup && ev.opcode == 0));
+        assert_eq!(
+            h.state.repositioned_popups,
+            vec![Rectangle::new((390, 395).into(), (1, 16).into())]
+        );
+        assert_eq!(
+            h.state.last_popup.as_ref().unwrap().text_input_rectangle(),
+            Rectangle::new((390, 395).into(), (1, 16).into())
+        );
+    }
+
+    #[test]
+    fn cursor_rect_commit_during_preedit_does_not_wipe_preedit_with_bare_done() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, _, _) = h.setup_app_and_ime();
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        app.take_events();
+        ime.take_events();
+
+        // IM sets active preedit with current serial = 1.
+        ime.send(im, 1, &[WireArg::Str("ㄅ"), WireArg::I32(0), WireArg::I32(3)]);
+        ime.send(im, 3, &[WireArg::U32(1)]);
+        h.sync_both(&mut ime, &mut app);
+
+        let app_ev = app.take_events();
+        assert!(app_ev
+            .iter()
+            .any(|ev| ev.object_id == ti && ev.opcode == 2 && ev.string_at(0) == "ㄅ"));
+        assert_eq!(ti_done_serials(&app_ev, ti), vec![1]);
+
+        // Cursor rect update while preedit is active must move popup without bare `done`.
+        app.send(ti, 6, &[WireArg::I32(406), WireArg::I32(395), WireArg::I32(1), WireArg::I32(16)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+
+        assert!(ti_done_serials(&app.take_events(), ti).is_empty());
+        assert!(im_opcodes(&ime.take_events(), im).is_empty());
+        assert_eq!(
+            h.state.last_popup.as_ref().unwrap().text_input_rectangle(),
+            Rectangle::new((406, 395).into(), (1, 16).into())
+        );
+
+        // IM commits string (clearing preedit) using serial 1 (unbumped by cursor rect).
+        ime.send(im, 0, &[WireArg::Str("八")]);
+        ime.send(im, 3, &[WireArg::U32(1)]);
+        h.sync_both(&mut ime, &mut app);
+
+        let commit_ev = app.take_events();
+        assert!(commit_ev
+            .iter()
+            .any(|ev| ev.object_id == ti && ev.opcode == 3 && ev.string_at(0) == "八"));
+        assert_eq!(ti_done_serials(&commit_ev, ti), vec![2]);
+
+        // Once preedit is cleared, subsequent cursor rect commits resume `done`.
+        app.send(ti, 6, &[WireArg::I32(420), WireArg::I32(395), WireArg::I32(1), WireArg::I32(16)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(ti_done_serials(&app.take_events(), ti), vec![3]);
+    }
+
+    #[test]
+    fn clearing_preedit_with_empty_string_resumes_cursor_rect_done() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, _, _) = h.setup_app_and_ime();
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        app.take_events();
+
+        ime.send(im, 1, &[WireArg::Str("ㄅ"), WireArg::I32(0), WireArg::I32(3)]);
+        ime.send(im, 3, &[WireArg::U32(1)]);
+        h.sync_both(&mut ime, &mut app);
+        app.take_events();
+
+        // IM clears preedit via empty preedit_string.
+        ime.send(im, 1, &[WireArg::Str(""), WireArg::I32(0), WireArg::I32(0)]);
+        ime.send(im, 3, &[WireArg::U32(1)]);
+        h.sync_both(&mut ime, &mut app);
+        assert_eq!(ti_done_serials(&app.take_events(), ti), vec![1]);
+
+        // Cursor rect commits must receive `done` again.
+        app.send(ti, 6, &[WireArg::I32(50), WireArg::I32(60), WireArg::I32(2), WireArg::I32(14)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(ti_done_serials(&app.take_events(), ti), vec![2]);
+    }
+
+    #[test]
+    fn stale_im_commit_discards_buffered_edits_and_never_sends_done_zero() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, _, _) = h.setup_app_and_ime();
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        app.take_events();
+
+        // Send edits followed by wrong serial 0 (current IM serial is 1).
+        ime.send(im, 1, &[WireArg::Str("stale"), WireArg::I32(0), WireArg::I32(5)]);
+        ime.send(im, 0, &[WireArg::Str("x")]);
+        ime.send(im, 3, &[WireArg::U32(0)]);
+        h.sync_both(&mut ime, &mut app);
+
+        let app_ev = app.take_events();
+        assert!(app_ev.is_empty(), "expected discarded IM commit to emit nothing, got {app_ev:?}");
+
+        // Valid empty commit(1) must not leak the previously discarded "stale" / "x" edits.
+        ime.send(im, 3, &[WireArg::U32(1)]);
+        h.sync_both(&mut ime, &mut app);
+
+        let follow_up = app.take_events();
+        assert!(!follow_up
+            .iter()
+            .any(|ev| ev.object_id == ti && (ev.opcode == 2 || ev.opcode == 3)));
+        assert_eq!(ti_done_serials(&follow_up, ti), vec![1]);
+    }
+
+    #[test]
+    fn deactivate_and_reactivate_clears_stale_popup_rectangle() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, _, _) = h.setup_app_and_ime();
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 6, &[WireArg::I32(390), WireArg::I32(780), WireArg::I32(1), WireArg::I32(16)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        app.take_events();
+        ime.take_events();
+
+        assert_eq!(
+            h.state.last_popup.as_ref().unwrap().text_input_rectangle(),
+            Rectangle::new((390, 780).into(), (1, 16).into())
+        );
+
+        // Disable resets popup rect and notifies IM deactivate + done.
+        app.send(ti, 2, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(im_opcodes(&ime.take_events(), im), vec![1, 5]);
+        assert!(ti_done_serials(&app.take_events(), ti).is_empty());
+        assert_eq!(
+            h.state.last_popup.as_ref().unwrap().text_input_rectangle(),
+            Rectangle::default()
+        );
+
+        // Reactivate without cursor rect: `new_popup` sees zero rect, not stale (390, 780).
+        h.state.new_popups.clear();
+        app.send(ti, 1, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(h.state.new_popups, vec![Rectangle::default()]);
+
+        // Reactivate WITH cursor rect in the same commit: `new_popup` gets it directly, no extra reposition.
+        app.send(ti, 2, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        h.state.new_popups.clear();
+        h.state.repositioned_popups.clear();
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 6, &[WireArg::I32(120), WireArg::I32(240), WireArg::I32(2), WireArg::I32(18)]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+
+        let expected = Rectangle::new((120, 240).into(), (2, 18).into());
+        assert_eq!(h.state.new_popups, vec![expected]);
+        assert!(h.state.repositioned_popups.is_empty());
+    }
+
+    #[test]
+    fn multiple_text_input_instances_receive_enter_leave_and_survive_active_destroy() {
+        let mut h = Harness::new();
+        let (mut app, ti1, mut ime, im, _, surface) = h.setup_app_and_ime();
+        let app_seat = app.bind("wl_seat", 5);
+        let ti_mgr = app.bind("zwp_text_input_manager_v3", 1);
+
+        // Creating a second text_input while focused enters only ti2, not ti1 again.
+        let ti2 = app.alloc_id();
+        app.send(ti_mgr, 1, &[WireArg::U32(ti2), WireArg::U32(app_seat)]);
+        h.sync_both(&mut app, &mut ime);
+
+        let ev = app.take_events();
+        assert_eq!(
+            ev.iter().filter(|e| e.object_id == ti1 && e.opcode == 0).count(),
+            0
+        );
+        assert_eq!(
+            ev.iter().filter(|e| e.object_id == ti2 && e.opcode == 0).count(),
+            1
+        );
+
+        // Focus out then back in delivers `leave` and `enter` to both instances.
+        let keyboard = h.seat.get_keyboard().unwrap();
+        keyboard.set_focus(&mut h.state, None, SERIAL_COUNTER.next_serial());
+        h.sync_both(&mut app, &mut ime);
+        let leave_ev = app.take_events();
+        assert_eq!(
+            leave_ev.iter().filter(|e| e.object_id == ti1 && e.opcode == 1).count(),
+            1
+        );
+        assert_eq!(
+            leave_ev.iter().filter(|e| e.object_id == ti2 && e.opcode == 1).count(),
+            1
+        );
+
+        keyboard.set_focus(&mut h.state, Some(surface), SERIAL_COUNTER.next_serial());
+        h.sync_both(&mut app, &mut ime);
+        let enter_ev = app.take_events();
+        assert_eq!(
+            enter_ev.iter().filter(|e| e.object_id == ti1 && e.opcode == 0).count(),
+            1
+        );
+        assert_eq!(
+            enter_ev.iter().filter(|e| e.object_id == ti2 && e.opcode == 0).count(),
+            1
+        );
+
+        // Enable ti1, then destroy ti1: IM deactivates and ti2 can activate afterwards.
+        app.send(ti1, 1, &[]);
+        app.send(ti1, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        ime.take_events();
+        app.take_events();
+
+        app.send(ti1, 0, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(im_opcodes(&ime.take_events(), im), vec![1, 5]);
+
+        app.send(ti2, 1, &[]);
+        app.send(ti2, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        assert_eq!(ti_done_serials(&app.take_events(), ti2), vec![1]);
+        assert_eq!(im_opcodes(&ime.take_events(), im), vec![0, 5]);
+    }
+}

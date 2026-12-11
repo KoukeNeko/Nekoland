@@ -161,7 +161,7 @@ where
                 );
                 handle.add_instance(&instance);
                 if input_method_handle.has_instance() {
-                    handle.enter();
+                    handle.enter_instance(&instance);
                 }
             }
             zwp_text_input_manager_v3::Request::Destroy => {
