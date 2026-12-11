@@ -66,6 +66,8 @@ const CALLEE_SAVED: [u8; 5] = [3, 12, 13, 14, 15]; // rbx, r12-r15
 
 /// Where InitCommon()'s stores land in MenuConfig, in MENU_INIT's order.
 const MENU_INIT_FIELDS: [i64; 7] = [0x89, 0x1c, 0x24, 0x3c, 0x44, 0x4c, 0x5c];
+/// The fields `menu_layout` finds stored before the constructor's call of InitCommon().
+const MENU_LAYOUT_FIELDS: [i64; 3] = [0x8c, 0xc0, 0xc8];
 /// Chromium's item_horizontal_padding and check mark, which are left as they are.
 const ITEM_HORIZONTAL_PADDING: i32 = 8;
 const CHECK_SIZE: i32 = 16;
@@ -130,8 +132,9 @@ struct Patterns {
     /// register, the fields in the displacements.
     menu_init_this: Regex,
     /// What the constructor stores before it calls InitCommon(), which places the fields after
-    /// those: icon_label_spacing 12, footnote_vertical_margin 11, and corner_radius, from a call.
-    menu_layout: [(Regex, i64, i64); 3],
+    /// those: icon_label_spacing 12, or from a call as Chrome 159 has it, footnote_vertical_margin
+    /// 11, and corner_radius, from a call. Each field is found by any of its patterns.
+    menu_layout: [(Regex, i64, i64); 4],
     /// The same from a register, icon_label_spacing from a call.
     menu_layout_this: [Regex; 3],
     /// InitCommon() takes the menus' font from TypographyProvider::GetFont(CONTEXT_MENU,
@@ -198,6 +201,7 @@ impl Patterns {
                 (re(r"\xc7\x05(.{4})\x0c\x00{3}"), 0x8c, 4),
                 (re(r"\xc7\x05(.{4})\x0b\x00{3}"), 0xc0, 4),
                 (re(r"\x89\x05(.{4})"), 0xc8, 0),
+                (re(r"\x89\x05(.{4})"), 0x8c, 0),
             ],
             menu_layout_this: [
                 re(r"[\x89\xc7][\x80-\xbf]\x8c\x00{3}"),
@@ -722,10 +726,13 @@ fn patch_menus(patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
                     .iter()
                     .all(|layout| stored_from_register(at, layout))
             } else {
-                patterns
-                    .menu_layout
-                    .iter()
-                    .all(|layout| stored_before(at, layout))
+                MENU_LAYOUT_FIELDS.iter().all(|&field| {
+                    patterns
+                        .menu_layout
+                        .iter()
+                        .filter(|layout| layout.1 == field)
+                        .any(|layout| stored_before(at, layout))
+                })
             }
         })
         .collect();
@@ -1194,6 +1201,18 @@ mod tests {
             after[FONT + 4..MENU_CONSTRUCTOR],
             before[FONT + 4..MENU_CONSTRUCTOR]
         );
+    }
+
+    #[test]
+    fn sets_chrome_159s_menus_as_electron_44s() {
+        // Chrome 159's constructor stores icon_label_spacing from a call, not as 12.
+        let mut before = electron(true);
+        let mut code = store(MENU_CONSTRUCTOR, b"\x89\x05", 0x8c, b"");
+        code.resize(10, 0x90);
+        put(&mut before, MENU_CONSTRUCTOR, &code);
+        let after = changed(&before);
+        let call = MENU_CONSTRUCTOR + 26;
+        assert_eq!(after[call + 1..call + 5], rel(call + 5, linked(MENU_CAVE)));
     }
 
     #[test]

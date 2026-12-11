@@ -1,7 +1,7 @@
-//! Electron apps' window buttons and menus as Nekoland's, in each app as it starts: what to
-//! change in the app's executable is found once for each build of Electron (`patterns`), kept
-//! in the cache by its build ID, and made in the code the program has loaded, before Electron's
-//! own code runs; the file is left as it is.
+//! Electron apps' window buttons and menus, and Chromium browsers' menus, as Nekoland's, in each
+//! app as it starts: what to change in the app's executable is found once for each build of
+//! Electron (`patterns`), kept in the cache by its build ID, and made in the code the program has
+//! loaded, before Electron's own code runs; the file is left as it is.
 
 mod patterns;
 
@@ -73,10 +73,11 @@ unsafe extern "C" fn first(info: *mut DlPhdrInfo, _: usize, data: *mut c_void) -
     1
 }
 
-/// Only Electron's main process: not its renderers and helpers (`--type=`), nor Electron run
-/// as Node, and not Chromium's other browsers, which have no N-API of their own.
+/// Only the main process of Electron, or of a Chromium browser started by its wrapper script,
+/// which sets CHROME_WRAPPER beside the browser: not their renderers and helpers (`--type=`),
+/// nor Electron run as Node, nor the programs the wrapper runs before the browser.
 unsafe extern "C" fn init() {
-    let electron = super::find(c"napi_module_register").is_some()
+    let electron = (super::find(c"napi_module_register").is_some() || chrome())
         && std::env::var_os("ELECTRON_RUN_AS_NODE").is_none()
         && fs::read("/proc/self/cmdline").is_ok_and(|line| {
             !line
@@ -120,6 +121,14 @@ unsafe extern "C" fn init() {
     if let Err(error) = apply(&program, &plan) {
         eprintln!("nekoland: Electron left as it is: {error}");
     }
+}
+
+/// Whether this is the browser that CHROME_WRAPPER, its wrapper script, starts beside it.
+fn chrome() -> bool {
+    let Some(wrapper) = std::env::var_os("CHROME_WRAPPER") else {
+        return false;
+    };
+    fs::read_link("/proc/self/exe").is_ok_and(|exe| exe.parent() == Path::new(&wrapper).parent())
 }
 
 /// Finds the changes in the program's executable and keeps them, as lines of `address before
