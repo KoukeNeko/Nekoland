@@ -145,7 +145,7 @@ pub(crate) fn fill_sound_page(page: &adw::PreferencesPage, shown: &Rc<SoundPage>
         .filter(|device| device.class == "Audio/Sink" && device.name != MULTI_OUTPUT)
         .cloned()
         .collect();
-    let mut more = vec![rates_group()];
+    let mut more = vec![rates_group(&again)];
     if !cards.is_empty() {
         more.insert(0, profile_group(cards, shown));
     }
@@ -217,6 +217,15 @@ pub(crate) const MULTI_OUTPUT: &str = "nekoland_multi_output";
 
 pub(crate) fn pipewire_conf(name: &str) -> PathBuf {
     home().join(".config/pipewire/pipewire.conf.d").join(name)
+}
+
+pub(crate) fn wireplumber_conf(name: &str) -> PathBuf {
+    home().join(".config/wireplumber/wireplumber.conf.d").join(name)
+}
+
+/// Whether PipeWire's rate follows what plays, set by `rates_group`.
+pub(crate) fn following_rates() -> bool {
+    pipewire_conf("51-nekoland-rates.conf").exists()
 }
 
 /// Writes `text` to `path`, or removes it when `text` is None, gone already or not.
@@ -335,11 +344,13 @@ pub(crate) fn quoted(text: &str) -> String {
 }
 
 /// Sample rates PipeWire may run at, following what plays, instead of always its default;
-/// set at once, and kept for when PipeWire starts again.
-pub(crate) fn rates_group() -> adw::PreferencesGroup {
+/// set at once, and kept for when PipeWire starts again. While it follows, a rate chosen for
+/// a sound card, which would hold the card at it, is set aside by a rule after the card's own.
+pub(crate) fn rates_group(changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let group = group("");
     let path = pipewire_conf("51-nekoland-rates.conf");
-    let row = adw::SwitchRow::builder().title("取樣率跟隨播放內容").active(path.exists()).build();
+    let row = adw::SwitchRow::builder().title("取樣率跟隨播放內容").active(following_rates()).build();
+    let changed = changed.clone();
     row.connect_active_notify(move |row| {
         let rates: Vec<String> = COMMON_RATES.iter().map(u32::to_string).collect();
         let rates = format!("[ {} ]", rates.join(" "));
@@ -364,6 +375,19 @@ pub(crate) fn rates_group() -> adw::PreferencesGroup {
             format!("[ {rate} ]")
         };
         run("pw-metadata", &["-n", "settings", "0", "clock.allowed-rates", &rates]);
+        let unpin = wireplumber_conf("52-nekoland-rates.conf");
+        let rule = row.is_active().then(|| {
+            "# Written by Nekoland's Settings.\n\
+             monitor.alsa.rules = [\n  {\n    matches = [ { node.name = \"~alsa_.*\" } ]\n    \
+             actions = { update-props = { audio.rate = 0 } }\n  }\n]\n"
+                .to_string()
+        });
+        match write_or_remove(&unpin, rule) {
+            Ok(()) => run("systemctl", &["--user", "restart", "wireplumber"]),
+            Err(err) => eprintln!("{}: {err}", unpin.display()),
+        }
+        // The cards' rate rows are greyed out while it follows.
+        changed();
     });
     group.add(&row);
     group
@@ -484,7 +508,9 @@ pub(crate) fn add_format_rows(group: &adw::PreferencesGroup, device: AudioDevice
     // A card with both kinds of 24 bits is opened with the first.
     formats.dedup_by_key(|(_, label)| *label);
     let rates = device.rates.clone();
-    let chosen = Rc::new(RefCell::new((device.rate, device.format.clone())));
+    // While the rate follows what plays, PipeWire has the card at 0 and the rule keeps its own.
+    let rate = if following_rates() { chosen_rate(&device.name) } else { device.rate };
+    let chosen = Rc::new(RefCell::new((rate, device.format.clone())));
 
     let mut labels = vec!["自動".to_string()];
     labels.extend(rates.iter().map(|rate| format!("{} kHz", f64::from(*rate) / 1000.0)));
@@ -492,7 +518,8 @@ pub(crate) fn add_format_rows(group: &adw::PreferencesGroup, device: AudioDevice
     let rate_row = adw::ComboRow::builder()
         .title("取樣率")
         .model(&gtk::StringList::new(&labels))
-        .selected(rates.iter().position(|rate| *rate == device.rate).map_or(0, |at| at as u32 + 1))
+        .selected(rates.iter().position(|each| *each == rate).map_or(0, |at| at as u32 + 1))
+        .sensitive(!following_rates())
         .build();
     let name = device.name.clone();
     let rate_chosen = chosen.clone();
@@ -520,12 +547,22 @@ pub(crate) fn add_format_rows(group: &adw::PreferencesGroup, device: AudioDevice
     group.add(&depth_row);
 }
 
+pub(crate) fn device_rule(name: &str) -> PathBuf {
+    wireplumber_conf(&format!("51-nekoland-{}.conf", name.replace('/', "_")))
+}
+
+/// The rate `save_device_format` keeps for a sound card, 0 for none.
+pub(crate) fn chosen_rate(name: &str) -> u32 {
+    let rule = std::fs::read_to_string(device_rule(name)).unwrap_or_default();
+    rule.split_once("audio.rate = ")
+        .and_then(|(_, rest)| rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .unwrap_or(0)
+}
+
 /// Keeps the format a sound card is opened with as a WirePlumber rule of its own, none when
 /// both are left to PipeWire, and restarts WirePlumber, which reads its rules only then.
 pub(crate) fn save_device_format(name: &str, rate: u32, format: &str) {
-    let path = home()
-        .join(".config/wireplumber/wireplumber.conf.d")
-        .join(format!("51-nekoland-{}.conf", name.replace('/', "_")));
+    let path = device_rule(name);
     let mut props = Vec::new();
     if rate != 0 {
         props.push(format!("audio.rate = {rate}"));
