@@ -243,6 +243,9 @@ row:selected,
 treeview.view:selected,
 .view:selected,
 menuitem:hover,
+menu menuitem:hover,
+.menu menuitem:hover,
+.context-menu menuitem:hover,
 modelbutton:hover {
   background-color: @nekoland_ink;
   color: @nekoland_on_ink;
@@ -256,6 +259,20 @@ popover > .background {
   border: 1px solid @nekoland_line;
   border-radius: 10px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+
+/* A menu's own sheet is see-through, as GTK 4's menus are on the glass Nekoland lays under
+ * every popup: its tint is glass_opacity's default, kept to 60% in the dark. GTK 3's menus
+ * stand on their popup window's sheet all the same; Chromium's, which take their colour
+ * from here without one, show the glass. A separator is 4 in from the rows' sides and in
+ * a tint of the ink, as GTK 4's. */
+menu {
+  background-color: @nekoland_menu_glass;
+}
+menu separator {
+  margin-left: 4px;
+  margin-right: 4px;
+  background-color: alpha(@nekoland_ink, 0.12);
 }
 
 menuitem {

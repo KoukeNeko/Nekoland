@@ -12,6 +12,7 @@
 @define-color nekoland_on_ink #fbfaf8;
 @define-color nekoland_danger #c4372f;
 @define-color nekoland_on_danger #ffffff;
+@define-color nekoland_menu_glass alpha(@nekoland_sheet, 0.8);
 
 @define-color theme_bg_color @nekoland_paper;
 @define-color theme_fg_color @nekoland_ink;

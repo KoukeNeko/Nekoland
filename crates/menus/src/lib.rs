@@ -24,6 +24,8 @@ use std::sync::OnceLock;
 
 // Measures alone are taken from it: nothing else of the crate is linked in.
 use common::{menu_size, radius};
+#[cfg(target_arch = "x86_64")]
+mod chromium;
 mod opened;
 mod segments;
 
