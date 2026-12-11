@@ -55,6 +55,12 @@ pub struct Prefs {
     pub color: usize,
     /// 加入截圖 puts the new one under the picture rather than beside it.
     pub combine_below: bool,
+    /// The sound a recording takes: none, microphone, system, or both.
+    pub record_audio: String,
+    /// The video a recording is: h264 or hevc.
+    pub record_format: String,
+    /// The compositor rings each click in a recording.
+    pub record_clicks: bool,
     pub s3: S3,
 }
 
@@ -72,6 +78,9 @@ impl Default for Prefs {
             delay: 5,
             color: 0,
             combine_below: false,
+            record_audio: "none".into(),
+            record_format: "h264".into(),
+            record_clicks: false,
             s3: S3::default(),
         }
     }

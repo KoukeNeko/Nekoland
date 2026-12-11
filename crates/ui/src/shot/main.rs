@@ -3,7 +3,7 @@
 //!
 //! `nekoland-shot area|tools|window|scroll|ocr|full|repeat|clipboard|delay [N]|open FILE|edit|history|prefs|pin FILE`,
 //! `area-copy` and `full-copy` for the clipboard alone, and `record` or `record-area` to record
-//! the screen or an area of it, or stop recording. `area` and `window` are the Mac's ⇧⌘4,
+//! the screen or an area of it, or stop recording, and `record-pause` to pause or go on. `area` and `window` are the Mac's ⇧⌘4,
 //! taken as the button comes up; `tools` is its ⇧⌘5, with the strip of tools.
 
 use std::{
@@ -77,7 +77,8 @@ fn main() -> glib::ExitCode {
     if matches!(
         command.as_str(),
         "area" | "area-copy" | "tools" | "window" | "scroll" | "ocr" | "full" | "full-copy" | "record-area"
-    ) {
+    ) && !record::is_recording()
+    {
         overlay::grab_early();
     }
     // GTK's Vulkan takes some 200 ms longer to start than its OpenGL, before the screen to
@@ -148,13 +149,15 @@ fn run(app: &adw::Application, command: &str, rest: &[String]) {
     match command {
         "area" => choose(app, Mode::Area, Style::Quick { copy: false }, hold),
         "area-copy" => choose(app, Mode::Area, Style::Quick { copy: true }, hold),
+        // While recording, the strip's keys stop it, where the Mac's shows its stop button.
+        "tools" | "record" | "record-area" if record::is_recording() => record::stop(),
         "tools" => choose(app, Mode::Area, Style::Tools, hold),
         "window" => choose(app, Mode::Window, Style::Quick { copy: false }, hold),
         "scroll" => choose(app, Mode::Scroll, Style::Tools, hold),
         "ocr" => choose(app, Mode::Ocr, Style::Tools, hold),
-        "record" | "record-area" if record::is_recording() => record::stop(),
         "record" => record::start(None),
         "record-stop" => record::stop(),
+        "record-pause" => record::pause(),
         "record-area" => choose(app, Mode::Record, Style::Tools, hold),
         "full" => match overlay::freeze() {
             Ok(frozen) => taken(app, (*frozen.img).clone(), frozen.scale()),
@@ -242,6 +245,20 @@ fn choose(app: &adw::Application, mode: Mode, style: Style, hold: Hold) {
             }
             Choice::Full => taken(app, (*shown.img).clone(), shown.scale()),
             Choice::Delay(seconds) => countdown(app, seconds, hold.clone()),
+            Choice::RecordLater(seconds, area) => {
+                output::notify(
+                    &format!("{seconds} 秒後開始錄影"),
+                    "",
+                    None,
+                    (seconds * 1000).saturating_sub(700).max(800) as i32,
+                    None,
+                );
+                let hold = hold.clone();
+                glib::timeout_add_local_once(Duration::from_secs(seconds.into()), move || {
+                    record::start(Some(area));
+                    drop(hold);
+                });
+            }
             Choice::Repeat => repeat(app, hold.clone()),
             Choice::Clipboard => from_clipboard(app),
             Choice::Cancel => {}

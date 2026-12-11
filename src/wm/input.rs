@@ -395,6 +395,9 @@ impl Nekoland {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
+        if ButtonState::Pressed == button_state && !locked {
+            self.show_click(pointer.current_location());
+        }
 
         if locked {
             self.focus_lock();

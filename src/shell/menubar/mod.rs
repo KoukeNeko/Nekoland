@@ -75,38 +75,62 @@ pub(crate) const MENU_RADIUS: i32 = crate::radius::MENU;
 pub(crate) const GAP_BELOW_BAR: i32 = 4;
 const MAX_SEARCH_RESULTS: usize = 14;
 /// How often the screen recorder's file is looked at.
-const RECORDING_POLL: Duration = Duration::from_secs(3);
+const RECORDING_POLL: Duration = Duration::from_secs(1);
 /// How long to wait before restarting a menu bar worker that exited unexpectedly.
 const WORKER_RETRY: Duration = Duration::from_secs(5);
 
+/// What 截圖's recording file says.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct RecordingState {
+    on: bool,
+    paused: bool,
+    /// Whether clicks are shown in it.
+    clicks: bool,
+    /// Whether it takes sound.
+    sound: bool,
+}
+
 #[derive(Default)]
 struct RecordingWatcher {
-    updates: Option<Receiver<bool>>,
+    updates: Option<Receiver<RecordingState>>,
     retry_after: Option<Instant>,
 }
 
 impl RecordingWatcher {
-    fn is_recording() -> bool {
-        // The file names the recorder's process first; one that ended leaves the file behind.
-        std::env::var_os("XDG_RUNTIME_DIR")
+    fn state() -> RecordingState {
+        let Some(text) = std::env::var_os("XDG_RUNTIME_DIR")
             .and_then(|dir| std::fs::read_to_string(std::path::Path::new(&dir).join(RECORDING_FILE)).ok())
-            .and_then(|text| text.lines().next()?.trim().parse::<u32>().ok())
-            .is_some_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists())
+        else {
+            return RecordingState::default();
+        };
+        // The file names the recorder's process first, or that it is paused; one that ended
+        // leaves the file behind.
+        let first = text.lines().next().unwrap_or_default().trim();
+        let paused = first == "paused";
+        let alive = first
+            .parse::<u32>()
+            .is_ok_and(|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+        RecordingState {
+            on: paused || alive,
+            paused,
+            clicks: text.lines().any(|line| line == "clicks"),
+            sound: text.lines().any(|line| line.starts_with("arg\t--audio=")),
+        }
     }
 
-    fn spawn() -> Option<Receiver<bool>> {
+    fn spawn() -> Option<Receiver<RecordingState>> {
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
             .name("nekoland-rec".into())
             .spawn(move || {
                 let mut prev = None;
                 loop {
-                    let current = Self::is_recording();
+                    let current = Self::state();
                     if prev != Some(current) {
                         if tx.send(current).is_err() {
                             break;
                         }
-                        if prev.is_some() || current {
+                        if prev.is_some() || current.on {
                             crate::text::redraw_soon();
                         }
                         prev = Some(current);
@@ -306,6 +330,8 @@ enum Source {
     Control,
     /// The button that stops 截圖's recording, while it records.
     Recording,
+    /// The button that pauses 截圖's recording, or goes on with it.
+    RecordingPause,
     /// The island: the capsule while a program uses the camera, the microphone, the screen
     /// or the keyboard and mouse, whose list says which.
     Island,
@@ -453,6 +479,11 @@ pub struct MenuBar {
     pub(crate) items_revision: u64,
     /// Whether 截圖 is recording the screen.
     pub(crate) recording: bool,
+    pub(crate) recording_paused: bool,
+    /// Whether the recording shows clicks.
+    pub(crate) recording_clicks: bool,
+    /// Whether the recording takes sound.
+    pub(crate) recording_sound: bool,
     pub(crate) sound: Option<Volume>,
     /// The sound as the server last told it, which the default output's volume above is of.
     pub(crate) mixer: Option<crate::sound::Mixer>,
@@ -532,6 +563,9 @@ impl Default for MenuBar {
             items: Vec::new(),
             items_revision: 0,
             recording: false,
+            recording_paused: false,
+            recording_clicks: false,
+            recording_sound: false,
             sound: None,
             mixer: None,
             in_use: Default::default(),

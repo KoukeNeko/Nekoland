@@ -2448,6 +2448,23 @@ fn screenshot_page() -> adw::PreferencesPage {
     });
     files.add(&folder);
     page.add(&files);
+    let recording = group("錄影");
+    const FORMATS: [&str; 2] = ["h264", "hevc"];
+    let current = shot_prefs::Prefs::load().record_format;
+    let format = adw::ComboRow::builder()
+        .title("格式")
+        .model(&gtk::StringList::new(&["H.264", "HEVC"]))
+        .selected(FORMATS.iter().position(|name| *name == current).unwrap_or(0) as u32)
+        .build();
+    format.connect_selected_notify(|row| {
+        if let Some(name) = FORMATS.get(row.selected() as usize) {
+            let mut prefs = shot_prefs::Prefs::load();
+            prefs.record_format = name.to_string();
+            prefs.save();
+        }
+    });
+    recording.add(&format);
+    page.add(&recording);
     page
 }
 

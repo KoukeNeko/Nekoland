@@ -820,6 +820,7 @@ mod tests {
         assert_eq!(found("Super+C"), None);
         assert_eq!(found("Super+Left"), Some("snap-left"));
         assert_eq!(found("Shift+Super+4"), Some("shot-area"));
+        assert_eq!(found("Shift+Super+5"), Some("shot-tools"));
     }
 
     #[test]

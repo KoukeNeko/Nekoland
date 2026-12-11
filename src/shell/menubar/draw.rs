@@ -557,10 +557,23 @@ impl MenuBar {
     pub(super) fn status_icons(&self, config: &config::Config) -> Vec<Icon> {
         let mut icons: Vec<Icon> = Vec::new();
         if self.recording {
+            let pause = if self.recording_paused {
+                "media-record-symbolic"
+            } else {
+                "media-playback-pause-symbolic"
+            };
+            // Placed from the right: stop, and pause left of it.
             icons.push((
                 Source::Recording,
                 "recording".into(),
                 "media-playback-stop-symbolic".into(),
+                String::new(),
+                None,
+            ));
+            icons.push((
+                Source::RecordingPause,
+                "recording-pause".into(),
+                pause.into(),
                 String::new(),
                 None,
             ));

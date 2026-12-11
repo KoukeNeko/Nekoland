@@ -779,6 +779,11 @@ impl Nekoland {
                 config::spawn("nekoland-shot record-stop");
                 return;
             }
+            Source::RecordingPause => {
+                self.close_menu();
+                config::spawn("nekoland-shot record-pause");
+                return;
+            }
             _ => {}
         }
         if source.opens_notifications() {

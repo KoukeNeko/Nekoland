@@ -124,7 +124,19 @@ impl MenuBar {
     pub(crate) fn island_uses(&self) -> InUse {
         let recording = self.mixer.as_ref().is_some_and(|mixer| !mixer.recorders.is_empty());
         let found = self.users.iter().fold(self.in_use, |all, user| all.or(user.uses));
-        found.or(InUse { microphone: recording, ..InUse::default() })
+        // 截圖's recording shows while paused too, as the Mac's does, and the bar's buttons
+        // beside the capsule stay where they were.
+        let ours = InUse {
+            screen: self.recording,
+            microphone: self.recording && self.recording_sound,
+            ..InUse::default()
+        };
+        found
+            .or(InUse {
+                microphone: recording,
+                ..InUse::default()
+            })
+            .or(ours)
     }
 
     /// The capsule's width a step nearer what is in use asks, as the bar is drawn.

@@ -50,6 +50,8 @@ pub enum Choice {
     Window(usize, bool),
     Full,
     Delay(u32),
+    /// An area, in points, to record after so many seconds.
+    RecordLater(u32, (f64, f64, f64, f64)),
     Repeat,
     Clipboard,
     Cancel,
@@ -364,6 +366,63 @@ fn save_menu() -> gtk::MenuButton {
     button
 }
 
+/// A recording's options, as the Mac's 選項 has them: the sound it takes, and whether clicks
+/// show in it.
+fn record_menu() -> gtk::MenuButton {
+    use super::prefs::Prefs;
+    let prefs = Prefs::load();
+    let current = prefs.record_audio;
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    // Its 無 says no sound only under this.
+    list.append(
+        &gtk::Label::builder()
+            .label("聲音")
+            .xalign(0.0)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    let mut first: Option<gtk::CheckButton> = None;
+    for (label, audio) in [
+        ("無", "none"),
+        ("麥克風", "microphone"),
+        ("系統聲音", "system"),
+        ("系統聲音與麥克風", "both"),
+    ] {
+        let item = gtk::CheckButton::builder()
+            .label(label)
+            .active(audio == current)
+            .build();
+        item.set_group(first.as_ref());
+        first.get_or_insert_with(|| item.clone());
+        item.connect_toggled(move |item| {
+            if item.is_active() {
+                let mut prefs = Prefs::load();
+                prefs.record_audio = audio.to_string();
+                prefs.save();
+            }
+        });
+        list.append(&item);
+    }
+    list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let clicks = gtk::CheckButton::builder()
+        .label("顯示滑鼠點按")
+        .active(prefs.record_clicks)
+        .build();
+    clicks.connect_toggled(|clicks| {
+        let mut prefs = Prefs::load();
+        prefs.record_clicks = clicks.is_active();
+        prefs.save();
+    });
+    list.append(&clicks);
+    let button = gtk::MenuButton::builder()
+        .icon_name("audio-input-microphone-symbolic")
+        .tooltip_text("錄影選項")
+        .css_classes(["flat"])
+        .build();
+    button.set_popover(Some(&gtk::Popover::builder().child(&list).build()));
+    button
+}
+
 /// Shows the screen to choose from; `done` is told what was chosen once, as the window goes.
 pub fn choose(
     app: &gtk::Application,
@@ -431,7 +490,7 @@ pub fn choose(
     strip.add_css_class("shot-strip");
     strip.set_visible(!quick);
     let mode_buttons = mode_buttons(&strip, &state, &area, &take, mode);
-    strip_tools(&strip, &state, &frozen, &finish, &take);
+    strip_tools(&strip, &state, &frozen, &finish, &take, &mode_buttons);
 
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&area));
@@ -513,6 +572,7 @@ fn strip_tools(
     frozen: &Rc<Frozen>,
     finish: &Rc<dyn Fn(Choice)>,
     take: &gtk::Button,
+    mode_buttons: &RefCell<Vec<(Mode, gtk::ToggleButton)>>,
 ) {
     let tool = |icon: &str, tip: &str| {
         gtk::Button::builder()
@@ -545,11 +605,33 @@ fn strip_tools(
             .css_classes(["flat"])
             .build();
         let finish = finish.clone();
-        item.connect_clicked(move |_| finish(Choice::Delay(seconds)));
+        let state = state.clone();
+        let frozen = frozen.clone();
+        item.connect_clicked(move |_| {
+            let s = state.borrow();
+            // Recording, the area chosen, or the whole screen, is recorded once the time is up.
+            let area = s.sel.unwrap_or((0.0, 0.0, frozen.size.0, frozen.size.1));
+            let choice = if s.mode == Mode::Record {
+                Choice::RecordLater(seconds, area)
+            } else {
+                Choice::Delay(seconds)
+            };
+            drop(s);
+            finish(choice);
+        });
         delay_box.append(&item);
     }
     delay_button.set_popover(Some(&gtk::Popover::builder().child(&delay_box).build()));
     strip.append(&delay_button);
+    let audio = record_menu();
+    // Shown while the mode records, as the Mac's 選項 changes with it.
+    for (_, button) in mode_buttons.borrow().iter().filter(|(m, _)| *m == Mode::Record) {
+        button
+            .bind_property("active", &audio, "visible")
+            .sync_create()
+            .build();
+    }
+    strip.append(&audio);
     strip.append(&save_menu());
     let repeat = tool("media-playlist-repeat-symbolic", "重複上次區域");
     {

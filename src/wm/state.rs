@@ -189,6 +189,7 @@ pub struct Nekoland {
     frame_started: std::time::Instant,
     shell_guard: ShellGuard,
     pub identify: crate::identify::Identify,
+    pub clicks: crate::clicks::Clicks,
     pub workspaces: Workspaces,
     /// Names and icons of applications, for the overview.
     pub apps: Apps,
@@ -372,6 +373,7 @@ impl Nekoland {
             frame_started: std::time::Instant::now(),
             shell_guard: ShellGuard::default(),
             identify: Default::default(),
+            clicks: Default::default(),
             workspaces: Workspaces::new(),
             apps: Apps::default(),
             super_tap: false,

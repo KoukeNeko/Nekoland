@@ -11,7 +11,7 @@ mod wm;
 
 pub(crate) use backend::{cursor, evdev, headless, icc, lighting, night, udev, uevent, winit};
 pub(crate) use protocols::{agent, handlers, image_capture, ipc, lock, login, screencopy};
-pub(crate) use render::{fps, frame, glass, identify, kept, motion, rounded, sprite, text};
+pub(crate) use render::{clicks, fps, frame, glass, identify, kept, motion, rounded, sprite, text};
 pub(crate) use shell::{
     agenda, appgrid, clockbar, clockmenu, control, desktop, dock, fileinfo, hover, island,
     lyric_sources, lyrics, media, menubar, notices, notification_center, overview, stacks, stats,

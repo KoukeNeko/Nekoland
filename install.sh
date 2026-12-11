@@ -36,7 +36,7 @@ build_packages="build-essential pkg-config clang libclang-dev git curl ca-certif
 # window of their own say what they are doing with, and WordNet, which the launcher defines
 # English words from.
 run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-drivers
-    libseat1 libinput10 xwayland xsettingsd swaylock swaybg foot grim
+    libseat1 libinput10 xwayland xsettingsd swaylock swaybg foot grim wf-recorder
     wl-clipboard xclip dbus-user-session dconf-gsettings-backend gsettings-desktop-schemas
     xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr
     network-manager wpasupplicant network-manager-openvpn openvpn bluez cups locales rsync

@@ -1,3 +1,4 @@
+pub mod clicks;
 pub mod fps;
 pub mod frame;
 pub mod glass;

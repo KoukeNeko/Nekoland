@@ -268,6 +268,7 @@ fn desktop_scene(
     under.extend(windows_on_glass(state, renderer, output, glass.as_deref_mut(), &posed, backdrop));
     let mut overlays = state.fps_overlays();
     overlays.extend(state.identify_overlays());
+    overlays.extend(state.click_overlays());
     overlays.extend(state.hover_overlays());
     overlays.extend(state.menu_bar_overlays());
     overlays.extend(state.notice_overlays());

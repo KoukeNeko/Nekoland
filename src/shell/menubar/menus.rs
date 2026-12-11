@@ -118,9 +118,12 @@ impl MenuBar {
         if let Some(updates) = self.recording_watch.updates.as_ref() {
             loop {
                 match updates.try_recv() {
-                    Ok(recording) => {
-                        if recording != self.recording {
-                            self.recording = recording;
+                    Ok(state) => {
+                        self.recording_clicks = state.clicks;
+                        self.recording_sound = state.sound;
+                        if (state.on, state.paused) != (self.recording, self.recording_paused) {
+                            self.recording = state.on;
+                            self.recording_paused = state.paused;
                             self.items_revision += 1;
                         }
                     }
@@ -308,6 +311,7 @@ impl Nekoland {
             | Source::Notifications
             | Source::Clock
             | Source::Recording
+            | Source::RecordingPause
             | Source::Stats(_) => Vec::new(),
         }
     }

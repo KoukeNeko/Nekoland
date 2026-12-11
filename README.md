@@ -724,7 +724,9 @@ display is connected. A time without input can also turn the displays off, until
 input, and put the computer to sleep, locked as it wakes.
 
 Screenshots and screen sharing go through `wlr-screencopy` and `ext-image-copy-capture`:
-`grim` takes pictures, of a display or of one window, and `xdg-desktop-portal-wlr`, which
+`grim` takes pictures, of a display or of one window, `wf-recorder` records videos, in H.264
+or HEVC on the GPU, with the system's sound, the microphone or both, paused in parts that
+`ffmpeg` joins, and `xdg-desktop-portal-wlr`, which
 `data/system/nekoland-portals.conf` picks, shares a display or a window for programs that ask
 the portal, such as browsers and Discord. What to share is chosen in
 `nekoland-screenshare`, a window of thumbnails of the windows and the displays; windows
