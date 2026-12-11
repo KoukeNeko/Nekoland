@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+
+uuid=@NTFS_UUID@
+device_link=/dev/disk/by-uuid/$uuid
+
+udevadm wait --timeout=8 "$device_link"
+device=$(readlink -e "$device_link")
+if [ "$(blkid -p -s UUID -o value "$device")" != "$uuid" ] ||
+   [ "$(blkid -p -s TYPE -o value "$device")" != ntfs ]; then
+    printf 'Expected the Data NTFS volume at %s.\n' "$device_link" >&2
+    exit 1
+fi
+
+if findmnt --source "$device" >/dev/null; then
+    printf 'Data is already mounted.\n' >&2
+    exit 1
+fi
+
+if volume_info=$(ntfsinfo -m "$device" 2>&1); then
+    printf 'Data dirty flag is clear. No repair needed.\n'
+    exit 0
+fi
+
+printf '%s\n' "$volume_info" >&2
+case $volume_info in
+    *'Volume is scheduled for check.'*|*"\$MFTMirr does not match \$MFT"*) ;;
+    *) exit 1 ;;
+esac
+
+probe_status=0
+ntfs-3g.probe --readwrite "$device" || probe_status=$?
+case $probe_status in
+    0|13|15) ;;
+    14)
+        printf 'Data is hibernated. Resume Windows and shut it down before repair.\n' >&2
+        exit 1
+        ;;
+    *)
+        printf 'Data probe failed with status %s.\n' "$probe_status" >&2
+        exit 1
+        ;;
+esac
+
+ntfsfix --clear-dirty "$device"
+ntfsinfo -m "$device" >/dev/null
+printf 'Data dirty flag cleared and verified.\n'

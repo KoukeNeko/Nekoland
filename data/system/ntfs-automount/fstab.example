@@ -1,0 +1,1 @@
+UUID=@NTFS_UUID@ /mnt/Data ntfs-3g noauto,nofail,rw,norecover,uid=@UID@,gid=@GID@,umask=077,nodev,nosuid,windows_names,x-gvfs-show,x-systemd.after=udisks2.service 0 0

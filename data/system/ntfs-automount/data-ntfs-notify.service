@@ -1,0 +1,14 @@
+[Unit]
+Description=Notify the desktop of the Data mount result
+PartOf=graphical-session.target
+StartLimitIntervalSec=30s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/data-ntfs-notify
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=graphical-session.target

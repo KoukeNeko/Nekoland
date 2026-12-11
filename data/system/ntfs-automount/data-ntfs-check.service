@@ -1,0 +1,7 @@
+[Unit]
+Description=Check and clear the Data NTFS dirty flag when needed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/data-ntfs-check
+TimeoutStartSec=25s

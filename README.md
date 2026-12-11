@@ -1018,7 +1018,8 @@ thumbnails from Files' cache, made with `pdftoppm` and `ffmpeg` when missing. It
 `org.freedesktop.FileManager1` when Nautilus does not hold it, so 在檔案中顯示 comes to it;
 `install.sh` installs `data/services/org.freedesktop.FileManager1.service` and
 `data/applications/io.github.koukeneko.Nekoland.Files.desktop`. It remembers the view, the preview, hidden
-files and the icon size in `~/.config/nekoland/files.ini`.
+files and the icon size in `~/.config/nekoland/files.ini`. A fixed NTFS data volume needed before login can use the optional
+[UDisks2 boot mount](data/system/ntfs-automount/README.md).
 
 `nekoland-tasks`, from `crates/ui/`, is the task manager, in five pages chosen in the header bar, or
 at the bottom of a narrow window. 處理程序 has meters across the top, the CPU, memory, disks,

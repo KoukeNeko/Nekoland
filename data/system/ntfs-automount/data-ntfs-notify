@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+if findmnt --source /dev/disk/by-uuid/@NTFS_UUID@ \
+           --mountpoint /mnt/Data --options rw --noheadings >/dev/null; then
+    exec notify-send --print-id --app-name=Data --icon=drive-harddisk \
+        'Data 已掛載' 'NTFS 檢查已完成。可在 /mnt/Data 讀寫檔案。'
+fi
+
+exec notify-send --print-id --app-name=Data --icon=dialog-warning --urgency=critical \
+    'Data 未掛載' '請查看 data-ntfs-check.service 和 data-udisks-mount.service 的系統日誌。'

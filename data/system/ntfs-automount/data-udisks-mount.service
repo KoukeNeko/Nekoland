@@ -1,0 +1,15 @@
+[Unit]
+Description=Mount the Data NTFS volume through UDisks2
+Requires=data-ntfs-check.service udisks2.service
+After=data-ntfs-check.service udisks2.service
+Before=systemd-user-sessions.service
+JobTimeoutSec=45s
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/udisksctl mount --block-device /dev/disk/by-uuid/@NTFS_UUID@ --no-user-interaction
+ExecStartPost=/usr/bin/findmnt --source /dev/disk/by-uuid/@NTFS_UUID@ --mountpoint /mnt/Data --options rw --noheadings --output TARGET
+TimeoutStartSec=15s
+
+[Install]
+WantedBy=multi-user.target
