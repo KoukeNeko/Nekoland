@@ -57,3 +57,8 @@ systemctl disable getty@tty1.service >/dev/null 2>&1 || true
 systemctl daemon-reload
 # As the display manager, which another one installed would have been.
 systemctl enable --force greetd.service >/dev/null
+# greetd's unit is only display-manager.service's alias, which graphical.target alone pulls in:
+# a computer that boots to multi-user.target, as Ubuntu Server does, would start no login
+# window, and with getty off the first console would stay black. It boots to graphical.target
+# then, which is multi-user.target with the display manager, as a desktop's install sets.
+[ "$(systemctl get-default)" = graphical.target ] || systemctl set-default graphical.target >/dev/null 2>&1
