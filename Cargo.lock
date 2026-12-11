@@ -3377,6 +3377,7 @@ name = "nekoland-menus"
 version = "0.1.0"
 dependencies = [
  "nekoland-common",
+ "regex",
 ]
 
 [[package]]

@@ -13,3 +13,4 @@ workspace = true
 
 [dependencies]
 nekoland-common = { path = "../common", default-features = false }
+regex = "1"

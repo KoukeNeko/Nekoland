@@ -10,6 +10,8 @@
 //! beside it when it gets its menu. A class `notify` also makes GLib announce changes no
 //! program is listening for, which it otherwise leaves out.
 //!
+//! Electron's window buttons and menus are made Nekoland's too; see `electron` and `chromium`.
+//!
 //! It also gives a row of buttons that chooses one of a few a pill that slides to the
 //! chosen one; see `segments`. And a button a popover was opened from looks chosen while
 //! the popover shows; see `opened`.
@@ -26,6 +28,8 @@ use std::sync::OnceLock;
 use common::{menu_size, radius};
 #[cfg(target_arch = "x86_64")]
 mod chromium;
+#[cfg(target_arch = "x86_64")]
+mod electron;
 mod opened;
 mod segments;
 

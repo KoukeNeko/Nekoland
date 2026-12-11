@@ -211,7 +211,8 @@ for size in 16 24 32; do
     sudo install -Dm 644 -t "/usr/local/share/icons/hicolor/${size}x$size/apps" "$src"/data/themes/icons/Nekoland/small/apps/*.svg
 done
 sudo install -m 755 "$src/data/programs/conform-icons.py" /usr/local/bin/nekoland-conform-icons
-sudo install -m 755 "$src/data/programs/conform-electron.py" /usr/local/bin/nekoland-conform-electron
+# Electron apps are set as Nekoland's by libnekoland_menus.so as they start, not on disk.
+sudo rm -f /usr/local/bin/nekoland-conform-electron
 sudo install -m 755 "$src/data/programs/hand-over-network.sh" /usr/local/bin/nekoland-hand-over-network
 # KoukeDrop's AirDrop engine, which runs owly, and owly as its own packages lay it out, in /usr:
 # owlyd, the service that lends the Wi-Fi card's AWDL link to whoever sits at the computer,

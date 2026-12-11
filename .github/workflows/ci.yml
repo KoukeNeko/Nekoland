@@ -61,7 +61,6 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          python3 data/programs/test_conform_electron.py
           python3 data/programs/koukedrop-engine.py --self-test
           cargo test --locked --manifest-path crates/quickshare/Cargo.toml
           # owly's own tests, which Nekoland's changes to it have to keep passing; not its
