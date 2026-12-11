@@ -885,6 +885,8 @@ mod tests {
         }
         let flat = doc.flatten(false);
         assert_eq!((flat.w, flat.h), (40, 40));
-        assert_ne!(flat.rgba(10, 20), [255, 255, 255, 255]);
+        // Inside the first disc, above its number, which covers the middle in white.
+        let [r, g, ..] = flat.rgba(10, 6);
+        assert!(r > 200 && g < 80, "{:?}", flat.rgba(10, 6));
     }
 }
