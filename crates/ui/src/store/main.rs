@@ -161,8 +161,6 @@ flowbox.store-grid > flowboxchild { padding: 0; }
 row.store-choice { min-height: 56px; }
 row.store-choice.picked { background: @window_fg_color; color: @window_bg_color; }
 row.store-choice.picked .store-chip { border-color: alpha(currentColor, .3); }
-/* The choice's install: a pill at a button's height, where libadwaita's pill is taller. */
-button.store-choice-go { padding: 5px 22px; border-radius: 999px; }
 ";
 
 /// How the 瀏覽器 page's banner fans its icons: how big, how far apart, how much each tilts

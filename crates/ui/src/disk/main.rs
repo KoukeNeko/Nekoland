@@ -91,7 +91,7 @@ struct Window {
     whole_scan: gtk::CheckButton,
     kind_filter: gtk::DropDown,
     size_filter: gtk::DropDown,
-    sort_buttons: Vec<(Sort, gtk::Button)>,
+    sort_buttons: Vec<(Sort, gtk::ToggleButton)>,
     inspector: gtk::Box,
     menu: gtk::PopoverMenu,
     tree: RefCell<Option<Tree>>,
@@ -102,7 +102,6 @@ struct Window {
     forward_trail: RefCell<Vec<usize>>,
     hovered: Cell<Option<Item>>,
     chosen: Cell<Option<usize>>,
-    sort: Cell<Sort>,
     listed: RefCell<Vec<usize>>,
     /// The chart's shapes, and what they were laid out for: the tree's version, the folder,
     /// the size and the kind of chart.
@@ -197,7 +196,6 @@ impl Window {
             forward_trail: RefCell::new(Vec::new()),
             hovered: Cell::new(None),
             chosen: Cell::new(None),
-            sort: Cell::new(Sort::Size),
             listed: RefCell::new(Vec::new()),
             wedges: RefCell::new(Vec::new()),
             tiles: RefCell::new(Vec::new()),
@@ -211,7 +209,6 @@ impl Window {
         win.add_actions();
         win.fill_places();
         win.fill_recent();
-        win.show_sort();
         win.window.present();
         win
     }
@@ -283,12 +280,10 @@ impl Window {
         let weak = Rc::downgrade(self);
         let me = move || weak.upgrade();
 
-        for (sort, button) in &self.sort_buttons {
-            let (found, sort) = (me.clone(), *sort);
-            button.connect_clicked(move |_| {
-                if let Some(win) = found() {
-                    win.sort.set(sort);
-                    win.show_sort();
+        for (_, button) in &self.sort_buttons {
+            let found = me.clone();
+            button.connect_toggled(move |button| {
+                if let Some(win) = found().filter(|_| button.is_active()) {
                     win.fill_list();
                 }
             });
@@ -796,16 +791,6 @@ impl Window {
         }
     }
 
-    fn show_sort(&self) {
-        for (sort, button) in &self.sort_buttons {
-            if *sort == self.sort.get() {
-                button.add_css_class("dk-sorted");
-            } else {
-                button.remove_css_class("dk-sorted");
-            }
-        }
-    }
-
     /// What is in the folder shown, or what the search found, filtered and sorted.
     fn fill_list(&self) {
         self.list.remove_all();
@@ -828,7 +813,8 @@ impl Window {
             let node = &tree.nodes[*id];
             node.size >= at_least && kind.is_none_or(|kind| node.kind == kind)
         });
-        match self.sort.get() {
+        let sort = self.sort_buttons.iter().find(|(_, button)| button.is_active()).map(|(sort, _)| *sort);
+        match sort.unwrap_or(Sort::Size) {
             Sort::Size => {}
             Sort::Name => items.sort_by_cached_key(|id| tree.nodes[*id].name.to_lowercase()),
             Sort::Modified => items.sort_by_key(|id| std::cmp::Reverse(tree.nodes[*id].modified)),
@@ -1375,17 +1361,21 @@ fn side_panel(
     (kind_filter, size_filter): (&gtk::DropDown, &gtk::DropDown),
     list: &gtk::ListBox,
     inspector: &gtk::Box,
-) -> (gtk::Box, Vec<(Sort, gtk::Button)>) {
+) -> (gtk::Box, Vec<(Sort, gtk::ToggleButton)>) {
     let filters = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).margin_top(8).build();
     filters.append(search);
     filters.append(whole_scan);
     let filters_two = gtk::Box::builder().spacing(6).margin_start(8).margin_end(8).build();
     filters_two.append(kind_filter);
     filters_two.append(size_filter);
-    let columns = gtk::Box::builder().margin_start(8).margin_end(8).css_classes(["dk-columns"]).build();
+    let columns = gtk::Box::builder().margin_start(8).margin_end(8).css_classes(["linked"]).build();
     let mut sort_buttons = Vec::new();
     for (sort, title, grow) in [(Sort::Name, "名稱", true), (Sort::Modified, "修改日期", false), (Sort::Size, "大小", false)] {
-        let button = gtk::Button::builder().label(title).hexpand(grow).css_classes(["flat", "dk-column"]).build();
+        let button = gtk::ToggleButton::builder().label(title).hexpand(grow).build();
+        if let Some((_, first)) = sort_buttons.first() {
+            button.set_group(Some(first));
+        }
+        button.set_active(sort == Sort::Size);
         if let Some(label) = button.child().and_downcast::<gtk::Label>() {
             label.set_xalign(if grow { 0.0 } else { 1.0 });
         }
@@ -1532,9 +1522,6 @@ fn show_in_files(path: &Path) {
 
 fn css() -> &'static str {
     "
-.dk-columns { font-size: 12px; border-bottom: 1px solid var(--border-color); }
-.dk-column { padding: 2px 6px; min-height: 20px; font-weight: 400; }
-.dk-sorted { font-weight: 600; }
 .dk-list { background: none; }
 .dk-line { padding: 3px 8px; min-height: 26px; }
 .dk-bar { min-height: 3px; }

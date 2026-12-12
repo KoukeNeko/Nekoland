@@ -44,13 +44,10 @@ const CSS: &str = "
 .koukedrop-status.sent { color: @success_color; }
 .koukedrop-status.failed { color: @error_color; }
 .koukedrop-status.pin { color: mix(#2f8cf6, currentColor, .3); background: alpha(#2f8cf6, .14); border-radius: 999px; padding: 1px 8px; font-weight: 700; }
-.koukedrop-link { color: mix(#2f8cf6, currentColor, .3); font-size: 12px; font-weight: 600; padding: 2px 8px; min-height: 0; }
-.koukedrop-action { font-weight: 500; }
 .koukedrop-blurb { color: alpha(currentColor, .72); }
 .koukedrop-hint { font-size: 12px; color: alpha(currentColor, .62); }
 .koukedrop-section { font-size: 12px; font-weight: 600; color: alpha(currentColor, .62); }
 .koukedrop-thumb { border-radius: 8px; }
-.koukedrop-choice { padding: 2px 8px; font-weight: 600; }
 ";
 
 pub fn load_style() {
@@ -503,7 +500,7 @@ fn searching() -> gtk::Box {
         .justify(gtk::Justification::Center)
         .max_width_chars(48)
         .build();
-    let settings = gtk::Button::builder().label("找不到？檢查 KoukeDrop 設定").css_classes(["flat", "koukedrop-link"]).halign(gtk::Align::Center).build();
+    let settings = gtk::Button::builder().label("找不到？檢查 KoukeDrop 設定").halign(gtk::Align::Center).build();
     settings.connect_clicked(|_| open_settings());
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).valign(gtk::Align::Center).vexpand(true).build();
     column.append(&mark);
@@ -523,7 +520,7 @@ fn open_settings() {
 /// A line on what the radios can reach, with a way to Settings, where not everything is there.
 fn radio_hint() -> (gtk::Box, gtk::Label) {
     let label = gtk::Label::builder().css_classes(["koukedrop-hint"]).wrap(true).justify(gtk::Justification::Center).max_width_chars(48).build();
-    let settings = gtk::Button::builder().label("設定…").css_classes(["flat", "koukedrop-choice"]).build();
+    let settings = gtk::Button::with_label("設定…");
     settings.connect_clicked(|_| open_settings());
     let row = gtk::Box::builder().spacing(4).halign(gtk::Align::Center).build();
     row.append(&label);
@@ -544,7 +541,7 @@ fn discover_control(shared: &Rc<Shared>) -> (gtk::Box, gtk::MenuButton) {
     let label = gtk::Label::builder().label("允許下列對象探索我：").css_classes(["koukedrop-blurb"]).build();
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let popover = gtk::Popover::builder().child(&menu).build();
-    let button = gtk::MenuButton::builder().popover(&popover).css_classes(["flat", "koukedrop-choice"]).build();
+    let button = gtk::MenuButton::builder().popover(&popover).css_classes(["flat"]).build();
     for (title, on) in [("關閉", false), ("所有人（10 分鐘）", true)] {
         let item = gtk::Button::builder().label(title).css_classes(["flat"]).build();
         if let Some(child) = item.child() {
@@ -754,7 +751,7 @@ fn sheet_actions(shared: &Rc<Shared>, files: &[String]) -> gtk::Box {
         ("view-more-horizontal-symbolic", "其他 App", "用其他 App 開啟"),
     ] {
         let content = adw::ButtonContent::builder().icon_name(icon).label(label).build();
-        let button = gtk::Button::builder().child(&content).tooltip_text(tip).css_classes(["koukedrop-action"]).build();
+        let button = gtk::Button::builder().child(&content).tooltip_text(tip).build();
         row.append(&button);
         buttons.push(button);
     }

@@ -96,11 +96,9 @@ fn present(app: &adw::Application, apps: Vec<App>) {
         .css_classes(["boxed-list"])
         .selection_mode(gtk::SelectionMode::None)
         .build();
-    let install = gtk::Button::builder()
-        .label("安裝")
-        .sensitive(false)
-        .css_classes(["suggested-action", "store-choice-go"])
-        .build();
+    let install = gtk::Button::with_label("安裝");
+    install.set_sensitive(false);
+    install.add_css_class("suggested-action");
     let skip = gtk::Button::builder().label("略過").css_classes(["flat"]).build();
     let progress = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)

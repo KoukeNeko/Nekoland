@@ -915,8 +915,7 @@ fn waiting_tabs() -> Vec<WaitingTab> {
         .collect()
 }
 
-/// Goes to the waiting tab after the one in front, round to the first; shakes the count
-/// when none waits.
+/// Goes to the waiting tab after the one in front, round to the first.
 pub fn show_next_waiting() {
     let waiting = waiting_tabs();
     let front = WINDOWS.with_borrow(|windows| {
@@ -930,17 +929,10 @@ pub fn show_next_waiting() {
         .iter()
         .position(|(_, tab, _)| Some(tab) == current.as_ref());
     let next = position.map_or(0, |position| position + 1) % waiting.len().max(1);
-    match waiting.get(next) {
-        Some((window, tab, page)) => {
-            window.tab_view.set_selected_page(tab);
-            window.window.present();
-            focus_waiting_pane(page);
-        }
-        None => {
-            if let Some(window) = front {
-                window.titlebar.nudge();
-            }
-        }
+    if let Some((window, tab, page)) = waiting.get(next) {
+        window.tab_view.set_selected_page(tab);
+        window.window.present();
+        focus_waiting_pane(page);
     }
 }
 

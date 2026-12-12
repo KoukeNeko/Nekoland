@@ -3,7 +3,7 @@
 //! its menu, then the name of the tab in front. On the right, in both: how many other tabs need the user, the state of
 //! the agent in front, its branch and folder, and the window's menu.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 use gtk::{gio, glib, prelude::*};
 
@@ -25,8 +25,6 @@ const NEW_TAB_TOOLTIP: &str = "新增分頁";
 const PROFILES_TOOLTIP: &str = "設定檔";
 const WAITING_TOOLTIP: &str = "下一個需要回應的分頁 (Ctrl+Shift+U)";
 const CONTEXT_TOOLTIP: &str = "脈絡";
-const NUDGE: Duration = Duration::from_millis(300);
-const NUDGE_CLASS: &str = "nudge";
 const BRANCH_ICON: &str = "media-playlist-consecutive-symbolic";
 const FOLDER_ICON: &str = "folder-symbolic";
 /// How wide the bar's meter of the context is.
@@ -177,7 +175,6 @@ pub struct TitleBar {
     profiles: gtk::MenuButton,
     current: Current,
     waiting: gtk::Button,
-    waiting_label: gtk::Label,
     badges: gtk::Box,
     state: gtk::Box,
     state_dot: gtk::Box,
@@ -201,7 +198,12 @@ impl TitleBar {
             .css_classes(["inline"])
             .build();
         let strip = tab_strip(tab_view);
-        let (waiting, waiting_label) = waiting_button();
+        let waiting = gtk::Button::builder()
+            .action_name("app.next-waiting")
+            .tooltip_text(tr(WAITING_TOOLTIP))
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
         let badges = gtk::Box::builder().spacing(4).visible(false).css_classes(["term-piece"]).build();
         let state_label = gtk::Label::new(None);
         let state_dot = dot();
@@ -247,7 +249,6 @@ impl TitleBar {
             profiles: new_menu_button(),
             current: Current::new(),
             waiting,
-            waiting_label,
             badges,
             state,
             state_dot,
@@ -292,13 +293,6 @@ impl TitleBar {
             }
             self.left.append(&self.strip);
         }
-    }
-
-    /// Shakes the count, when there is no tab to go to.
-    pub fn nudge(&self) {
-        self.waiting.add_css_class(NUDGE_CLASS);
-        let waiting = self.waiting.clone();
-        glib::timeout_add_local_once(NUDGE, move || waiting.remove_css_class(NUDGE_CLASS));
     }
 
     /// The tab in front: its name and place, and on the right its agent's state, its branch and its folder.
@@ -362,7 +356,7 @@ impl TitleBar {
     /// How many other tabs, in every window, need the user; hidden when none does.
     pub fn show_waiting(&self, count: usize) {
         self.waiting.set_visible(count > 0);
-        self.waiting_label.set_text(&trf("{0} 個等待回應", &[&count]));
+        self.waiting.set_label(&trf("{0} 個等待回應", &[&count]));
     }
 }
 
@@ -377,24 +371,6 @@ fn tab_strip(tab_view: &adw::TabView) -> gtk::Box {
         move |_| strip.queue_resize()
     ));
     strip
-}
-
-fn waiting_button() -> (gtk::Button, gtk::Label) {
-    let label = gtk::Label::new(None);
-    let content = gtk::Box::builder().spacing(6).build();
-    let mark = dot();
-    mark.add_css_class(Status::Waiting.css_class());
-    content.append(&mark);
-    content.append(&label);
-    let button = gtk::Button::builder()
-        .child(&content)
-        .action_name("app.next-waiting")
-        .tooltip_text(tr(WAITING_TOOLTIP))
-        .css_classes(["pill", "term-waiting"])
-        .valign(gtk::Align::Center)
-        .visible(false)
-        .build();
-    (button, label)
 }
 
 fn tool_button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {

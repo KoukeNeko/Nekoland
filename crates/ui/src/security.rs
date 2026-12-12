@@ -5,25 +5,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use common::ipc;
-use common::radius;
 
 const APP_ID: &str = "io.github.koukeneko.Nekoland.Security";
-
-const CSS: &str = "
-window.security { background: alpha(#101012, .94); color: white; }
-.security .choice {
-  font-size: 20px;
-  font-weight: 500;
-  padding: 10px 24px;
-  color: white;
-  background: none;
-}
-.security .choice:hover { background: alpha(white, .12); }
-.security .choice:focus { background: white; color: #101012; }
-
-.security .power { color: white; background: none; min-width: 40px; min-height: 40px; border-radius: 999px; }
-.security .power:hover { background: alpha(white, .12); }
-";
 
 /// Starts `command` through the shell, as the compositor's own commands are.
 fn run(command: &str) {
@@ -34,13 +17,12 @@ fn run(command: &str) {
 
 fn open(app: &adw::Application) {
     let window = gtk::ApplicationWindow::builder().application(app).title("安全選項").decorated(false).build();
-    window.add_css_class("security");
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     column.set_halign(gtk::Align::Center);
     column.set_valign(gtk::Align::Center);
     let choice = |label: &str, then: Box<dyn Fn()>| {
-        let button = gtk::Button::builder().label(label).css_classes(["choice"]).build();
+        let button = gtk::Button::with_label(label);
         let window = window.clone();
         button.connect_clicked(move |_| {
             then();
@@ -54,7 +36,7 @@ fn open(app: &adw::Application) {
     choice("變更密碼", Box::new(|| run("NEKOLAND_SETTINGS_PAGE=使用者 nekoland-settings")));
     choice("工作管理員", Box::new(|| run("nekoland-tasks")));
 
-    let cancel = gtk::Button::builder().label("取消").css_classes(["choice"]).halign(gtk::Align::Center).build();
+    let cancel = gtk::Button::builder().label("取消").halign(gtk::Align::Center).build();
     cancel.set_margin_top(24);
     cancel.connect_clicked(glib::clone!(
         #[weak]
@@ -68,7 +50,6 @@ fn open(app: &adw::Application) {
     let power = gtk::MenuButton::builder()
         .icon_name("system-shutdown-symbolic")
         .tooltip_text("電源")
-        .css_classes(["power"])
         .direction(gtk::ArrowType::Up)
         .halign(gtk::Align::End)
         .valign(gtk::Align::End)
@@ -119,15 +100,6 @@ fn open(app: &adw::Application) {
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| nekoland_ui::style::load());
-    app.connect_startup(|_| {
-        // Always dark, over whatever the desktop is.
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(&format!("{CSS}.security .choice {{ border-radius: {}px; }}\n", radius::CONTROL));
-        if let Some(display) = gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        }
-    });
     app.connect_activate(|app| match app.active_window() {
         Some(window) => window.present(),
         None => open(app),

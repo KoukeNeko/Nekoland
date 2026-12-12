@@ -220,7 +220,7 @@ struct Page {
     power: adw::PreferencesGroup,
     /// What `fill` put into the groups above, taken out as it fills them again.
     filled: RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>,
-    chips: RefCell<Vec<(String, gtk::Button)>>,
+    chips: RefCell<Vec<(String, gtk::ToggleButton)>>,
     monitor: RefCell<Option<gio::FileMonitor>>,
 }
 
@@ -315,7 +315,6 @@ fn load_css() {
         ".nk-lights {{ padding: 14px; }}
          .nk-effect {{ padding: {EFFECT_PADDING}px; border-radius: {effect}px; }}
          .nk-effect:checked {{ box-shadow: inset 0 0 0 2px @window_fg_color; }}
-         .nk-profile.current {{ background: @accent_bg_color; color: @accent_fg_color; }}
          .nk-swatch {{ min-width: 24px; min-height: 24px; padding: 0; border-radius: 12px; }}
          .nk-led {{ min-width: 22px; min-height: 22px; padding: 0; border-radius: {led}px; }}
          .nk-caption {{ margin-top: 4px; }}",
@@ -605,11 +604,7 @@ fn show_card(shown: &Page) {
 fn mark_profile(shown: &Page) {
     let current = shown.lights.borrow().profile.clone();
     for (name, chip) in shown.chips.borrow().iter() {
-        if current.as_ref() == Some(name) {
-            chip.add_css_class("current");
-        } else {
-            chip.remove_css_class("current");
-        }
+        chip.set_active(current.as_ref() == Some(name));
     }
 }
 
@@ -1045,13 +1040,17 @@ fn profile_chips(shown: &Rc<Page>) -> gtk::Widget {
         .build();
     let mut chips = Vec::new();
     for name in profiles {
-        let chip = gtk::Button::builder().label(&name).css_classes(["pill", "nk-profile"]).build();
+        let chip = gtk::ToggleButton::with_label(&name);
         chip.connect_clicked(glib::clone!(
             #[weak]
             shown,
             #[strong]
             name,
-            move |_| load_profile(&shown, name.clone())
+            move |_| {
+                // Keep the current profile selected until the device accepts the change.
+                mark_profile(&shown);
+                load_profile(&shown, name.clone());
+            }
         ));
         let delete = gio::SimpleAction::new("delete", None);
         delete.connect_activate(glib::clone!(
@@ -1074,6 +1073,11 @@ fn profile_chips(shown: &Rc<Page>) -> gtk::Widget {
         let popover = gtk::PopoverMenu::from_model(Some(&menu));
         popover.set_parent(&chip);
         popover.set_has_arrow(false);
+        chip.connect_destroy(glib::clone!(
+            #[weak]
+            popover,
+            move |_| popover.unparent()
+        ));
         let press = gtk::GestureClick::builder().button(3).build();
         press.connect_pressed(move |_, _, _, _| popover.popup());
         chip.add_controller(press);

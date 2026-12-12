@@ -155,15 +155,11 @@ pub fn menubar() -> gio::Menu {
     menubar
 }
 
-/// What GTK has no class for: the round marks, the tinted count and its shake, the ways the sidebar lists the tabs, and
+/// What GTK has no class for: the round marks, the ways the sidebar lists the tabs, and
 /// the parts of the settings page. Everything else is libadwaita's own, so the window follows the desktop's style and
 /// accent.
 const CSS: &str = "
 .term-dot { min-width: 7px; min-height: 7px; border-radius: 4px; background: currentColor; }
-.term-waiting { min-height: 0; padding: 3px 12px; background: alpha(@warning_color, 0.15); color: @warning_color; }
-.term-waiting:hover { background: alpha(@warning_color, 0.25); }
-.term-waiting.nudge { animation: term-nudge 300ms ease-out; }
-@keyframes term-nudge { 30% { transform: translateX(-6px); } 60% { transform: translateX(4px); } }
 .term-piece { margin: 0 6px; }
 .term-bell { box-shadow: inset 0 0 0 3px var(--accent-color); }
 
