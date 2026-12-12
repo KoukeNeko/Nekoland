@@ -3456,6 +3456,11 @@ fn open_button(info: gio::AppInfo) -> gtk::Button {
         .css_classes(["suggested-action", "pill"])
         .build();
     open.connect_clicked(move |_| {
+        if info.downcast_ref::<gio::DesktopAppInfo>().is_some_and(|entry| {
+            entry.has_key("X-Flatpak") && entry.id().is_some_and(|id| ipc::launch_flatpak(&id))
+        }) {
+            return;
+        }
         if let Err(err) = info.launch(&[], gio::AppLaunchContext::NONE) {
             eprintln!("open: {err}");
         }

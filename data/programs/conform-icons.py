@@ -30,7 +30,7 @@ makes the set look like one family.
 tile   tile colour (#rrggbb)
 scale  size relative to the default (1.0); above 1 crops a plate's own rim
 """
-import argparse, base64, configparser, glob, io, json, math, os, shutil, sys
+import argparse, base64, configparser, glob, hashlib, io, json, math, os, shutil, sys
 
 import gi
 gi.require_version("GdkPixbuf", "2.0")
@@ -83,7 +83,9 @@ DEFS = f'''
 
 
 def icon_id(name):
-    """Icon= may be a path; the output is named after its file without .svg/.png."""
+    """Keep absolute paths distinct even when several apps ship icon.png."""
+    if os.path.isabs(name):
+        return "nekoland-path-" + hashlib.sha256(name.encode("utf-8")).hexdigest()
     base = os.path.basename(name)
     return base[:-4] if base.endswith((".svg", ".png")) else base
 

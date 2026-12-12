@@ -1749,6 +1749,7 @@ impl State {
                 // As the app grid starts it: field codes, quoting and Terminal=true are GIO's.
                 let id = &self.apps[*index].id;
                 match gio::DesktopAppInfo::new(id) {
+                    Some(app) if app.has_key("X-Flatpak") && ipc::launch_flatpak(id) => {}
                     Some(app) => {
                         if let Err(err) = app.launch(&[], gio::AppLaunchContext::NONE) {
                             eprintln!("{id}: {err}");

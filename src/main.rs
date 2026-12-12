@@ -104,6 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `nekoland msg WORDS` talks to the compositor that is already running. Words given apart
     // are one message, as when quoted: unquoted, they once started a second compositor.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments == ["flatpak-driver"] {
+        system::flatpak::prepare();
+        return Ok(());
+    }
     if let [command, words @ ..] = arguments.as_slice() {
         if command == "msg" {
             return Ok(ipc::send(&words.join(" "))?);
@@ -380,6 +384,9 @@ fn start_programs(data: &mut Nekoland, owns_session: bool, command: Option<&str>
     // The polkit agent, which asks for the password when a program, such as Bitwarden's
     // system authentication, asks polkit.
     config::spawn("exec nekoland-polkit-agent");
+    if owns_session {
+        config::spawn("exec nekoland flatpak-driver");
+    }
     // The screen reader, when Settings' 協助工具 turned it on, as GNOME starts it.
     config::spawn(
         "[ \"$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled 2>/dev/null)\" = true ] && exec orca",
@@ -401,6 +408,11 @@ fn start_programs(data: &mut Nekoland, owns_session: bool, command: Option<&str>
         // Something to start from, when nothing else was asked for.
         None if config.autostart.is_empty() => apps.push(config.terminal.clone()),
         None => {}
+    }
+    for app in &mut apps {
+        if system::flatpak::starts_app(app) {
+            app.insert_str(0, "nekoland flatpak-driver\n");
+        }
     }
     match portal_restart {
         // A program asks the portal whether to be dark as it starts, and keeps the answer:

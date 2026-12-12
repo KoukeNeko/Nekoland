@@ -1,5 +1,6 @@
 pub mod config;
 pub mod dbus;
+pub(crate) mod flatpak;
 pub mod helper;
 pub mod ime;
 pub mod nautilus;

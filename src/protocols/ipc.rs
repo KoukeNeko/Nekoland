@@ -589,6 +589,12 @@ fn run_windows(state: &mut crate::Nekoland, message: &str) -> Option<String> {
 /// Does what `run_windows` leaves to it of a message: what the panels, the overview, tests
 /// and scripts ask to be done, as their own clicks and keys would do it.
 fn run_commands(state: &mut crate::Nekoland, message: &str) -> Option<String> {
+    if let Some(id) = argument(message, "launch-flatpak") {
+        return gio::DesktopAppInfo::new(id).filter(|app| app.has_key("X-Flatpak")).map(|_| {
+            crate::config::launch(id, Vec::new());
+            "queued\n".into()
+        });
+    }
     match message {
         quit if quit.starts_with("quit-app ") => state.quit_app(&quit["quit-app ".len()..]),
         force if force.starts_with("force-quit-app ") => {

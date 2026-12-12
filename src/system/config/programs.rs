@@ -49,12 +49,15 @@ pub(super) fn gio_on_a_thread(what: &str, work: impl FnOnce() -> Result<(), gio:
 /// `files` to open, if any.
 pub fn launch(desktop_id: &str, files: Vec<PathBuf>) {
     use gio::prelude::*;
-    mark_started();
     let id = desktop_id.to_string();
     gio_on_a_thread(desktop_id, move || {
         let app = gio::DesktopAppInfo::new(&id)
             .ok_or_else(|| gio::glib::Error::new(gio::IOErrorEnum::NotFound, "no such desktop entry"))?;
+        if app.has_key("X-Flatpak") {
+            crate::system::flatpak::prepare();
+        }
         let files: Vec<gio::File> = files.iter().map(gio::File::for_path).collect();
+        mark_started();
         app.launch(&files, None::<&gio::AppLaunchContext>)
     });
 }

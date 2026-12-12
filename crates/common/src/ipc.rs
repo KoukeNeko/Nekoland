@@ -17,3 +17,8 @@ pub fn msg(message: &str) -> Option<String> {
     stream.read_to_string(&mut reply).ok()?;
     Some(reply)
 }
+
+/// Asks the desktop to check the graphics driver and open an exported Flatpak entry.
+pub fn launch_flatpak(desktop_id: &str) -> bool {
+    msg(&format!("launch-flatpak {desktop_id}")).as_deref() == Some("queued\n")
+}

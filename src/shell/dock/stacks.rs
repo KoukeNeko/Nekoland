@@ -908,7 +908,11 @@ impl Nekoland {
 
     /// Starts an application from its desktop entry, or by its ID when it has none.
     pub fn launch_app(&mut self, app_id: &str) {
-        config::spawn_asked(&self.launch_command(app_id));
+        if let Some(id) = &self.apps.info(app_id).flatpak_id {
+            config::launch(&format!("{id}.desktop"), Vec::new());
+        } else {
+            config::spawn_asked(&self.launch_command(app_id));
+        }
     }
 
     /// The command that starts an application: its desktop entry's, or its ID.

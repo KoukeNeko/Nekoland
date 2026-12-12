@@ -287,6 +287,8 @@ pub struct AppInfo {
     pub icon_name: Option<String>,
     /// The command line that starts it, without the desktop entry's field codes.
     pub exec: Option<String>,
+    /// The application ID written by a Flatpak export.
+    pub flatpak_id: Option<String>,
 }
 
 /// Desktop entries and icons, looked up once per application.
@@ -707,21 +709,21 @@ fn icon_lookups() -> Option<&'static std::sync::mpsc::Sender<(IconName, String)>
         .as_ref()
 }
 
+// Keep in sync with icon_id in data/programs/conform-icons.py.
+fn path_icon_id(name: &str) -> String {
+    use gio::glib::{compute_checksum_for_string, ChecksumType};
+    let digest = compute_checksum_for_string(ChecksumType::Sha256, name).expect("GLib supports SHA-256");
+    format!("nekoland-path-{digest}")
+}
+
 /// Where an icon of that name is: the walk `find_named_icon` has done on its thread.
 fn look_for_icon(name: &str, extra_dir: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
-        // A path bypasses the icon theme, but the restyle of its file (snap apps give one)
-        // is kept in ours under the file's name. Only a desktop entry's own path has one: a
-        // name as plain as icon.png is another program's file too.
-        let restyled = entries()
-            .icon_paths
-            .contains(path)
-            .then(|| path.file_stem()?.to_str())
-            .flatten()
-            .and_then(|stem| {
-                data_dirs().iter().find_map(|dir| indexed(&dir.join("icons/Nekoland")).get(stem).cloned())
-            });
+        // Only desktop entry icons have generated tiles. Other paths are read directly.
+        let restyled = entries().icon_paths.contains(path).then(|| path_icon_id(name)).and_then(|id| {
+            data_dirs().iter().find_map(|dir| indexed(&dir.join("icons/Nekoland")).get(&id).cloned())
+        });
         return restyled.or_else(|| path.is_file().then(|| path.to_path_buf()));
     }
     // An application's own folder, as a status icon's, may have icons written to it at any
@@ -947,6 +949,7 @@ fn lookup(entries: &Entries, app_id: &str) -> AppInfo {
             name: app_id.to_lowercase().strip_suffix(".exe").map(str::to_string),
             icon_name: Some(app_id.to_lowercase()),
             exec: None,
+            flatpak_id: None,
         };
     };
     let value = |key: &str| {
@@ -965,6 +968,7 @@ fn lookup(entries: &Entries, app_id: &str) -> AppInfo {
         name: value("Name"),
         icon_name: value("Icon"),
         exec: value("Exec").map(|exec| strip_field_codes(&exec)),
+        flatpak_id: value("X-Flatpak"),
     }
 }
 
@@ -1042,6 +1046,13 @@ mod tests {
     }
 
     /// A desktop entry's `Icon=` may be a file's path, which GIO gives as a file icon.
+    #[test]
+    fn path_icons_match_the_generator_and_do_not_share_a_basename() {
+        let id = super::path_icon_id("/opt/antigravity/icon.png");
+        assert_eq!(id, "nekoland-path-084a4db931164b50639628c64f366b5471bf850af22b01ea442dbcd163abdd4b");
+        assert_ne!(id, super::path_icon_id("/opt/another/icon.png"));
+    }
+
     #[test]
     fn a_file_icon_goes_by_its_path() {
         let icon = gio::FileIcon::new(&gio::File::for_path("/snap/blip/current/meta/gui/icon.png"));
