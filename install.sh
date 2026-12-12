@@ -182,6 +182,8 @@ printf '%s\n' "$src" | sudo tee /usr/local/share/nekoland/SOURCE >/dev/null
 paper_engine=/usr/local/share/nekoland/paper-engine
 sudo rm -rf "$paper_engine"
 sudo cp -r "$src/third_party/paper-engine" "$paper_engine"
+# Readable by everyone whatever the checkout's modes are, as 700 on an NTFS or exFAT drive.
+sudo chmod -R u=rwX,go=rX "$paper_engine"
 sudo glib-compile-schemas --strict "$paper_engine/src/schemas"
 for catalogue in "$paper_engine"/po/*.po; do
     language=$(basename "$catalogue" .po)
