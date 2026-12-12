@@ -680,6 +680,25 @@ pub fn listing(folder: &gio::File, attributes: &str) -> gtk::DirectoryList {
     list
 }
 
+/// Reads a directory again after Files writes into it, keeping the monitored model
+/// alive while GTK finishes handling notifications about the write.
+pub fn reload_listing_after_write(folder: &gio::File) {
+    let listing = KEPT.with_borrow_mut(|kept| {
+        let (list, when) = kept
+            .iter_mut()
+            .find(|(list, _)| list.file().is_some_and(|file| file.equal(folder)))?;
+        *when = folder
+            .path()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok());
+        Some(list.clone())
+    });
+    if let Some(list) = listing {
+        list.set_file(gio::File::NONE);
+        list.set_file(Some(folder));
+    }
+}
+
 /// Whether `path` is under a FUSE or network file system's mount, as the kernel's mount
 /// table says, which is read without asking the mount anything.
 fn on_network_mount(path: &Path) -> bool {

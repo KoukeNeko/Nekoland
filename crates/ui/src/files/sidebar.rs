@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::{
+    appimage,
     browse::{self, places, Location, Server, EDGE, GAP},
     hamasen, ops,
     pane::{trash, Where},
@@ -72,13 +73,14 @@ fn is_reorder(drop: &gdk::Drop) -> bool {
 
 /// What 設定's 側邊欄 can leave out, by key: the places above the bookmarks one by one, and the
 /// sections below them whole, as the Finder's sidebar settings list them.
-pub const ITEMS: [(&str, &str); 14] = [
+pub const ITEMS: [(&str, &str); 15] = [
     ("koukedrop", "KoukeDrop"),
     ("recent", "最近使用"),
     ("home", ""),
     ("desktop", "桌面"),
     ("documents", "文件"),
     ("downloads", "下載"),
+    ("applications", appimage::FOLDER_TITLE),
     ("pictures", "圖片"),
     ("music", "音樂"),
     ("videos", "影片"),
@@ -98,6 +100,9 @@ fn place_key(location: &Location) -> Option<&'static str> {
     };
     if file.equal(&trash()) {
         return Some("trash");
+    }
+    if file.equal(&appimage::folder()) {
+        return Some("applications");
     }
     let path = file.path()?;
     if path == browse::home() {
@@ -300,6 +305,9 @@ struct Ring {
 
 impl Sidebar {
     pub fn new(win: &Rc<Window>) -> Rc<Sidebar> {
+        if let Err(err) = std::fs::create_dir_all(appimage::directory()) {
+            eprintln!("nekoland-files: cannot create the Applications folder: {err}");
+        }
         let list = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar"])
             .margin_top(GAP)
@@ -504,7 +512,7 @@ impl Sidebar {
     /// The places' section: recent files above its heading, then the home folders and the trash.
     fn add_places(
         self: &Rc<Self>,
-        section: Vec<browse::Place>,
+        mut section: Vec<browse::Place>,
         shown: &Shown,
         targets: &mut Vec<Target>,
         headers: &mut Vec<(i32, &'static str)>,
@@ -515,6 +523,22 @@ impl Sidebar {
             self.add_koukedrop_row();
             targets.push(Target::KoukeDrop);
         }
+        let after_downloads = section
+            .iter()
+            .position(|place| place_key(&place.location) == Some("downloads"))
+            .map_or_else(|| section.len().saturating_sub(1), |index| index + 1);
+        section.insert(
+            after_downloads,
+            browse::Place {
+                icon: gio::ThemedIcon::new(appimage::FOLDER_ICON).upcast(),
+                label: appimage::FOLDER_TITLE.into(),
+                location: Location::Folder(appimage::folder()),
+                mount: None,
+                hamasen: None,
+                volume: None,
+                opens: false,
+            },
+        );
         let mut headed = false;
         for place in section {
             if place_key(&place.location).is_some_and(|key| shown.hides(key)) {
@@ -697,7 +721,7 @@ impl Sidebar {
                 match (near, reordering) {
                     (Some(_), _) => gdk::DragAction::COPY,
                     (None, true) => gdk::DragAction::empty(),
-                    (None, false) => ops::drop_action(target),
+                    (None, false) => ops::folder_drop_action(target, Some(&folder)),
                 }
             });
         }
@@ -729,11 +753,10 @@ impl Sidebar {
                         sidebar.place(value, before.as_ref())
                     }
                     None => {
-                        let Ok(list) = value.get::<gdk::FileList>() else {
+                        let (Ok(list), Some(win)) = (value.get::<gdk::FileList>(), sidebar.win.upgrade()) else {
                             return false;
                         };
-                        ops::drop_into(&list.files(), &into, target);
-                        true
+                        ops::drop_into(&win, &list.files(), &into, target)
                     }
                 }
             });

@@ -124,6 +124,9 @@ pub fn folder_title(file: &gio::File) -> String {
     if file.equal(&trash()) {
         return "垃圾桶".into();
     }
+    if file.equal(&crate::appimage::folder()) {
+        return crate::appimage::FOLDER_TITLE.into();
+    }
     if file.uri() == "network:///" {
         return "網路".into();
     }
@@ -1051,7 +1054,6 @@ impl Pane {
             gdk::FileList::static_type(),
             gdk::DragAction::COPY | gdk::DragAction::MOVE,
         );
-        ops::prefer_move(&drop);
         let folder_of = {
             let item = item;
             move || {
@@ -1061,6 +1063,10 @@ impl Pane {
             }
         };
         let folder_of = Rc::new(folder_of);
+        ops::prefer_folder_action(&drop, {
+            let folder_of = folder_of.clone();
+            move || folder_of()
+        });
         {
             let folder_of = folder_of.clone();
             // Replaces GTK's own check of what is dragged, so it is made here too.
@@ -1070,13 +1076,12 @@ impl Pane {
             });
         }
         {
-            let folder_of = folder_of.clone();
+            let (folder_of, win) = (folder_of.clone(), self.win.clone());
             drop.connect_drop(move |target, value, _, _| {
-                let (Ok(list), Some(folder)) = (value.get::<gdk::FileList>(), folder_of()) else {
+                let (Ok(list), Some(folder), Some(win)) = (value.get::<gdk::FileList>(), folder_of(), win.upgrade()) else {
                     return false;
                 };
-                ops::drop_into(&list.files(), &folder, target);
-                true
+                ops::drop_into(&win, &list.files(), &folder, target)
             });
         }
         self.spring(&drop, widget, move || folder_of().map(Where::Folder));
@@ -1306,16 +1311,19 @@ impl Pane {
             let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY | gdk::DragAction::MOVE);
             // Files first; a picture with no file to it, as from a web page, is kept as one.
             drop.set_types(&[gdk::FileList::static_type(), gdk::Texture::static_type()]);
-            ops::prefer_move(&drop);
             let weak = Rc::downgrade(self);
+            ops::prefer_folder_action(&drop, {
+                let weak = weak.clone();
+                move || weak.upgrade().and_then(|pane| pane.here().folder())
+            });
             drop.connect_drop(move |target, value, _, _| {
                 let Some(pane) = weak.upgrade() else { return false };
-                let Some(folder) = pane.here().folder().filter(|f| f.path().is_some()) else {
+                let (Some(folder), Some(win)) = (pane.here().folder().filter(|f| f.path().is_some()), pane.window()) else {
                     return false;
                 };
                 if let Ok(list) = value.get::<gdk::FileList>() {
-                    ops::drop_into(&list.files(), &folder, target);
-                } else if let (Ok(texture), Some(win)) = (value.get::<gdk::Texture>(), pane.window()) {
+                    return ops::drop_into(&win, &list.files(), &folder, target);
+                } else if let Ok(texture) = value.get::<gdk::Texture>() {
                     ops::drop_picture(&win, &texture, &folder);
                 } else {
                     return false;
@@ -2058,15 +2066,18 @@ impl Pane {
                     gdk::FileList::static_type(),
                     gdk::DragAction::COPY | gdk::DragAction::MOVE,
                 );
-                ops::prefer_move(&drop);
                 let folder = folder.clone();
+                ops::prefer_folder_action(&drop, {
+                    let folder = folder.clone();
+                    move || Some(folder.clone())
+                });
                 let into = folder.clone();
+                let win = self.win.clone();
                 drop.connect_drop(move |target, value, _, _| {
-                    let Ok(list) = value.get::<gdk::FileList>() else {
+                    let (Ok(list), Some(win)) = (value.get::<gdk::FileList>(), win.upgrade()) else {
                         return false;
                     };
-                    ops::drop_into(&list.files(), &into, target);
-                    true
+                    ops::drop_into(&win, &list.files(), &into, target)
                 });
                 self.spring(&drop, button.upcast_ref(), move || {
                     Some(Where::Folder(folder.clone()))
@@ -2456,17 +2467,29 @@ impl Pane {
             .unwrap_or_else(|| -by.signum());
         let next = (first + by).clamp(0, n - 1);
         model.select_item(next as u32, true);
+        self.scroll_to_item(next as u32);
+    }
+
+    /// Brings a selection made after an operation into view.
+    pub fn reveal_selection(&self) {
+        let selected = self.active_selection().selection();
+        if !selected.is_empty() {
+            self.scroll_to_item(selected.minimum());
+        }
+    }
+
+    fn scroll_to_item(&self, position: u32) {
         match self.view.get() {
             View::List => self
                 .column_view
-                .scroll_to(next as u32, None, gtk::ListScrollFlags::FOCUS, None),
+                .scroll_to(position, None, gtk::ListScrollFlags::FOCUS, None),
             View::Gallery => self
                 .strip
-                .scroll_to(next as u32, gtk::ListScrollFlags::FOCUS, None),
+                .scroll_to(position, gtk::ListScrollFlags::FOCUS, None),
             View::Columns if !self.is_searching() => {}
             _ => self
                 .grid
-                .scroll_to(next as u32, gtk::ListScrollFlags::FOCUS, None),
+                .scroll_to(position, gtk::ListScrollFlags::FOCUS, None),
         }
     }
 
@@ -2758,7 +2781,8 @@ pub fn spring(
     let springs = Rc::new(springs);
     {
         let (timer, widget) = (timer.clone(), widget.downgrade());
-        drop.connect_enter(move |_, _, _| {
+        drop.connect_enter(move |drop, _, _| {
+            let folder = target().and_then(|to| to.folder());
             let (timer_in, widget, target, go) = (timer.clone(), widget.clone(), target.clone(), go.clone());
             let springs = springs.clone();
             if let Some(old) = timer.borrow_mut().take() {
@@ -2775,7 +2799,7 @@ pub fn spring(
                     go(to);
                 });
             }));
-            gdk::DragAction::MOVE
+            ops::folder_drop_action(drop, folder.as_ref())
         });
     }
     drop.connect_leave(move |_| {

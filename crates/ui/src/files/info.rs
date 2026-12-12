@@ -1,12 +1,13 @@
 //! 取得資訊: a window for one item, with its tags, what it is, its name, the program that
 //! opens its kind, its picture, and who may read and change it.
 
-use std::rc::Rc;
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
 use crate::{
+    appimage,
     browse::{info_file, is_dir, modified_label, GAP},
     pane, tags, thumbs, Window,
 };
@@ -289,9 +290,38 @@ fn sharing_group(win: &Rc<Window>, info: &gio::FileInfo, file: &gio::File) -> Op
             });
             sharing.add(&pick);
         }
+        if let Some(path) = file.path().filter(|path| appimage::is_appimage(path, info)) {
+            sharing.add(&execute_row(win, path, mode, mine));
+        }
         return Some(sharing);
     }
     None
+}
+
+fn execute_row(win: &Rc<Window>, path: PathBuf, mode: Rc<Cell<u32>>, mine: bool) -> adw::SwitchRow {
+    use appimage::OWNER_EXECUTE;
+    let row = adw::SwitchRow::builder()
+        .title("允許擁有者執行")
+        .active(mode.get() & OWNER_EXECUTE != 0)
+        .sensitive(mine)
+        .build();
+    let win = Rc::downgrade(win);
+    row.connect_active_notify(move |row| {
+        let was = mode.get() & OWNER_EXECUTE != 0;
+        if row.is_active() == was {
+            return;
+        }
+        match appimage::set_owner_execute(&path, row.is_active()) {
+            Ok(new) => mode.set(new),
+            Err(err) => {
+                row.set_active(was);
+                if let Some(win) = win.upgrade() {
+                    win.alert("無法更改權限", Some(&err.to_string()));
+                }
+            }
+        }
+    });
+    row
 }
 
 fn is_dir_file(file: &gio::File) -> bool {

@@ -17,6 +17,7 @@ use gtk::gdk_pixbuf::{Pixbuf, PixbufAnimation, PixbufRotation};
 use gtk::{gdk, gio, glib};
 
 use crate::{
+    appimage,
     browse::{
         bookmarks_path, bookmarks_text, free_name, info_file, is_animated_png, is_dir, parse_bookmarks,
         save_bookmarks, size_of,
@@ -475,6 +476,9 @@ pub fn open(win: &Weak<Window>, chosen: &[gio::FileInfo]) {
     let context = gtk::prelude::WidgetExt::display(&win.window).app_launch_context();
     for info in chosen.iter().filter(|i| !is_dir(i)) {
         let Some(file) = info_file(info) else { continue };
+        if crate::appimage::open(&win, &file, info) {
+            continue;
+        }
         gtk::RecentManager::default().add_item(&file.uri());
         if let Err(err) = gio::AppInfo::launch_default_for_uri(&file.uri(), Some(&context)) {
             win.alert(
@@ -633,16 +637,26 @@ fn transferred(moving: bool, placed: Vec<(PathBuf, PathBuf)>) -> Change {
 
 /// What is dropped on a folder: moved when it is on the same drive, copied when it is not
 /// or Ctrl is held, as the Finder decides.
-/// Has a drop target ask for a move of what the source lets go of, and a copy only of what
-/// it does not: GTK would ask for a copy first, and on Wayland a drop says then only the
-/// action asked for, so `drop_into` would copy everything.
-pub fn prefer_move(target: &gtk::DropTarget) {
-    target.connect_motion(|target, _, _| drop_action(target));
+/// An AppImage import asks for a copy while it is dragged. Other folder drops keep
+/// their usual preference for a move.
+pub fn prefer_folder_action(target: &gtk::DropTarget, folder: impl Fn() -> Option<gio::File> + Clone + 'static) {
+    target.set_preload(true);
+    target.connect_enter({
+        let folder = folder.clone();
+        move |target, _, _| folder_drop_action(target, folder().as_ref())
+    });
+    target.connect_motion(move |target, _, _| folder_drop_action(target, folder().as_ref()));
 }
 
-/// The action `prefer_move` asks for.
-pub fn drop_action(target: &gtk::DropTarget) -> gdk::DragAction {
+pub fn folder_drop_action(target: &gtk::DropTarget, folder: Option<&gio::File>) -> gdk::DragAction {
     let offered = target.current_drop().map_or(gdk::DragAction::empty(), |drop| drop.actions()) & target.actions();
+    if folder.is_some_and(|folder| folder.equal(&appimage::folder()))
+        && target.value().is_none_or(|value| {
+            value.get::<gdk::FileList>().is_ok_and(|list| appimage::drop_source(&list.files()).is_some())
+        })
+    {
+        return offered & gdk::DragAction::COPY;
+    }
     [gdk::DragAction::MOVE, gdk::DragAction::COPY]
         .into_iter()
         .find(|action| offered.contains(*action))
@@ -658,8 +672,17 @@ pub fn dragged_onto_itself(drop: &gdk::Drop, folder: &gio::File) -> bool {
         .is_some_and(|list| list.files().iter().any(|dragged| folder.equal(dragged) || folder.has_prefix(dragged)))
 }
 
-pub fn drop_into(files: &[gio::File], folder: &gio::File, target: &gtk::DropTarget) {
-    let Some(folder) = folder.path() else { return };
+pub fn drop_into(win: &Rc<Window>, files: &[gio::File], folder: &gio::File, target: &gtk::DropTarget) -> bool {
+    let Some(path) = folder.path() else { return false };
+    if let (true, [file], Some(source)) = (folder.equal(&appimage::folder()), files, appimage::drop_source(files)) {
+        if target.current_drop().is_some_and(|drop| !drop.actions().contains(gdk::DragAction::COPY)) {
+            return false;
+        }
+        if appimage::import_drop(win, file, &source) {
+            return true;
+        }
+    }
+    let folder = path;
     let modifiers = target.current_event_state();
     // A source that only lets go of copies, as Preview its open file, is copied.
     let movable = target
@@ -679,6 +702,7 @@ pub fn drop_into(files: &[gio::File], folder: &gio::File, target: &gtk::DropTarg
     } else {
         transfer("copy", &folder, &paths, true);
     }
+    true
 }
 
 /// A picture dropped with no file to it, as from a web page: kept as a PNG in `folder`.

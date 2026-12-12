@@ -36,6 +36,7 @@ use nekoland_ui::split;
 use nekoland_ui::browse;
 use nekoland_ui::focus;
 use nekoland_ui::files::mount;
+mod appimage;
 mod hamasen;
 mod info;
 mod ops;
@@ -294,7 +295,7 @@ fn main() -> glib::ExitCode {
     });
     app.connect_startup(move |app| {
         let css = gtk::CssProvider::new();
-        css.load_from_string(&format!("{CSS}{}{}", corners_css(), tags::CSS));
+        css.load_from_string(&format!("{CSS}{}{}{}", corners_css(), tags::CSS, appimage::CSS));
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,
@@ -684,6 +685,7 @@ fn go_menu() -> gio::Menu {
             menu_item("桌面", "win.go::desktop", None),
             menu_item("文件", "win.go::documents", None),
             menu_item("下載", "win.go::downloads", None),
+            menu_item(appimage::FOLDER_TITLE, "win.go::applications", None),
             menu_item("垃圾桶", "win.go::trash", None),
             menu_item("網路", "win.go::network", None),
         ]),
@@ -1320,6 +1322,9 @@ impl Window {
             Where::Folder(ref f) if f.equal(&pane::trash()) => {
                 gio::ThemedIcon::new("user-trash-symbolic").upcast()
             }
+            Where::Folder(ref f) if f.equal(&appimage::folder()) => {
+                gio::ThemedIcon::new(appimage::FOLDER_ICON).upcast()
+            }
             Where::Folder(_) => gio::ThemedIcon::new("folder-symbolic").upcast(),
         };
         let page = self
@@ -1713,6 +1718,7 @@ impl Window {
                 "desktop" => special(glib::UserDirectory::Desktop).map(Where::Folder),
                 "documents" => special(glib::UserDirectory::Documents).map(Where::Folder),
                 "downloads" => special(glib::UserDirectory::Downloads).map(Where::Folder),
+                "applications" => Some(Where::Folder(appimage::folder())),
                 "trash" => Some(Where::Folder(pane::trash())),
                 "network" => Some(Where::Folder(gio::File::for_uri("network:///"))),
                 _ => None,
