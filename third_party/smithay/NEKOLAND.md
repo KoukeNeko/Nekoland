@@ -34,6 +34,7 @@ third_party/smithay` gives the change itself.
 | `0cd18e5` | `backend/input/mod.rs`, `backend/libinput/mod.rs` | What touchpad gestures need of libinput's events. |
 | pending | `xwayland/xwm/surface.rs` | `X11Surface::set_x11_input_focus` and `clear_x11_input_focus` for background key delivery without moving the Wayland seat focus. |
 | pending | `wayland/text_input/mod.rs`, `wayland/text_input/text_input_handle.rs`, `wayland/input_method/input_method_handle.rs` | Send `zwp_text_input_v3.done` on enable and non-preedit commits so Chromium/Electron send updated cursor rectangles, avoid `im.done` on pure cursor moves, buffer IM edits and drop mismatched `im.commit` instead of sending `done(0)`, clear stale popup rectangles across activations, omit the raw app-relative `text_input_rectangle` wire event before `popup_repositioned`, and deliver `enter`/`leave` to all client text-input instances. |
+| pending | `input/keyboard/mod.rs`, `wayland/input_method/input_method_handle.rs` | Forward repeat rate and delay changes to the active input method keyboard grab and avoid taking the two keyboard locks in opposite order. |
 
 Four of the changes are marked `// Nekoland:` in the source; the others are not.
 

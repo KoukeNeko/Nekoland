@@ -756,6 +756,28 @@ mod tests {
     }
 
     #[test]
+    fn active_ime_grab_receives_repeat_changes() {
+        let mut harness = Harness::new();
+        let (_app, _, mut ime, im_id, _, _surface) = harness.setup_app_and_ime();
+        let grab = ime.alloc_id();
+        ime.send(im_id, 5, &[WireArg::U32(grab)]);
+        harness.roundtrip(&mut ime);
+        ime.take_events();
+
+        let keyboard = harness.seat.get_keyboard().unwrap();
+        keyboard.change_repeat_info(0, 400);
+        keyboard.change_repeat_info(15, 350);
+        harness.roundtrip(&mut ime);
+        let repeats: Vec<_> = ime
+            .take_events()
+            .iter()
+            .filter(|event| event.object_id == grab && event.opcode == 3)
+            .map(|event| (event.u32_at(0), event.u32_at(4)))
+            .collect();
+        assert_eq!(repeats, [(0, 400), (15, 350)]);
+    }
+
+    #[test]
     fn enable_and_cursor_rect_commits_ack_serial_without_bumping_im_done() {
         let mut h = Harness::new();
         let (mut app, ti, mut ime, im, popup, _) = h.setup_app_and_ime();

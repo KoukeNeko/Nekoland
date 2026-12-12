@@ -1174,6 +1174,15 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
         guard.repeat_delay = delay;
         guard.repeat_rate = rate;
         #[cfg(feature = "wayland_frontend")]
+        if let GrabStatus::Active(_, grab) = &guard.grab {
+            use crate::wayland::input_method::InputMethodKeyboardGrab;
+            if let Some(ime) = grab.downcast_ref::<InputMethodKeyboardGrab>() {
+                if let Some(resource) = &ime.inner.lock().unwrap().grab {
+                    resource.repeat_info(rate, delay);
+                }
+            }
+        }
+        #[cfg(feature = "wayland_frontend")]
         for kbd in &*self.arc.known_kbds.lock().unwrap() {
             let Ok(kbd) = kbd.upgrade() else {
                 continue;

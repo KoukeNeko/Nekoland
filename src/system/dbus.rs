@@ -304,7 +304,8 @@ pub fn start(events: Sender<Event>) -> zbus::Result<Bus> {
     connection.object_server().at(WATCHER_PATH, watcher)?;
     // Another panel may already be the watcher, as GNOME on another seat is; waiting in line
     // takes the name when it ends, and the items register here again then.
-    match connection.request_name_with_flags(WATCHER_NAME, Default::default()) {
+    // zbus defaults allow replacement and disable queueing, so use no flags here.
+    match connection.request_name_with_flags(WATCHER_NAME, enumflags2::BitFlags::empty()) {
         Ok(zbus::fdo::RequestNameReply::InQueue) => {
             tracing::warn!("status items are shown elsewhere until that panel ends")
         }
