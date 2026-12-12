@@ -424,6 +424,7 @@ impl SessionLockHandler for Nekoland {
         if self.lock.as_ref().is_some_and(Lock::held) {
             return;
         }
+        self.stop_agent();
         let lock = confirmation.ext_session_lock().clone();
         let surfaces = self.lock.take().map(|lock| lock.surfaces).unwrap_or_default();
         self.lock = Some(Lock { lock, surfaces, guest: None, guest_since: Duration::MAX, guest_shown: false, since: Instant::now() });

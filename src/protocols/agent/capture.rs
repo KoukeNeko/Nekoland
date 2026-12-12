@@ -1,6 +1,7 @@
 //! Offscreen per-window screenshot capture and off-thread PNG encoding for background agents.
 
-use std::{os::unix::net::UnixStream, time::Duration};
+use super::policy::Ticket;
+use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use common::agent::{AgentPayload, AgentResponse, ErrorCode, ScreenshotResult};
@@ -19,21 +20,21 @@ use smithay::{
 
 use crate::{screencopy, Nekoland};
 
-pub(crate) struct PendingCapture {
+pub(super) struct PendingCapture {
     pub window_id: String,
     pub window: Window,
     pub include_popups: bool,
-    pub stream: UnixStream,
+    pub ticket: Ticket,
 }
 
-pub(crate) struct CompletedCapture {
-    pub stream: UnixStream,
+pub(super) struct CompletedCapture {
+    pub ticket: Ticket,
     pub reply: Vec<u8>,
 }
 
 fn spawn_png_encoder(
     tx: Sender<CompletedCapture>,
-    stream: UnixStream,
+    ticket: Ticket,
     window_id: String,
     logical_size: (i32, i32),
     pixel_size: (i32, i32),
@@ -41,25 +42,24 @@ fn spawn_png_encoder(
     argb: Vec<u8>,
 ) {
     let err_tx = tx.clone();
-    let err_stream = stream.try_clone();
-    let spawned = std::thread::Builder::new().name("nekoland-agent-png".into()).spawn(move || {
-        let response = encode_argb_png(window_id, logical_size, pixel_size, scale, argb);
-        let _ = tx.send(CompletedCapture {
-            stream,
-            reply: super::socket::encode_response_line(&response),
+
+    let spawned = std::thread::Builder::new()
+        .name("nekoland-agent-png".into())
+        .spawn(move || {
+            let response = encode_argb_png(window_id, logical_size, pixel_size, scale, argb);
+            let _ = tx.send(CompletedCapture {
+                ticket,
+                reply: super::socket::encode_response_line(ticket, response),
+            });
         });
-    });
     if let Err(err) = spawned {
         tracing::warn!("agent png thread: {err}");
-        if let Ok(reply_stream) = err_stream {
-            let reply = super::socket::encode_response_line(&AgentResponse::err(
-                ErrorCode::Internal,
-                format!("png encoder thread failed: {err}"),
-            ));
-            let _ = err_tx.send(CompletedCapture {
-                stream: reply_stream,
-                reply,
-            });
+        {
+            let reply = super::socket::encode_response_line(
+                ticket,
+                AgentResponse::err(ErrorCode::Internal, format!("png encoder thread failed: {err}")),
+            );
+            let _ = err_tx.send(CompletedCapture { ticket, reply });
         }
     }
 }
@@ -98,13 +98,19 @@ fn encode_argb_png(
 
 impl Nekoland {
     /// Queues a per-window offscreen screenshot and pings the renderer to draw on the next pass.
-    pub(crate) fn queue_agent_capture(&mut self, window_id: String, window: Window, include_popups: bool, stream: UnixStream) {
+    pub(super) fn queue_agent_capture(
+        &mut self,
+        window_id: String,
+        window: Window,
+        include_popups: bool,
+        ticket: Ticket,
+    ) {
         self.agent.mark_window_active(&window);
         self.agent.pending_captures.push(PendingCapture {
             window_id,
             window,
             include_popups,
-            stream,
+            ticket,
         });
         if let Some(redraw) = &self.redraw {
             redraw.ping();
@@ -119,10 +125,9 @@ impl Nekoland {
         let pending = std::mem::take(&mut self.agent.pending_captures);
         if self.is_locked() {
             for item in pending {
-                self.reply_agent_json(
-                    item.stream,
-                    &AgentResponse::err(ErrorCode::Locked, "session is locked"),
-                    "agent-capture-locked",
+                self.reply(
+                    item.ticket,
+                    AgentResponse::err(ErrorCode::Locked, "session is locked"),
                 );
             }
             return;
@@ -138,7 +143,7 @@ impl Nekoland {
     }
 
     fn capture_one_agent_window(
-        &self,
+        &mut self,
         renderer: &mut GlesRenderer,
         capture_tx: Option<&Sender<CompletedCapture>>,
         scale: f64,
@@ -146,21 +151,23 @@ impl Nekoland {
         now: Duration,
         item: PendingCapture,
     ) {
+        if !self.live(item.ticket) || self.current_window(item.ticket.session).is_err() {
+            self.respond(item.ticket, Err(ErrorCode::Revoked));
+            return;
+        }
         if !item.window.alive() {
-            self.reply_agent_json(
-                item.stream,
-                &AgentResponse::err(ErrorCode::WindowNotFound, "window closed before capture"),
-                "agent-capture-gone",
+            self.reply(
+                item.ticket,
+                AgentResponse::err(ErrorCode::WindowNotFound, "window closed before capture"),
             );
             return;
         }
         let geom = item.window.geometry();
         let pixel_size = geom.size.to_physical_precise_round(scale);
         if pixel_size.w <= 0 || pixel_size.h <= 0 {
-            self.reply_agent_json(
-                item.stream,
-                &AgentResponse::err(ErrorCode::CaptureFailed, "window has zero size"),
-                "agent-capture-empty",
+            self.reply(
+                item.ticket,
+                AgentResponse::err(ErrorCode::CaptureFailed, "window has zero size"),
             );
             return;
         }
@@ -183,28 +190,27 @@ impl Nekoland {
             item.window
                 .send_frame(output, now, Some(Duration::ZERO), |_, _| Some(output.clone()));
         }
-        let argb = match screencopy::capture_offscreen_argb(renderer, pixel_size, scale, &elements, [0.0; 4]) {
+        let argb = match screencopy::capture_offscreen_argb(renderer, pixel_size, scale, &elements, [0.0; 4])
+        {
             Ok(argb) => argb,
             Err(err) => {
-                self.reply_agent_json(
-                    item.stream,
-                    &AgentResponse::err(ErrorCode::CaptureFailed, format!("capture failed: {err}")),
-                    "agent-capture-err",
+                self.reply(
+                    item.ticket,
+                    AgentResponse::err(ErrorCode::CaptureFailed, format!("capture failed: {err}")),
                 );
                 return;
             }
         };
         let Some(tx) = capture_tx else {
-            self.reply_agent_json(
-                item.stream,
-                &AgentResponse::err(ErrorCode::Internal, "agent capture channel unavailable"),
-                "agent-capture-tx",
+            self.reply(
+                item.ticket,
+                AgentResponse::err(ErrorCode::Internal, "agent capture channel unavailable"),
             );
             return;
         };
         spawn_png_encoder(
             tx.clone(),
-            item.stream,
+            item.ticket,
             item.window_id,
             (geom.size.w, geom.size.h),
             (pixel_size.w, pixel_size.h),

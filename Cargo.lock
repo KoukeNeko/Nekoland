@@ -3334,7 +3334,6 @@ dependencies = [
  "nekoland-common",
  "serde",
  "serde_json",
- "zbus",
 ]
 
 [[package]]

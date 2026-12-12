@@ -130,13 +130,12 @@ fn observation_tools() -> Vec<Value> {
         ),
         tool_spec(
             "get_window_state",
-            "Read sparse AT-SPI2 outline with e1..eN refs and optional offscreen window PNG screenshot.",
+            "Read sparse AT-SPI2 outline with snapshot-scoped refs and optional offscreen window PNG screenshot.",
             json!({
                 "type": "object",
                 "properties": {
                     "window": { "type": "string", "description": "Window id, app_id, or title substring" },
-                    "screenshot": { "type": "boolean", "default": true },
-                    "include_popups": { "type": "boolean", "default": false },
+                    "screenshot": { "type": "boolean", "description": "Default follows the capture grant." },
                     "max_depth": { "type": "integer" }
                 }
             }),
@@ -157,7 +156,7 @@ fn pointer_tools() -> Vec<Value> {
     vec![
         tool_spec(
             "click",
-            "Click an element ref_id (AT-SPI2 semantic action first) or coordinates without stealing focus.",
+            "Click an element ref_id (AT-SPI2 only) or coordinates without stealing focus.",
             json!({
                 "type": "object",
                 "properties": {
@@ -174,12 +173,11 @@ fn pointer_tools() -> Vec<Value> {
         ),
         tool_spec(
             "hover",
-            "Move the background agent pointer over an element ref or window coordinates.",
+            "Move the background agent pointer to window coordinates.",
             json!({
                 "type": "object",
                 "properties": {
                     "window": { "type": "string" },
-                    "ref_id": { "type": "string" },
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "coord_space": coord_space_schema(),
@@ -195,7 +193,6 @@ fn pointer_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "window": { "type": "string" },
-                    "ref_id": { "type": "string" },
                     "x": { "type": "number" },
                     "y": { "type": "number" },
                     "dx": { "type": "number", "default": 0 },
@@ -290,7 +287,7 @@ fn call_get_state<B: AgentBackend>(session: &mut AgentSession<B>, args: &Value) 
     let Some(window) = args["window"].as_str() else {
         return tool_error("missing required 'window'");
     };
-    let screenshot = args["screenshot"].as_bool().unwrap_or(true);
+    let screenshot = args["screenshot"].as_bool();
     let popups = args["include_popups"].as_bool().unwrap_or(false);
     let depth = args["max_depth"].as_u64().and_then(|v| usize::try_from(v).ok());
     let view = match session.get_window_state(window, screenshot, popups, depth) {
@@ -393,7 +390,9 @@ fn call_drag<B: AgentBackend>(session: &mut AgentSession<B>, args: &Value) -> Va
 fn parse_coord_space(args: &Value) -> Result<CoordSpace, String> {
     args["coord_space"]
         .as_str()
-        .map_or(Ok(CoordSpace::Logical), |raw| CoordSpace::parse(raw).map_err(|e| e.message))
+        .map_or(Ok(CoordSpace::Logical), |raw| {
+            CoordSpace::parse(raw).map_err(|e| e.message)
+        })
 }
 
 pub fn parse_button(raw: Option<&str>) -> Result<MouseButton, String> {
@@ -438,10 +437,18 @@ mod tests {
     #[test]
     fn mcp_handles_initialize_notification_list_and_tool_calls() {
         let mut session = AgentSession::new(MockBackend::with_window());
-        let init = handle_line(&mut session, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+        let init = handle_line(
+            &mut session,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        )
+        .unwrap();
         assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
 
-        assert!(handle_line(&mut session, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        assert!(handle_line(
+            &mut session,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+        )
+        .is_none());
 
         let tools = handle_line(&mut session, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         let list = tools["result"]["tools"].as_array().unwrap();

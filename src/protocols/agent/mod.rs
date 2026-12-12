@@ -1,15 +1,16 @@
 //! Compositor-native background agent control, observation, authorization, and visual feedback.
 
+mod atspi;
 mod auth;
 mod capture;
 mod inject;
 mod keymap;
 mod overlay;
+mod policy;
 mod socket;
 
 use std::{
     collections::HashMap,
-    os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
 
@@ -26,9 +27,10 @@ use smithay::{
 };
 
 use self::{
-    auth::{AuthCheck, AuthDecision, PeerInfo, PendingAuth},
+    auth::{AuthCheck, AuthDecision, PeerInfo},
     capture::{CompletedCapture, PendingCapture},
     overlay::TargetVisual,
+    policy::{Connection, Grant, Ticket},
 };
 use crate::{
     privacy::{InUse, User},
@@ -43,33 +45,23 @@ const SESSION_TTL: Duration = Duration::from_secs(5);
 /// How long a background window retains `Activated` state after the last agent input.
 const TARGET_ACTIVATION_TTL: Duration = Duration::from_secs(4);
 
-#[derive(Clone)]
-struct ActiveSession {
-    pid: i32,
-    name: String,
-    window: Option<Window>,
-    last_seen: Instant,
-}
-
 #[derive(Default)]
 pub struct AgentState {
     pub paused: bool,
+    stopped: bool,
     pub(crate) hovered: Option<(ClientId, WlSurface)>,
-    pub(crate) pending_captures: Vec<PendingCapture>,
+    pending_captures: Vec<PendingCapture>,
     pub(crate) visuals: Vec<TargetVisual>,
     active_windows: Vec<(Window, Instant)>,
-    sessions: HashMap<String, ActiveSession>,
-    auth_pending: HashMap<String, Vec<PendingAuth>>,
+    clients: HashMap<u64, Connection>,
+    next_session: u64,
+    jobs: Option<std::sync::mpsc::SyncSender<atspi::Job>>,
     pub(crate) auth_tx: Option<Sender<AuthDecision>>,
-    pub(crate) capture_tx: Option<Sender<CompletedCapture>>,
+    capture_tx: Option<Sender<CompletedCapture>>,
     pub(crate) seat_keymap: Option<KeymapFile>,
 }
 
 impl AgentState {
-    pub(crate) fn drain_pending_auth(&mut self, name: &str) -> Vec<PendingAuth> {
-        self.auth_pending.remove(name).unwrap_or_default()
-    }
-
     pub(crate) fn visual_for(&self, window: &Window) -> Option<&TargetVisual> {
         self.visuals.iter().find(|v| v.window == *window)
     }
@@ -100,143 +92,371 @@ impl AgentState {
 
     pub(crate) fn forget_window(&mut self, window: &Window) {
         if let Some(target_surface) = window.wl_surface().as_deref() {
-            if self.hovered.as_ref().is_some_and(|(_, surf)| surf == target_surface) {
+            if self
+                .hovered
+                .as_ref()
+                .is_some_and(|(_, surf)| surf == target_surface)
+            {
                 self.hovered = None;
             }
         }
         self.visuals.retain(|v| v.window != *window);
         self.active_windows.retain(|(w, _)| w != window);
-        for session in self.sessions.values_mut() {
-            if session.window.as_ref() == Some(window) {
-                session.window = None;
-            }
-        }
+        self.clients
+            .retain(|_, c| c.grant.as_ref().is_none_or(|g| g.window != *window));
     }
 
-    /// Active agent sessions shown in the Privacy Island capsule/panel.
     pub(crate) fn is_busy(&self) -> bool {
-        !self.paused && !self.sessions.is_empty()
+        self.clients.values().any(|c| c.grant.is_some())
     }
 
     pub(crate) fn island_users(&self) -> Vec<User> {
-        if self.paused {
-            return Vec::new();
-        }
-        self.sessions
-            .values()
-            .map(|s| User {
-                pid: (s.pid > 0).then_some(s.pid),
-                name: s.name.clone(),
-                ids: vec![s.name.clone()],
+        let mut rows = Vec::new();
+        for (id, c) in &self.clients {
+            let Some(g) = &c.grant else {
+                continue;
+            };
+            let status = if self.paused {
+                "暫停"
+            } else if g.last_seen.elapsed() < SESSION_TTL {
+                "操作中"
+            } else {
+                "已授權"
+            };
+            let r = g.rights;
+            let rights = [
+                (r.inspect, "讀"),
+                (r.invoke, "按"),
+                (r.edit, "寫"),
+                (r.capture, "圖"),
+                (r.input, "鍵鼠"),
+            ]
+            .into_iter()
+            .filter_map(|(yes, t)| yes.then_some(t))
+            .collect::<Vec<_>>()
+            .join("·");
+            rows.push(User {
+                pid: None,
+                name: format!(
+                    "{status} {rights} {} → {}",
+                    c.peer.name,
+                    window_names(&g.window).0
+                ),
+                ids: vec![id.to_string()],
                 uses: InUse {
                     agent: true,
                     ..InUse::default()
                 },
-            })
-            .collect()
+            });
+        }
+        rows.sort_by(|a, b| a.ids.cmp(&b.ids));
+        if !rows.is_empty() {
+            rows.push(User {
+                pid: None,
+                name: "全部停止".into(),
+                ids: vec![],
+                uses: InUse {
+                    agent: true,
+                    ..InUse::default()
+                },
+            });
+        }
+        rows
     }
 
-    pub(crate) fn target_window_for_pid(&self, pid: Option<i32>, name: &str) -> Option<&Window> {
-        self.sessions
-            .values()
-            .find(|s| (pid.is_some() && Some(s.pid) == pid) || s.name == name)
-            .and_then(|s| s.window.as_ref())
+    pub(crate) fn grant_window(&self, id: u64) -> Option<&Window> {
+        Some(&self.clients.get(&id)?.grant.as_ref()?.window)
     }
 }
 
 impl Nekoland {
-    /// Handles an incoming JSON request on the background-agent socket.
-    pub(crate) fn handle_agent_request(&mut self, peer: PeerInfo, request: AgentRequest, stream: UnixStream) {
+    pub(crate) fn revoke_agent(&mut self, id: u64) {
+        self.agent.clients.remove(&id);
+        self.agent.pending_captures.retain(|p| p.ticket.session != id);
+        self.agent_clear_hover();
+        self.restore_agent_activations();
+    }
+
+    fn current_window(&self, id: u64) -> Result<WindowInfo, ErrorCode> {
         if self.is_locked() {
-            let resp = AgentResponse::err(ErrorCode::Locked, "session is locked");
-            self.reply_agent_json(stream, &resp, "agent-locked");
-            return;
+            return Err(ErrorCode::Locked);
         }
-        let policy = auth::check_policy(&self.config.agent_clients, &peer.name);
-        if matches!(policy, AuthCheck::Deny) {
-            let resp = AgentResponse::err(
-                ErrorCode::Denied,
-                format!("background agent access denied for {}", peer.name),
-            );
-            self.reply_agent_json(stream, &resp, "agent-denied");
-            return;
+        if self.agent.paused {
+            return Err(ErrorCode::Paused);
         }
-        match &request {
-            AgentRequest::Status => {
-                let status = self.agent_status();
-                self.reply_agent_json(stream, &AgentResponse::ok(AgentPayload::Status(status)), "agent-status");
-                return;
+        let c = self.agent.clients.get(&id).ok_or(ErrorCode::Revoked)?;
+        let g = c.grant.as_ref().ok_or(ErrorCode::Denied)?;
+        if g.expires <= Instant::now()
+            || !g.window.alive()
+            || auth::check_policy(&self.config.agent_clients, &c.peer.name) == AuthCheck::Deny
+            || self.foreign_toplevels.window_by_id(&g.id) != Some(&g.window)
+        {
+            return Err(ErrorCode::Revoked);
+        }
+        let all = self.agent_window_list();
+        let mut w = all
+            .iter()
+            .find(|w| w.id == g.id)
+            .ok_or(ErrorCode::WindowNotFound)?
+            .clone();
+        if c.target
+            .as_ref()
+            .is_some_and(|(pid, title, app)| *pid != w.pid || *title != w.title || *app != w.app_id)
+        {
+            return Err(ErrorCode::StaleRef);
+        }
+        if policy::sensitive(&w) {
+            return Err(ErrorCode::Sensitive);
+        }
+        if all
+            .iter()
+            .any(|other| other.id != w.id && other.pid == w.pid && other.title == w.title)
+        {
+            return Err(ErrorCode::AmbiguousTarget);
+        }
+        w.rights = g.rights;
+        Ok(w)
+    }
+
+    fn dispatch(&mut self, t: Ticket, request: AgentRequest) -> Result<Option<AgentResponse>, ErrorCode> {
+        use AgentRequest as Op;
+        let id = t.session;
+        let client = self.agent.clients.get(&id).ok_or(ErrorCode::Revoked)?;
+        if t.seq == 1 {
+            return if matches!(request, Op::Hello { version: 2 }) {
+                Ok(Some(AgentResponse::ack(None)))
+            } else {
+                Err(ErrorCode::Unsupported)
+            };
+        }
+        if self.is_locked() {
+            return Err(ErrorCode::Locked);
+        }
+        if auth::check_policy(&self.config.agent_clients, &client.peer.name) == AuthCheck::Deny {
+            return Err(ErrorCode::Denied);
+        }
+        let ack = Ok(Some(AgentResponse::ack(None)));
+        match request {
+            Op::Status => {
+                return Ok(Some(AgentResponse::ok(AgentPayload::Status(self.agent_status()))));
             }
-            AgentRequest::Pause => {
-                self.pause_agent();
-                self.reply_agent_json(stream, &AgentResponse::ack(Some("paused".into())), "agent-pause");
-                return;
+            Op::Stop => {
+                self.stop_except(Some(id));
+                return ack;
             }
-            AgentRequest::Stop => {
-                self.stop_agent();
-                self.reply_agent_json(stream, &AgentResponse::ack(Some("stopped".into())), "agent-stop");
-                return;
+            Op::Pause => {
+                if self.agent.stopped {
+                    return Err(ErrorCode::Revoked);
+                }
+                self.pause_except(Some(id));
+                return ack;
+            }
+            Op::Resume => {
+                if self.agent.stopped {
+                    return Err(ErrorCode::Revoked);
+                }
+                self.resume_agent();
+                return ack;
             }
             _ => {}
         }
-
-        match policy {
-            AuthCheck::Allow => self.dispatch_authorized_agent(&peer, request, stream),
-            AuthCheck::Deny => unreachable!(),
-            AuthCheck::Prompt => {
-                let tx = self.agent.auth_tx.clone();
-                auth::enqueue_pending(&mut self.agent.auth_pending, tx.as_ref(), peer, request, stream);
-            }
+        if self.agent.paused {
+            return Err(ErrorCode::Paused);
         }
+        if matches!(request, Op::ListWindows) && client.grant.is_none() {
+            self.choose_window(id, client.peer.name.clone())?;
+            return Ok(None);
+        }
+        let window = self.current_window(id)?;
+        if matches!(request, Op::ListWindows) {
+            return Ok(Some(AgentResponse::ok(AgentPayload::Windows {
+                windows: vec![window],
+            })));
+        }
+        policy::access(&window.id, window.rights, &request)?;
+        let client = self.agent.clients.get_mut(&id).ok_or(ErrorCode::Revoked)?;
+        let grant = client.grant.as_mut().ok_or(ErrorCode::Revoked)?;
+        let mut deadline = grant.expires.min(Instant::now() + Duration::from_secs(2));
+        client.target = Some((window.pid, window.title.clone(), window.app_id.clone()));
+        let reference = match &request {
+            Op::Invoke { ref_id, .. } | Op::Edit { ref_id, .. } => {
+                let snapshot = grant.snapshot.as_ref().ok_or(ErrorCode::StaleRef)?;
+                deadline = deadline.min(snapshot.expires);
+                Some(snapshot.lookup(ref_id)?)
+            }
+            _ => None,
+        };
+        // get_window_state may fetch an image immediately after Inspect.
+        if !matches!(request, Op::Screenshot { .. }) {
+            grant.snapshot = None;
+        }
+        grant.last_seen = Instant::now();
+        client.permit = atspi::Permit::default();
+        let job = atspi::Job {
+            ticket: t,
+            window,
+            request,
+            deadline,
+            reference,
+            permit: client.permit.clone(),
+            submit_target: client.submitting.clone(),
+        };
+        self.agent
+            .jobs
+            .as_ref()
+            .ok_or(ErrorCode::Unavailable)?
+            .try_send(job)
+            .map_err(|_| ErrorCode::HumanBusy)?;
+        Ok(None)
     }
 
-    pub(crate) fn dispatch_authorized_agent(&mut self, peer: &PeerInfo, request: AgentRequest, stream: UnixStream) {
-        if self.is_locked() {
-            let resp = AgentResponse::err(ErrorCode::Locked, "session is locked");
-            self.reply_agent_json(stream, &resp, "agent-locked");
-            return;
+    fn choose_window(&mut self, id: u64, name: String) -> Result<(), ErrorCode> {
+        if self.agent.clients.values().any(|c| c.prompting) {
+            return Err(ErrorCode::HumanBusy);
         }
-        if matches!(request, AgentRequest::Resume) {
-            self.resume_agent();
-            self.reply_agent_json(stream, &AgentResponse::ack(Some("resumed".into())), "agent-resume");
-            return;
+        let all = self.agent_window_list();
+        let choices: Vec<_> = all
+            .iter()
+            .filter(|w| {
+                !policy::sensitive(w)
+                    && !all
+                        .iter()
+                        .any(|other| other.id != w.id && other.pid == w.pid && other.title == w.title)
+            })
+            .map(|w| {
+                (
+                    w.id.clone(),
+                    format!(
+                        "桌面 {} · {} · {} · {}",
+                        w.workspace + 1,
+                        w.pid.unwrap_or_default(),
+                        w.app_id,
+                        w.title
+                    )
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(100)
+                    .collect(),
+                )
+            })
+            .collect();
+        if choices.is_empty() {
+            return Err(ErrorCode::WindowNotFound);
         }
-        if self.agent.paused {
-            let resp = AgentResponse::err(ErrorCode::Paused, "background agent control is paused");
-            self.reply_agent_json(stream, &resp, "agent-paused");
-            return;
-        }
+        let tx = self.agent.auth_tx.clone().ok_or(ErrorCode::Unavailable)?;
+        let client = self.agent.clients.get_mut(&id).ok_or(ErrorCode::Revoked)?;
+        client.permit = atspi::Permit::default();
+        auth::prompt(id, name, client.permit.clone(), choices, tx).map_err(|_| ErrorCode::Unavailable)?;
+        self.agent.clients.get_mut(&id).unwrap().prompting = true;
+        Ok(())
+    }
 
-        let target_window = self.request_window(&request);
-        self.record_session(peer, target_window);
-
-        if let AgentRequest::Screenshot {
-            window_id,
-            include_popups,
-        } = request
-        {
-            match self.resolve_window(&window_id) {
-                Ok(window) => self.queue_agent_capture(window_id, window, include_popups, stream),
-                Err((code, msg)) => self.reply_agent_json(stream, &AgentResponse::err(code, msg), "agent-shot-missing"),
+    fn decided(&mut self, decision: AuthDecision) {
+        let id = decision.id;
+        let Some(c) = self.agent.clients.get(&id).filter(|c| c.prompting) else {
+            return;
+        };
+        let ticket = Ticket {
+            session: id,
+            seq: c.seq,
+        };
+        let choice = decision.choice.and_then(|(key, rights)| {
+            let window = self.resolve_window(&key).ok()?;
+            if rights == Default::default() || self.is_locked() || self.agent.paused {
+                return None;
             }
+            Some(Grant {
+                window,
+                id: key,
+                rights,
+                expires: Instant::now() + policy::TTL,
+                snapshot: None,
+                last_seen: Instant::now(),
+            })
+        });
+        let c = self.agent.clients.get_mut(&id).unwrap();
+        c.prompting = false;
+        c.grant = choice;
+        let result = self
+            .current_window(id)
+            .map(|w| AgentResponse::ok(AgentPayload::Windows { windows: vec![w] }));
+        if result.is_err() {
+            self.agent.clients.get_mut(&id).unwrap().grant = None;
+        } else {
+            self.agent.stopped = false;
+        }
+        self.respond(ticket, result);
+    }
+
+    fn worker_event(&mut self, event: atspi::Event) {
+        use atspi::{Delivery, Event};
+        let (t, result) = match event {
+            Event::Prepare(ticket, tx) => {
+                let _ = tx.send(self.live(ticket) && self.current_window(ticket.session).is_ok());
+                return;
+            }
+            Event::Done(t, r) => (t, r),
+        };
+        if !self.live(t) {
             return;
         }
-
-        let response = self.run_authorized_action(peer, request);
-        self.reply_agent_json(stream, &response, "agent-action");
+        let id = t.session;
+        let result = self.current_window(id).and_then(|w| result.map(|d| (w, d)));
+        let submitted = self.agent.clients[&id].submitting.is_some();
+        let response = match result {
+            Err(e) if submitted => Ok(AgentResponse::err(e, "text edited; Enter not sent")),
+            Err(e) => Err(e),
+            Ok((_, Delivery::Outline(reply, snapshot))) => {
+                if let Some(g) = self.agent.clients.get_mut(&id).and_then(|c| c.grant.as_mut()) {
+                    g.snapshot = Some(snapshot);
+                }
+                Ok(reply)
+            }
+            Ok((w, Delivery::Action { submit })) => {
+                let c = &self.agent.clients[&id];
+                let peer = c.peer.clone();
+                let window = c.grant.as_ref().unwrap().window.clone();
+                self.agent_record_activity(&window, &peer.name);
+                if submit.is_some() {
+                    self.agent.clients.get_mut(&id).unwrap().submitting = submit;
+                    let req = AgentRequest::KeyPress {
+                        window_id: w.id,
+                        combo: "Return".into(),
+                    };
+                    if let Err(e) = self.dispatch(t, req) {
+                        self.reply(t, AgentResponse::err(e, "text edited; Enter not sent"));
+                    }
+                    return;
+                }
+                Ok(AgentResponse::ack(None))
+            }
+            Ok((_, Delivery::Raw(AgentRequest::Screenshot { window_id, .. }))) => {
+                let window = self.agent.grant_window(id).unwrap().clone();
+                self.queue_agent_capture(window_id, window, false, t);
+                return;
+            }
+            Ok((_, Delivery::Raw(op))) => {
+                let peer = self.agent.clients[&id].peer.clone();
+                let mut response = self.run_authorized_action(&peer, op);
+                if submitted && !response.ok {
+                    response.error = Some("text edited; Enter not sent".into());
+                }
+                Ok(response)
+            }
+        };
+        self.respond(t, response);
     }
 
     fn run_authorized_action(&mut self, peer: &PeerInfo, request: AgentRequest) -> AgentResponse {
         match request {
-            AgentRequest::ListWindows => AgentResponse::ok(AgentPayload::Windows {
-                windows: self.agent_window_list(),
-            }),
             AgentRequest::PointerMove {
                 window_id,
                 x,
                 y,
                 hold_hover,
-            } => self.on_window_action(&window_id, |s, w| s.agent_pointer_move(w, x, y, hold_hover, &peer.name)),
+            } => self.on_window_action(&window_id, |s, w| {
+                s.agent_pointer_move(w, x, y, hold_hover, &peer.name)
+            }),
             AgentRequest::PointerClick {
                 window_id,
                 x,
@@ -263,18 +483,16 @@ impl Nekoland {
                 y,
                 dx,
                 dy,
-            } => self.on_window_action(&window_id, |s, w| s.agent_pointer_scroll(w, x, y, dx, dy, &peer.name)),
+            } => self.on_window_action(&window_id, |s, w| {
+                s.agent_pointer_scroll(w, x, y, dx, dy, &peer.name)
+            }),
             AgentRequest::KeyPress { window_id, combo } => {
                 self.on_window_action(&window_id, |s, w| s.agent_key_press(w, &combo, &peer.name))
             }
             AgentRequest::TypeText { window_id, text } => {
                 self.on_window_action(&window_id, |s, w| s.agent_type_text(w, &text, &peer.name))
             }
-            AgentRequest::Status
-            | AgentRequest::Pause
-            | AgentRequest::Resume
-            | AgentRequest::Stop
-            | AgentRequest::Screenshot { .. } => AgentResponse::ack(None),
+            _ => AgentResponse::err(ErrorCode::InvalidRequest, "expected input"),
         }
     }
 
@@ -301,67 +519,57 @@ impl Nekoland {
             .ok_or_else(|| (ErrorCode::WindowNotFound, format!("unknown window: {window_id}")))
     }
 
-    fn request_window(&self, request: &AgentRequest) -> Option<Window> {
-        let id = match request {
-            AgentRequest::Screenshot { window_id, .. }
-            | AgentRequest::PointerMove { window_id, .. }
-            | AgentRequest::PointerClick { window_id, .. }
-            | AgentRequest::PointerDrag { window_id, .. }
-            | AgentRequest::PointerScroll { window_id, .. }
-            | AgentRequest::KeyPress { window_id, .. }
-            | AgentRequest::TypeText { window_id, .. } => window_id,
-            _ => return None,
-        };
-        self.foreign_toplevels.window_by_id(id).cloned()
-    }
-
-    fn record_session(&mut self, peer: &PeerInfo, window: Option<Window>) {
-        let entry = self
-            .agent
-            .sessions
-            .entry(peer.name.clone())
-            .or_insert_with(|| ActiveSession {
-                pid: peer.pid,
-                name: peer.name.clone(),
-                window: None,
-                last_seen: Instant::now(),
-            });
-        entry.pid = peer.pid;
-        entry.last_seen = Instant::now();
-        if window.is_some() {
-            entry.window = window;
-        }
-    }
-
     pub(crate) fn agent_status(&self) -> AgentStatus {
-        let latest = self.agent.sessions.values().max_by_key(|s| s.last_seen);
-        let active_window = latest.and_then(|s| s.window.clone()).filter(IsAlive::alive);
         AgentStatus {
-            paused: self.agent.paused,
+            paused: self.agent.paused || self.agent.stopped,
             locked: self.is_locked(),
-            active_sessions: self.agent.sessions.len(),
-            active_window_id: active_window.as_ref().and_then(|w| self.foreign_toplevels.identifier(w)),
-            active_window_title: active_window.as_ref().map(|w| window_names(w).0),
+            active_sessions: self.agent.clients.values().filter(|c| c.grant.is_some()).count(),
+            active_window_id: None,
+            active_window_title: None,
             visual_overlay: self.config.agent_visual_overlay,
         }
     }
 
     pub(crate) fn pause_agent(&mut self) {
+        self.pause_except(None);
+    }
+    fn pause_except(&mut self, keep: Option<u64>) {
+        // A partially written reply cannot be retracted. Terminate its stream and
+        // discard pending prompts and in-flight jobs before allowing any resume.
+        self.agent.clients.retain(|id, c| !c.busy || Some(*id) == keep);
+
         self.agent.paused = true;
+        self.agent.pending_captures.clear();
+        for c in self.agent.clients.values_mut() {
+            c.permit.cancel();
+            if let Some(g) = &mut c.grant {
+                g.snapshot = None;
+            }
+        }
         self.agent_clear_hover();
         self.restore_agent_activations();
     }
 
     pub(crate) fn resume_agent(&mut self) {
-        self.agent.paused = false;
+        if !self.is_locked() {
+            self.agent.paused = false;
+        }
     }
 
     pub(crate) fn stop_agent(&mut self) {
-        self.agent.paused = true;
-        self.agent_clear_hover();
-        self.agent.sessions.clear();
+        self.stop_except(None);
+    }
+
+    fn stop_except(&mut self, keep: Option<u64>) {
+        self.pause_except(keep);
+        self.agent.clients.retain(|id, c| {
+            c.grant = None;
+            Some(*id) == keep
+        });
         self.agent.visuals.clear();
-        self.restore_agent_activations();
+        self.agent.stopped = true;
+        // No surviving grants. The next list request must open a fresh chooser.
+        self.agent.paused = false;
     }
 
     pub(crate) fn agent_activate_window(&mut self, window: &Window) {
@@ -426,7 +634,9 @@ impl Nekoland {
         } else {
             let geom = window.geometry();
             let center = Point::from((f64::from(geom.size.w) / 2.0, f64::from(geom.size.h) / 2.0));
-            self.agent.visuals.push(TargetVisual::new(window.clone(), center, label));
+            self.agent
+                .visuals
+                .push(TargetVisual::new(window.clone(), center, label));
         }
         if let Some(redraw) = &self.redraw {
             redraw.ping();
@@ -435,7 +645,17 @@ impl Nekoland {
 
     /// Periodic maintenance called during `prepare_frame`.
     pub(crate) fn tick_agent(&mut self) {
-        self.agent.sessions.retain(|_, s| s.last_seen.elapsed() < SESSION_TTL);
+        let now = Instant::now();
+        self.agent.clients.retain(|_, c| {
+            if (c.busy || c.grant.is_none()) && c.since.elapsed() >= Duration::from_secs(90) {
+                return false;
+            }
+            c.grant.as_ref().is_none_or(|g| {
+                g.window.alive()
+                    && g.expires > now
+                    && auth::check_policy(&self.config.agent_clients, &c.peer.name) != AuthCheck::Deny
+            })
+        });
         let human_focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
         let mut expired = Vec::new();
         self.agent.active_windows.retain(|(window, at)| {
@@ -467,16 +687,25 @@ impl Nekoland {
             .filter_map(|window| {
                 let id = self.foreign_toplevels.identifier(window)?;
                 let (title, app_id) = window_names(window);
-                let geom = self.space.element_geometry(window).unwrap_or_else(|| window.geometry());
+                let geom = self
+                    .space
+                    .element_geometry(window)
+                    .unwrap_or_else(|| window.geometry());
                 let is_min = self.minimized.iter().any(|(w, _)| w == window);
                 let ws = self.workspaces.index_of(window).unwrap_or(active_ws);
                 let occluded = is_min || ws != active_ws || self.is_window_occluded(&on_screen, window, geom);
                 Some(WindowInfo {
+                    rights: Default::default(),
                     id,
                     app_id,
                     title,
                     pid: self.window_pid(window),
-                    backend: if window.x11_surface().is_some() { "x11" } else { "wayland" }.into(),
+                    backend: if window.x11_surface().is_some() {
+                        "x11"
+                    } else {
+                        "wayland"
+                    }
+                    .into(),
                     x: geom.loc.x,
                     y: geom.loc.y,
                     width: geom.size.w,

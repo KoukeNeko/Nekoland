@@ -2,38 +2,51 @@
 
 [Nekoland](../README.md) / [Documentation](../README.md#documentation)
 
-Use `nekoland-agent` to inspect and control background windows while keeping
-the pointer, keyboard focus and current desktop in place.
+Use `nekoland-agent` to inspect or control an approved window. See the
+[agent configuration](configuration.md#background-agents) and
+[privacy indicators](sessions.md#privacy-indicators) for user controls.
 
-[Permissions](#permissions) · [CLI](#cli) · [Socket protocol](#socket-protocol) · [MCP server](#mcp-server)
+[Permissions](#permissions) ·
+[Interactive CLI](#interactive-cli) ·
+[Socket protocol](#socket-protocol) ·
+[Accessibility and isolation](#accessibility-and-isolation) ·
+[MCP server](#mcp-server) ·
+[Integration tests](#integration-tests)
 
 ## Permissions
 
-The compositor identifies clients using `SO_PEERCRED`. On the first request from
-an unknown client, `nekoland-confirm agent` asks for permission. Nekoland saves the
-decision in [`agent_clients`](configuration.md#background-agents). Review or change
-access in **Settings › 隱私 › 背景操作 (Agent)**.
+The first window lookup opens a local chooser. Select a window and grant only the operations
+the task needs. Reading accessible controls is checked initially. Activating controls, editing
+text, capturing a window and sending keyboard or pointer input are separate permissions.
+A grant lasts at most ten minutes on one connection. Closing the window or connection,
+locking the screen or revoking the grant ends it. The privacy island shows both recent activity
+and idle grants. Each stop button revokes one grant. 全部停止 cancels all grants, including
+outstanding approvals. Resume cannot restore them. An action already sent to an application
+may finish after stopping.
 
-The [privacy indicator](sessions.md#privacy-indicators) shows active agents and
-lets you stop them. A teal cursor badge, click ripple and border highlight the
-target window when `agent_visual_overlay` is enabled. Foreground windows can
-cover these indicators.
+## Interactive CLI
 
-## CLI
-
-Run `nekoland-agent windows` to list windows. Use
-`nekoland-agent state <window-id> --no-screenshot` to inspect the AT-SPI2 tree.
-Omit `--no-screenshot` to include a screenshot. The CLI and MCP server support
-accessibility actions through element references such as `e1`, compositor input
-as a fallback, and bounded retries when the compositor reports `human_busy`.
+Run `nekoland-agent interactive` to keep the connection open across commands. Enter `windows`,
+then `state <window-id> --no-screenshot`. Use the complete reference from that outline with
+`click <window-id> --ref <reference>`. References expire after 30 seconds, another inspection,
+an action or a pause. A one-shot CLI command cannot reuse a previous process's references.
+The interactive prompt accepts a JSON array of arguments for text containing spaces.
 
 ## Socket protocol
 
-`$NEKOLAND_AGENT_SOCKET` points to `$XDG_RUNTIME_DIR/nekoland-agent-<display>.sock`
-with mode `0600`. The socket accepts line-delimited JSON requests for window
-listing (`list_windows`), offscreen PNG capture (`screenshot`), client-scoped
-input (`pointer_*`, `key_press`, `type_text`) and session control (`pause`,
-`resume`, `stop`, `status`). Requests are refused while the screen is locked.
+The v2 endpoint at `$NEKOLAND_AGENT_SOCKET` uses a private Unix stream and JSON Lines.
+Start with `{"request_id":1,"op":"hello","version":2}`, then increment the ID for each request,
+waiting for its reply before sending the next. The legacy socket accepts stop only.
+Upgrade the compositor, nekoland-confirm and nekoland-agent together.
+
+## Accessibility and isolation
+
+A compositor worker resolves AT-SPI nodes and executes named actions. A failed semantic
+action never falls back to coordinates. Raw input and capture require a complete sensitivity
+check, so windows without a matching accessibility tree, ambiguous frames and protected
+fields may prevent these operations. Additional popups are excluded. Applications can omit
+sensitive metadata. These controls govern Nekoland's Agent interface only. A host with its
+own access to the accessibility bus or other desktop APIs requires separate isolation.
 
 ## MCP server
 
@@ -49,3 +62,8 @@ Register the stdio MCP server in Claude Code or Codex with this configuration.
   }
 }
 ```
+
+## Integration tests
+
+Run `scripts/test-agent-session.sh` for the isolated Linux socket and GTK tests. They use
+Xvfb, dbus-run-session, at-spi2-registryd and system Python with GTK 4 introspection.

@@ -238,5 +238,5 @@ See [background agent permissions](automation.md#permissions).
 
 | Key | Meaning |
 | --- | --- |
-| `agent_clients` | Saved permissions by caller name. An unknown caller triggers a confirmation prompt. Review decisions in Settings › 隱私 › 背景操作 (Agent). |
+| `agent_clients` | Caller-name policy for background automation. False blocks requests. True still requires the window chooser on every new connection. |
 | `agent_visual_overlay` | Whether a window being driven in the background shows the Agent highlight border, click ripple, and cursor badge; on unless set |

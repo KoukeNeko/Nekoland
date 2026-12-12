@@ -10,12 +10,12 @@ use std::{
 };
 
 use common::agent::{
-    AgentPayload, AgentRequest, AgentResponse, AgentStatus, ErrorCode, MouseButton, ScreenshotResult, WindowInfo,
-    AGENT_SOCKET_ENV, AGENT_SOCKET_PREFIX, AGENT_SOCKET_SUFFIX,
+    AgentPayload, AgentRequest, AgentStatus, ErrorCode, MouseButton, ReplyFrame, RequestFrame,
+    ScreenshotResult, WindowInfo, AGENT_SOCKET_ENV, AGENT_SOCKET_PREFIX, AGENT_SOCKET_SUFFIX,
 };
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Error returned by the background-agent socket client or window resolver.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,54 +52,61 @@ impl fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-/// Synchronous client speaking one-request-per-connection JSON lines to Nekoland.
-#[derive(Clone, Debug)]
+/// One ordered stream per session. Never replay an action after an I/O failure.
+#[derive(Debug)]
 pub struct AgentClient {
-    socket_path: PathBuf,
+    state: std::cell::RefCell<(BufReader<UnixStream>, u64)>,
 }
 
 impl AgentClient {
-    /// Discovers the compositor agent socket from environment variables or `$XDG_RUNTIME_DIR`.
     pub fn discover() -> Result<Self, ClientError> {
-        Ok(Self::with_socket(resolve_socket_path()?))
+        Self::with_socket(&resolve_socket_path()?)
     }
 
-    pub fn with_socket(path: PathBuf) -> Self {
-        Self { socket_path: path }
-    }
-
-    /// Sends `request` over the agent socket and returns the typed payload or structured error.
-    pub fn send(&self, request: &AgentRequest) -> Result<AgentPayload, ClientError> {
-        let mut stream = UnixStream::connect(&self.socket_path)
-            .map_err(|err| ClientError::io(format!("connect {}: {err}", self.socket_path.display())))?;
-        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-
-        let mut line = serde_json::to_vec(request)
-            .map_err(|err| ClientError::io(format!("encode request: {err}")))?;
-        line.push(b'\n');
+    fn with_socket(path: &std::path::Path) -> Result<Self, ClientError> {
+        let stream = UnixStream::connect(path)
+            .map_err(|err| ClientError::io(format!("connect {}: {err}", path.display())))?;
         stream
-            .write_all(&line)
-            .and_then(|()| stream.flush())
-            .map_err(|err| ClientError::io(format!("write request: {err}")))?;
+            .set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(|e| ClientError::io(e.to_string()))?;
+        stream
+            .set_read_timeout(Some(READ_TIMEOUT))
+            .map_err(|e| ClientError::io(e.to_string()))?;
+        let client = Self {
+            state: std::cell::RefCell::new((BufReader::new(stream), 0)),
+        };
+        expect_ack(client.send(&AgentRequest::Hello { version: 2 })?)?;
+        Ok(client)
+    }
 
+    pub fn send(&self, request: &AgentRequest) -> Result<AgentPayload, ClientError> {
+        let mut state = self.state.borrow_mut();
+        let (reader, seq) = &mut *state;
+        *seq += 1;
+        let mut line = serde_json::to_vec(&RequestFrame {
+            request_id: *seq,
+            request: request.clone(),
+        })
+        .map_err(|e| ClientError::io(e.to_string()))?;
+        line.push(b'\n');
         let mut reply = String::new();
-        BufReader::new(stream)
-            .read_line(&mut reply)
-            .map_err(|err| ClientError::io(format!("read reply: {err}")))?;
-        if reply.trim().is_empty() {
-            return Err(ClientError::io("compositor closed agent socket without replying"));
+        reader
+            .get_mut()
+            .write_all(&line)
+            .and_then(|()| reader.read_line(&mut reply))
+            .map_err(|e| ClientError::io(format!("outcome unknown, do not replay: {e}")))?;
+        let frame: ReplyFrame = serde_json::from_str(&reply)
+            .map_err(|_| ClientError::io("session ended or invalid reply; outcome unknown, do not replay"))?;
+        if frame.request_id != *seq {
+            return Err(ClientError::io("unexpected reply id"));
         }
-        let parsed: AgentResponse = serde_json::from_str(reply.trim())
-            .map_err(|err| ClientError::io(format!("decode reply: {err}")))?;
+        let parsed = frame.response;
         if parsed.ok {
-            parsed
-                .result
-                .ok_or_else(|| ClientError::io("missing payload on successful reply"))
+            parsed.result.ok_or_else(|| ClientError::io("missing payload"))
         } else {
             Err(ClientError::protocol(
                 parsed.code,
-                parsed.error.unwrap_or_else(|| "request refused".to_string()),
+                parsed.error.unwrap_or_else(|| "request refused".into()),
             ))
         }
     }
@@ -186,7 +193,14 @@ impl AgentClient {
         })?)
     }
 
-    pub fn pointer_scroll(&self, window_id: &str, x: f64, y: f64, dx: f64, dy: f64) -> Result<(), ClientError> {
+    pub fn pointer_scroll(
+        &self,
+        window_id: &str,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), ClientError> {
         expect_ack(self.send(&AgentRequest::PointerScroll {
             window_id: window_id.to_string(),
             x,
@@ -247,10 +261,16 @@ pub fn resolve_socket_path() -> Result<PathBuf, ClientError> {
 }
 
 /// Chooses the matching socket from discovered runtime entries, separated for unit testing.
-pub fn select_socket_candidate(wayland_display: Option<&str>, entries: &[PathBuf]) -> Result<PathBuf, ClientError> {
+pub fn select_socket_candidate(
+    wayland_display: Option<&str>,
+    entries: &[PathBuf],
+) -> Result<PathBuf, ClientError> {
     if let Some(display) = wayland_display {
         let wanted = format!("{AGENT_SOCKET_PREFIX}{display}{AGENT_SOCKET_SUFFIX}");
-        if let Some(found) = entries.iter().find(|p| p.file_name() == Some(OsStr::new(&wanted))) {
+        if let Some(found) = entries
+            .iter()
+            .find(|p| p.file_name() == Some(OsStr::new(&wanted)))
+        {
             return Ok(found.clone());
         }
     }
@@ -318,6 +338,7 @@ mod tests {
 
     fn sample_window(id: &str, app_id: &str, title: &str) -> WindowInfo {
         WindowInfo {
+            rights: Default::default(),
             id: id.into(),
             app_id: app_id.into(),
             title: title.into(),
@@ -338,9 +359,12 @@ mod tests {
 
     #[test]
     fn socket_selection_prefers_display_then_single_fallback() {
-        let a = PathBuf::from("/run/user/1000/nekoland-agent-wayland-0.sock");
-        let b = PathBuf::from("/run/user/1000/nekoland-agent-wayland-1.sock");
-        assert_eq!(select_socket_candidate(Some("wayland-1"), &[a.clone(), b.clone()]).unwrap(), b);
+        let a = PathBuf::from("/run/user/1000/nekoland-agent-wayland-0.v2.sock");
+        let b = PathBuf::from("/run/user/1000/nekoland-agent-wayland-1.v2.sock");
+        assert_eq!(
+            select_socket_candidate(Some("wayland-1"), &[a.clone(), b.clone()]).unwrap(),
+            b
+        );
         assert_eq!(
             select_socket_candidate(Some("wayland-9"), std::slice::from_ref(&a)).unwrap(),
             a
@@ -371,11 +395,17 @@ mod tests {
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).unwrap();
         let server = std::thread::spawn(move || {
-            for idx in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
+            use common::agent::AgentResponse;
+            let (mut stream, _) = listener.accept().unwrap();
+            for idx in 0..3 {
                 let mut line = String::new();
                 BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                let frame: RequestFrame = serde_json::from_str(&line).unwrap();
+                assert_eq!(frame.request_id, idx + 1);
                 let reply = if idx == 0 {
+                    assert!(matches!(frame.request, AgentRequest::Hello { version: 2 }));
+                    AgentResponse::ack(None)
+                } else if idx == 1 {
                     AgentResponse::ok(AgentPayload::Status(AgentStatus {
                         paused: false,
                         locked: false,
@@ -387,13 +417,17 @@ mod tests {
                 } else {
                     AgentResponse::err(ErrorCode::Locked, "session is locked")
                 };
-                let mut bytes = serde_json::to_vec(&reply).unwrap();
+                let mut bytes = serde_json::to_vec(&ReplyFrame {
+                    request_id: frame.request_id,
+                    response: reply,
+                })
+                .unwrap();
                 bytes.push(b'\n');
                 stream.write_all(&bytes).unwrap();
             }
         });
 
-        let client = AgentClient::with_socket(sock.clone());
+        let client = AgentClient::with_socket(&sock).unwrap();
         let st = client.status().unwrap();
         assert_eq!(st.active_sessions, 1);
         let err = client.pause().unwrap_err();

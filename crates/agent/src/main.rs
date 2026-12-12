@@ -1,6 +1,5 @@
 //! CLI and stdio MCP entrypoint (`nekoland-agent`) for driving Nekoland windows in the background.
 
-mod atspi;
 mod client;
 mod ladder;
 mod mcp;
@@ -19,6 +18,7 @@ use crate::{
 enum Command {
     Help,
     Mcp,
+    Interactive,
     Windows,
     Status,
     Pause,
@@ -96,9 +96,35 @@ fn main() {
     }
 }
 
+fn interactive<B: AgentBackend>(session: &mut AgentSession<B>) -> Result<(), ClientError> {
+    use std::io::BufRead;
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| ClientError::io(e.to_string()))?;
+        if line.trim() == "quit" {
+            break;
+        }
+        let args = if line.starts_with('[') {
+            serde_json::from_str::<Vec<String>>(&line).map_err(|e| e.to_string())
+        } else {
+            Ok(line.split_whitespace().map(str::to_owned).collect())
+        };
+        match args.and_then(|a| parse_args(&a)) {
+            Ok(Command::Interactive | Command::Mcp) => eprintln!("already interactive"),
+            Ok(cmd) => {
+                if let Err(e) = run_command(session, cmd) {
+                    eprintln!("{e}");
+                }
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+    Ok(())
+}
+
 fn run_command<B: AgentBackend>(session: &mut AgentSession<B>, cmd: Command) -> Result<(), ClientError> {
     match cmd {
         Command::Help => Ok(()),
+        Command::Interactive => interactive(session),
         Command::Mcp => {
             let stdin = std::io::stdin().lock();
             let stdout = std::io::stdout().lock();
@@ -126,10 +152,14 @@ fn run_command<B: AgentBackend>(session: &mut AgentSession<B>, cmd: Command) -> 
             no_screenshot,
             include_popups,
         } => {
-            let view = session.get_window_state(&window, !no_screenshot, include_popups, None)?;
+            let view =
+                session.get_window_state(&window, no_screenshot.then_some(false), include_popups, None)?;
             print!("{}", view.outline);
             if let Some(shot) = view.screenshot {
-                println!("screenshot={}x{} (scale {})", shot.pixel_width, shot.pixel_height, shot.scale);
+                println!(
+                    "screenshot={}x{} (scale {})",
+                    shot.pixel_width, shot.pixel_height, shot.scale
+                );
             }
             Ok(())
         }
@@ -144,7 +174,8 @@ fn run_command<B: AgentBackend>(session: &mut AgentSession<B>, cmd: Command) -> 
                 let bytes = STANDARD
                     .decode(&shot.png_base64)
                     .map_err(|err| ClientError::io(format!("decode png: {err}")))?;
-                std::fs::write(&path, bytes).map_err(|err| ClientError::io(format!("write {}: {err}", path.display())))?;
+                std::fs::write(&path, bytes)
+                    .map_err(|err| ClientError::io(format!("write {}: {err}", path.display())))?;
                 println!("{} ({}x{})", path.display(), shot.pixel_width, shot.pixel_height);
             } else {
                 print_json(&shot)?;
@@ -214,6 +245,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
     };
     match sub.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
+        "interactive" => Ok(Command::Interactive),
         "mcp" => Ok(Command::Mcp),
         "windows" => Ok(Command::Windows),
         "status" => Ok(Command::Status),
@@ -360,7 +392,9 @@ fn split_flags(args: &[String]) -> Result<(Vec<String>, Flags), String> {
                 flags.insert(k.to_string(), Some(v.to_string()));
             } else if matches!(rest, "out" | "ref" | "coord-space" | "button") {
                 idx += 1;
-                let val = args.get(idx).ok_or_else(|| format!("--{rest} requires a value"))?;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| format!("--{rest} requires a value"))?;
                 flags.insert(rest.to_string(), Some(val.clone()));
             } else {
                 flags.insert(rest.to_string(), None);
@@ -394,21 +428,22 @@ fn opt_point(pos: &[String], start: usize) -> Result<Option<(f64, f64)>, String>
 }
 
 fn coord_space_flag(flags: &Flags) -> Result<CoordSpace, String> {
-    flags
-        .get("coord-space")
-        .map_or(Ok(CoordSpace::Logical), |raw| CoordSpace::parse(raw).map_err(|e| e.message))
+    flags.get("coord-space").map_or(Ok(CoordSpace::Logical), |raw| {
+        CoordSpace::parse(raw).map_err(|e| e.message)
+    })
 }
 
 fn print_help() {
     println!(
         "nekoland-agent — non-focus-stealing background computer use & MCP server\n\n\
          SUBCOMMANDS:\n  \
+           interactive                            Keep one session; lines of words or JSON argv arrays, quit to exit\n  \
            mcp                                    Run stdio JSON-RPC 2.0 MCP server\n  \
-           windows                                List windows\n  \
+           windows                                Choose one window and list its grant\n  \
            state <win> [--no-screenshot]          AT-SPI2 outline (+ screenshot)\n  \
-           screenshot <win> [--out PATH] [--popups]\n  \
+           screenshot <win> [--out PATH]\n  \
            click|double-click|right-click <win> [<x> <y>] [--ref ID] [--coord-space logical|screenshot]\n  \
-           hover <win> [<x> <y>] [--ref ID] [--hold]\n  \
+           hover <win> <x> <y> [--hold]\n  \
            drag <win> <x1> <y1> <x2> <y2>\n  \
            scroll <win> <dx> <dy> [<x> <y>]\n  \
            type <win> <text> [--ref ID] [--replace] [--submit]\n  \

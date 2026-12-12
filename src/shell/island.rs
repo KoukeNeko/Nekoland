@@ -308,7 +308,7 @@ impl Panel {
             let (bx, by, side, _) = to_f64(button(top));
             let text_x = icon_x + size + 12.0;
             let width = bx - 8.0 - text_x;
-            show_line(&cr, name, &name_font, (text_x, center - 9.0, width), colors.ink);
+            show_line(&cr, if user.uses.agent { &user.name } else { name }, &name_font, (text_x, center - 9.0, width), colors.ink);
             show_line(&cr, &format!("{} ›", doing(user.uses)), &small, (text_x, center + 9.0, width), colors.ink_3);
             // What is said by itself takes no clicks, and shows no buttons.
             if self.notice {
@@ -357,7 +357,7 @@ impl Nekoland {
             }
         }
         for user in self.agent.island_users() {
-            add(user);
+            rows.push(user);
         }
         let covered = rows.iter().fold(InUse::default(), |all, row| all.or(row.uses));
         let unknown = self.menu_bar.island_uses();
@@ -542,7 +542,11 @@ impl Nekoland {
         match part {
             Part::Button(_) => {
                 if user.uses.agent {
-                    self.stop_agent();
+                    if let Some(id) = user.ids.first().and_then(|s| s.parse().ok()) {
+                        self.revoke_agent(id);
+                    } else {
+                        self.stop_agent();
+                    }
                 }
                 if user.uses.screen {
                     config::spawn("nekoland-screenshare stop");
@@ -552,9 +556,10 @@ impl Nekoland {
                 }
             }
             Part::Row(_) => {
-                let window = self
-                    .agent
-                    .target_window_for_pid(user.pid, &user.name)
+                let window = user.ids.first()
+                    .filter(|_| user.uses.agent)
+                    .and_then(|s| s.parse().ok())
+                    .and_then(|id| self.agent.grant_window(id))
                     .cloned()
                     .or_else(|| {
                         self.all_windows()

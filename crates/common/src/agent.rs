@@ -2,10 +2,34 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A v2 connection owns a single window grant. No transferable bearer token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rights {
+    pub inspect: bool,
+    pub invoke: bool,
+    pub edit: bool,
+    pub capture: bool,
+    pub input: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RequestFrame {
+    pub request_id: u64,
+    #[serde(flatten)]
+    pub request: AgentRequest,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReplyFrame {
+    pub request_id: u64,
+    #[serde(flatten)]
+    pub response: AgentResponse,
+}
+
 /// Environment variable set by the compositor to its background-agent control socket.
 pub const AGENT_SOCKET_ENV: &str = "NEKOLAND_AGENT_SOCKET";
 pub const AGENT_SOCKET_PREFIX: &str = "nekoland-agent-";
-pub const AGENT_SOCKET_SUFFIX: &str = ".sock";
+pub const AGENT_SOCKET_SUFFIX: &str = ".v2.sock";
 pub const MAX_CLICK_COUNT: u8 = 3;
 pub const MAX_DRAG_STEPS: u8 = 32;
 
@@ -47,12 +71,37 @@ pub enum ErrorCode {
     WindowNotFound,
     InvalidRequest,
     CaptureFailed,
+    Revoked,
+    StaleRef,
+    Sensitive,
+    AmbiguousTarget,
+    Unsupported,
+    Unavailable,
+    OutcomeUnknown,
     Internal,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AgentRequest {
+    Hello {
+        version: u8,
+    },
+    Inspect {
+        window_id: String,
+        max_depth: usize,
+    },
+    Invoke {
+        window_id: String,
+        ref_id: String,
+    },
+    Edit {
+        window_id: String,
+        ref_id: String,
+        text: String,
+        replace: bool,
+        submit: bool,
+    },
     ListWindows,
     Status,
     Pause,
@@ -111,6 +160,8 @@ pub enum AgentRequest {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowInfo {
+    #[serde(default)]
+    pub rights: Rights,
     pub id: String,
     pub app_id: String,
     pub title: String,
@@ -152,10 +203,19 @@ pub struct AgentStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentPayload {
-    Windows { windows: Vec<WindowInfo> },
+    Outline {
+        outline: String,
+        ref_count: usize,
+        truncated: bool,
+    },
+    Windows {
+        windows: Vec<WindowInfo>,
+    },
     Status(AgentStatus),
     Screenshot(ScreenshotResult),
-    Ack { detail: Option<String> },
+    Ack {
+        detail: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

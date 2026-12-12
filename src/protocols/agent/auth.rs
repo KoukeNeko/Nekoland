@@ -1,14 +1,14 @@
 //! Caller attribution, per-client authorization, and confirmation prompts for background agents.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     os::unix::{io::AsRawFd, net::UnixStream},
 };
 
-use common::agent::{AgentRequest, AgentResponse, ErrorCode};
+use common::agent::Rights;
 use smithay::reexports::calloop::channel::Sender;
 
-use crate::{config, Nekoland};
+use crate::config;
 
 const SHELL_WRAPPERS: [&str; 8] = ["sh", "bash", "zsh", "fish", "dash", "env", "sudo", "timeout"];
 const MAX_ANCESTOR_STEPS: usize = 4;
@@ -19,15 +19,9 @@ pub(crate) struct PeerInfo {
     pub name: String,
 }
 
-pub(crate) struct PendingAuth {
-    pub peer: PeerInfo,
-    pub request: AgentRequest,
-    pub stream: UnixStream,
-}
-
 pub(crate) struct AuthDecision {
-    pub name: String,
-    pub allowed: bool,
+    pub id: u64,
+    pub choice: Option<(String, Rights)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,19 +69,12 @@ pub(crate) fn check_policy(grants: &BTreeMap<String, bool>, client_name: &str) -
     }
 }
 
-/// Formats `agent_clients = { ... }` as a TOML assignment string matching `clipboard_readers`.
-pub(crate) fn agent_clients_setting(grants: &BTreeMap<String, bool>, name: &str, allowed: bool) -> String {
-    let mut updated = grants.clone();
-    updated.insert(name.to_string(), allowed);
-    let entries: Vec<String> = updated
-        .iter()
-        .map(|(k, v)| format!("{} = {v}", toml::Value::String(k.clone())))
-        .collect();
-    format!("agent_clients = {{ {} }}", entries.join(", "))
-}
-
 fn peer_pid(stream: &UnixStream) -> Option<i32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` is a valid `ucred` buffer of `len` bytes for `SO_PEERCRED`.
     let rc = unsafe {
@@ -135,75 +122,45 @@ fn read_ancestors(start_pid: i32, limit: usize) -> Vec<String> {
     out
 }
 
-/// Spawns `nekoland-confirm agent <name>` on a helper thread and forwards the answer.
-pub(crate) fn spawn_auth_prompt(name: String, tx: &Sender<AuthDecision>) {
-    let thread_name = "nekoland-agent-auth".to_string();
-    let prompt_name = name.clone();
-    let spawn_tx = tx.clone();
-    let spawned = std::thread::Builder::new().name(thread_name).spawn(move || {
-        let mut cmd = std::process::Command::new("nekoland-confirm");
-        cmd.args(["agent", &prompt_name]);
-        let allowed = config::ends_with_us(&mut cmd)
-            .status()
-            .inspect_err(|err| tracing::warn!("nekoland-confirm agent: {err}"))
-            .is_ok_and(|status| status.success());
-        let _ = spawn_tx.send(AuthDecision {
-            name: prompt_name,
-            allowed,
-        });
-    });
-    if let Err(err) = spawned {
-        tracing::warn!("agent auth prompt: {err}");
-        let _ = tx.send(AuthDecision { name, allowed: false });
-    }
-}
-
-/// Queues a request waiting on user approval and opens the confirmation dialog if not already open.
-pub(crate) fn enqueue_pending(
-    pending: &mut HashMap<String, Vec<PendingAuth>>,
-    tx: Option<&Sender<AuthDecision>>,
-    peer: PeerInfo,
-    request: AgentRequest,
-    stream: UnixStream,
-) {
-    let name = peer.name.clone();
-    let entry = pending.entry(name.clone()).or_default();
-    let first = entry.is_empty();
-    entry.push(PendingAuth { peer, request, stream });
-    if !first {
-        return;
-    }
-    match tx {
-        Some(sender) => spawn_auth_prompt(name, sender),
-        None => {
-            pending.remove(&name);
-        }
-    }
-}
-
-impl Nekoland {
-    /// Applies the user's answer to a background-agent authorization prompt and drains queued calls.
-    pub(crate) fn handle_agent_auth_decision(&mut self, decision: &AuthDecision) {
-        let line = agent_clients_setting(&self.config.agent_clients, &decision.name, decision.allowed);
-        if let Err(err) = config::set(&line) {
-            tracing::warn!("{line}: {err}");
-            self.config.agent_clients.insert(decision.name.clone(), decision.allowed);
-        } else {
-            self.reload_config();
-        }
-        let queued = self.agent.drain_pending_auth(&decision.name);
-        for item in queued {
-            if decision.allowed {
-                self.dispatch_authorized_agent(&item.peer, item.request, item.stream);
-            } else {
-                let resp = AgentResponse::err(
-                    ErrorCode::Denied,
-                    format!("background agent access denied for {}", decision.name),
-                );
-                self.reply_agent_json(item.stream, &resp, "agent-auth-denied");
-            }
-        }
-    }
+/// Only the local chooser receives the list of candidate titles.
+pub(super) fn prompt(
+    id: u64,
+    name: String,
+    permit: super::atspi::Permit,
+    choices: Vec<(String, String)>,
+    tx: Sender<AuthDecision>,
+) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    std::thread::Builder::new()
+        .name("agent-grant".into())
+        .spawn(move || {
+            let choose = || -> Option<(String, Rights)> {
+                let mut cmd = Command::new("nekoland-confirm");
+                cmd.args(["agent-window", &name])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped());
+                let mut child = config::ends_with_us(&mut cmd).spawn().ok()?;
+                let sent = serde_json::to_writer(child.stdin.take()?, &choices);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(85);
+                while child.try_wait().ok()?.is_none() {
+                    if permit.check(deadline).is_err() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let result = child.wait_with_output().ok()?;
+                sent.ok()?;
+                if !result.status.success() {
+                    return None;
+                }
+                let (index, rights): (usize, Rights) = serde_json::from_slice(&result.stdout).ok()?;
+                Some((choices.get(index)?.0.clone(), rights))
+            };
+            let _ = tx.send(AuthDecision { id, choice: choose() });
+        })
+        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -232,12 +189,5 @@ mod tests {
         assert_eq!(check_policy(&grants, "claude"), AuthCheck::Allow);
         assert_eq!(check_policy(&grants, "rogue"), AuthCheck::Deny);
         assert_eq!(check_policy(&grants, "codex"), AuthCheck::Prompt);
-    }
-
-    #[test]
-    fn setting_formatter_produces_valid_toml_table() {
-        let existing = BTreeMap::from([("claude".to_string(), true)]);
-        let line = agent_clients_setting(&existing, "codex", false);
-        assert_eq!(line, r#"agent_clients = { "claude" = true, "codex" = false }"#);
     }
 }
