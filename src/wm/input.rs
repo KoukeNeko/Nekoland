@@ -581,7 +581,9 @@ impl Nekoland {
             return;
         };
         let at = (pointer.current_location() - *origin).to_i32_round();
-        let target = with_pointer_constraint(surface, pointer, |constraint| {
+        // Only the constraint is read under its lock: the surface's state is locked meanwhile, and
+        // reading a window's geometry there locks it again and freezes the compositor.
+        let locked = with_pointer_constraint(surface, pointer, |constraint| {
             let constraint = constraint.filter(|constraint| {
                 !constraint.is_active() && constraint.region().is_none_or(|region| region.contains(at))
             })?;
@@ -589,25 +591,27 @@ impl Nekoland {
             let PointerConstraint::Locked(lock) = &*constraint else {
                 return None;
             };
-            // Games can lock at the menu click before supplying their first cursor hint.
-            let target = if let Some(hint) = lock.cursor_position_hint() {
-                *origin + hint
-            } else {
-                let bounds = self.space.element_geometry(&self.focused_window()?)?;
-                bounds.loc.to_f64() + Point::from((bounds.size.w / 2, bounds.size.h / 2)).to_f64()
-            };
-            constraint
-                .region()
-                .is_none_or(|region| region.contains((target - *origin).to_i32_round()))
-                .then_some(target)
+            Some((lock.cursor_position_hint(), constraint.region().cloned()))
         });
-        if let Some(target) = target {
-            if self
-                .surface_under(target)
-                .is_some_and(|(under, _)| under == *surface)
-            {
-                pointer.set_location(target);
+        let Some((hint, region)) = locked else {
+            return;
+        };
+        // Games can lock at the menu click before supplying their first cursor hint.
+        let target = match hint {
+            Some(hint) => *origin + hint,
+            None => {
+                let Some(bounds) =
+                    self.focused_window().and_then(|window| self.space.element_geometry(&window))
+                else {
+                    return;
+                };
+                bounds.loc.to_f64() + Point::from((bounds.size.w / 2, bounds.size.h / 2)).to_f64()
             }
+        };
+        if region.is_none_or(|region| region.contains((target - *origin).to_i32_round()))
+            && self.surface_under(target).is_some_and(|(under, _)| under == *surface)
+        {
+            pointer.set_location(target);
         }
     }
 
