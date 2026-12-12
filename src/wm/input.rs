@@ -363,6 +363,12 @@ impl Nekoland {
             return;
         };
 
+        if matches!(
+            self.pointer_held(&pointer, pointer.current_location()),
+            Some((_, _, Held::Locked))
+        ) {
+            return;
+        }
         if !locked {
             self.compositor_motion(pos);
         }
@@ -372,7 +378,7 @@ impl Nekoland {
 
         pointer.motion(
             self,
-            under,
+            under.clone(),
             &MotionEvent {
                 location: pos,
                 serial,
@@ -380,6 +386,7 @@ impl Nekoland {
             },
         );
         pointer.frame(self);
+        self.hold_pointer(&pointer, under.as_ref());
     }
 
     /// A button pressed or let go, which what the compositor draws sees first.
@@ -574,13 +581,34 @@ impl Nekoland {
             return;
         };
         let at = (pointer.current_location() - *origin).to_i32_round();
-        with_pointer_constraint(surface, pointer, |constraint| {
-            if let Some(constraint) =
-                constraint.filter(|constraint| constraint.region().is_none_or(|region| region.contains(at)))
-            {
-                constraint.activate();
-            }
+        let target = with_pointer_constraint(surface, pointer, |constraint| {
+            let constraint = constraint.filter(|constraint| {
+                !constraint.is_active() && constraint.region().is_none_or(|region| region.contains(at))
+            })?;
+            constraint.activate();
+            let PointerConstraint::Locked(lock) = &*constraint else {
+                return None;
+            };
+            // Games can lock at the menu click before supplying their first cursor hint.
+            let target = if let Some(hint) = lock.cursor_position_hint() {
+                *origin + hint
+            } else {
+                let bounds = self.space.element_geometry(&self.focused_window()?)?;
+                bounds.loc.to_f64() + Point::from((bounds.size.w / 2, bounds.size.h / 2)).to_f64()
+            };
+            constraint
+                .region()
+                .is_none_or(|region| region.contains((target - *origin).to_i32_round()))
+                .then_some(target)
         });
+        if let Some(target) = target {
+            if self
+                .surface_under(target)
+                .is_some_and(|(under, _)| under == *surface)
+            {
+                pointer.set_location(target);
+            }
+        }
     }
 
     /// Gives the keyboard to what was clicked, and starts moving a window dragged with Super held.
