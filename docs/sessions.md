@@ -45,7 +45,7 @@ Escape or 取消 going back; greetd checks it through PAM (its `greetd` service,
 the login keyring) and starts `nekoland-session`, which reads the login's profile and runs
 Nekoland, its log where a login on the console keeps it. Sleep, restart and shut down are
 under it. Its look comes from `/etc/nekoland/greeter.toml`, the keys of the lock's in
-`config.toml`, Ubuntu's wallpaper unless that names another. Should Nekoland fail to start
+`config.toml`, Ubuntu's wallpaper unless that names another. Should Nekoland or its login client fail to start
 there, greetd's text login `agreety` takes its place.
 
 The menu's 切換使用者⋯, the lock screen's button and `nekoland msg switch-user` lock the

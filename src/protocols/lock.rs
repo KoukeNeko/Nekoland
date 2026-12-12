@@ -203,7 +203,8 @@ impl Nekoland {
         }
         let mut command = self.config.lock.clone();
         // A live wallpaper shows under nekoland-lock, when it shows the desktop's wallpaper.
-        self.lock_live = command.contains("nekoland-lock")
+        self.lock_live = !self.greeter
+            && command.contains("nekoland-lock")
             && self.config.lock_wallpaper
             && self.config.lock_wallpaper_file.is_empty()
             && self.config.lock_wallpaper_folder.is_empty()
@@ -222,8 +223,21 @@ impl Nekoland {
         }
         // In a process group of its own, as config::spawned starts it otherwise, so that one
         // that never locks can be ended with whatever its shell started.
-        let mut shell = std::process::Command::new("sh");
-        std::os::unix::process::CommandExt::process_group(shell.arg("-c").arg(&command), 0);
+        // greetd may supply no PATH. Start the bundled login client beside the compositor.
+        let mut shell = if self.greeter {
+            let client = std::env::current_exe()
+                .map(|exe| exe.with_file_name("nekoland-lock"))
+                .unwrap_or_else(|_| "/usr/local/bin/nekoland-lock".into());
+            command = format!("{} --greeter", client.display());
+            let mut login = std::process::Command::new(client);
+            login.arg("--greeter");
+            login
+        } else {
+            let mut shell = std::process::Command::new("/bin/sh");
+            shell.arg("-c").arg(&command);
+            shell
+        };
+        std::os::unix::process::CommandExt::process_group(&mut shell, 0);
         crate::xsettings::set_qt_style(&mut shell);
         self.locker = match shell.spawn() {
             Ok(mut child) => {
@@ -554,6 +568,11 @@ pub fn lock_until_locked(handle: &LoopHandle<'static, Nekoland>) {
         if let Some((pid, _)) = data.locker.as_ref().filter(|_| stuck) {
             tracing::warn!("ending a locker that has not locked in {LOCKER_STUCK:?}");
             unsafe { libc::kill(-(*pid as libc::pid_t), libc::SIGTERM) };
+        }
+        // Only the standalone greeter may exit to greetd's text fallback.
+        if data.greeter && (!running || stuck) {
+            data.loop_signal.stop();
+            return TimeoutAction::Drop;
         }
         if !running || stuck {
             // One that went a moment ago is not started again at once: lock_screen waits.

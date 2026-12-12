@@ -130,9 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let greeter = arguments.first().is_some_and(|flag| flag == GREETER_FLAG);
     let arguments = &arguments[usize::from(greeter)..];
     data.greeter = greeter;
-    if greeter {
-        data.config.lock = "exec nekoland-lock --greeter".to_string();
-    } else {
+    if !greeter {
         listen_to_dbus(&event_loop, &mut data)?;
     }
 
@@ -199,6 +197,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = data.display_handle.flush_clients();
     })?;
     data.lighting.finish();
+    if greeter && data.must_lock {
+        return Err("login window failed to acquire the session lock".into());
+    }
     if owns_session {
         // The graphical session ends with it, and the units bound to it.
         let stopped = std::process::Command::new("systemctl")
