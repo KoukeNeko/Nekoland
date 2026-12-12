@@ -331,10 +331,8 @@ delegate_keyboard_shortcuts_inhibit!(Nekoland);
 // Xwayland does both for X11 games that grab and warp the pointer.
 impl PointerConstraintsHandler for Nekoland {
     fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
-            let under = self.surface_under(pointer.current_location());
-            self.hold_pointer(pointer, under.as_ref());
-        }
+        let focus = pointer.current_focus_with_origin();
+        self.hold_pointer(pointer, focus.as_ref().filter(|(focused, _)| focused == surface));
     }
 
     // Where a game says the pointer is, which is where it shows again once it is let go.
@@ -344,14 +342,20 @@ impl PointerConstraintsHandler for Nekoland {
         pointer: &PointerHandle<Self>,
         location: Point<f64, Logical>,
     ) {
-        let active = with_pointer_constraint(surface, pointer, |constraint| {
-            constraint.is_some_and(|constraint| constraint.is_active())
+        let Some((focused, origin)) = pointer.current_focus_with_origin() else {
+            return;
+        };
+        if &focused != surface {
+            return;
+        }
+        let region = with_pointer_constraint(surface, pointer, |constraint| {
+            constraint.filter(|c| c.is_active()).map(|c| c.region().cloned())
         });
-        if let Some((_, origin)) = self
-            .surface_under(pointer.current_location())
-            .filter(|(under, _)| active && under == surface)
-        {
-            pointer.set_location(origin + location);
+        if let Some(region) = region {
+            let target = origin + location;
+            if self.pointer_target_allowed(surface, origin, target, region.as_ref()) {
+                pointer.set_location(target);
+            }
         }
     }
 }

@@ -279,7 +279,7 @@ impl Nekoland {
             return;
         };
         let from = pointer.current_location();
-        let held = self.pointer_held(&pointer, from);
+        let held = self.pointer_held(&pointer);
         // A game looking around with the mouse has only the movement, not the pointer.
         if let Some((surface, origin, Held::Locked)) = held {
             pointer.relative_motion(self, Some((surface, origin)), relative);
@@ -309,14 +309,11 @@ impl Nekoland {
             }
         }
         if let Some((surface, origin, Held::Confined(region))) = &held {
-            let inside = self
-                .surface_under(pos)
-                .is_some_and(|(under, _)| under == *surface)
-                && region
-                    .as_ref()
-                    .is_none_or(|region| region.contains((pos - *origin).to_i32_round()));
+            let inside = self.pointer_target_allowed(surface, *origin, pos, region.as_ref());
             if !inside {
-                pos = from;
+                pointer.relative_motion(self, Some((surface.clone(), *origin)), relative);
+                pointer.frame(self);
+                return;
             }
         }
 
@@ -363,14 +360,15 @@ impl Nekoland {
             return;
         };
 
-        if matches!(
-            self.pointer_held(&pointer, pointer.current_location()),
-            Some((_, _, Held::Locked))
-        ) {
-            return;
-        }
-        if !locked {
-            self.compositor_motion(pos);
+        match self.pointer_held(&pointer) {
+            Some((_, _, Held::Locked)) => return,
+            Some((surface, origin, Held::Confined(region))) => {
+                if !self.pointer_target_allowed(&surface, origin, pos, region.as_ref()) {
+                    return;
+                }
+            }
+            None if !locked => self.compositor_motion(pos),
+            None => {}
         }
         let under = self.surface_under(pos);
         self.agent_clear_hover_for(under.as_ref().map(|(surface, _)| surface));
@@ -520,6 +518,15 @@ pub enum Held {
     Confined(Option<RegionAttributes>),
 }
 
+fn allowed_target<T: PartialEq>(
+    owner: &T,
+    under: Option<&T>,
+    local: Point<f64, Logical>,
+    region: Option<&RegionAttributes>,
+) -> bool {
+    under == Some(owner) && region.is_none_or(|region| region.contains(local.to_i32_floor()))
+}
+
 impl Nekoland {
     /// Whether the window a surface is of has the keyboard: only then may it hold the
     /// pointer, so that switching away from it with the keyboard lets the pointer go.
@@ -547,15 +554,15 @@ impl Nekoland {
         self.divider_motion(pos);
     }
 
-    /// The surface holding the pointer at `at`, where it is, and how; one that no longer has
-    /// the keyboard lets it go.
-    fn pointer_held(
+    /// The surface holding the pointer, its origin and constraint. A surface that loses
+    /// keyboard focus lets it go.
+    pub(super) fn pointer_held(
         &self,
         pointer: &PointerHandle<Self>,
-        at: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>, Held)> {
-        let (surface, origin) = self.surface_under(at)?;
-        let may = self.has_keyboard(&surface);
+        // A notification or a window resize can change the hit test without a pointer leave.
+        let (surface, origin) = pointer.current_focus_with_origin()?;
+        let may = !self.is_locked() && self.has_keyboard(&surface);
         let held = with_pointer_constraint(&surface, pointer, |constraint| {
             let constraint = constraint.filter(|constraint| constraint.is_active())?;
             if !may {
@@ -580,7 +587,7 @@ impl Nekoland {
         let Some((surface, origin)) = under.filter(|(surface, _)| self.has_keyboard(surface)) else {
             return;
         };
-        let at = (pointer.current_location() - *origin).to_i32_round();
+        let at = (pointer.current_location() - *origin).to_i32_floor();
         // Only the constraint is read under its lock: the surface's state is locked meanwhile, and
         // reading a window's geometry there locks it again and freezes the compositor.
         let locked = with_pointer_constraint(surface, pointer, |constraint| {
@@ -608,11 +615,20 @@ impl Nekoland {
                 bounds.loc.to_f64() + Point::from((bounds.size.w / 2, bounds.size.h / 2)).to_f64()
             }
         };
-        if region.is_none_or(|region| region.contains((target - *origin).to_i32_round()))
-            && self.surface_under(target).is_some_and(|(under, _)| under == *surface)
-        {
+        if self.pointer_target_allowed(surface, *origin, target, region.as_ref()) {
             pointer.set_location(target);
         }
+    }
+
+    pub(crate) fn pointer_target_allowed(
+        &self,
+        surface: &WlSurface,
+        origin: Point<f64, Logical>,
+        target: Point<f64, Logical>,
+        region: Option<&RegionAttributes>,
+    ) -> bool {
+        let under = self.surface_under(target);
+        allowed_target(surface, under.as_ref().map(|(s, _)| s), target - origin, region)
     }
 
     /// Gives the keyboard to what was clicked, and starts moving a window dragged with Super held.
@@ -1199,6 +1215,20 @@ fn close(window: Option<&Window>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_targets_must_stay_on_the_owner_and_inside_its_region() {
+        use smithay::wayland::compositor::RectangleKind;
+        let region = RegionAttributes {
+            rects: vec![(RectangleKind::Add, smithay::utils::Rectangle::new((0, 0).into(), (80, 60).into()))],
+        };
+        let edge = Point::from((79.9, 59.9));
+        assert!(allowed_target(&1, Some(&1), edge, Some(&region)));
+        assert!(!allowed_target(&1, Some(&2), edge, None));
+        assert!(!allowed_target(&1, None, edge, None));
+        assert!(!allowed_target(&1, Some(&1), (-0.1, 10.0).into(), Some(&region)));
+        assert!(!allowed_target(&1, Some(&1), (80.0, 10.0).into(), Some(&region)));
+    }
 
     #[test]
     fn a_modifier_let_go_alone_stays_on_for_the_next_key() {

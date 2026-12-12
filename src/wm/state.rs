@@ -531,7 +531,7 @@ impl Nekoland {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        if pointer.is_grabbed() {
+        if pointer.is_grabbed() || self.pointer_held(&pointer).is_some() {
             return;
         }
         let location = pointer.current_location();
@@ -541,8 +541,9 @@ impl Nekoland {
             serial: SERIAL_COUNTER.next_serial(),
             time: 0,
         };
-        pointer.motion(self, under, &motion);
+        pointer.motion(self, under.clone(), &motion);
         pointer.frame(self);
+        self.hold_pointer(&pointer, under.as_ref());
     }
 
     /// A frame that had something new was drawn, in the time since it was prepared.

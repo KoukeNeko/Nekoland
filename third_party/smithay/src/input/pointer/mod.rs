@@ -491,7 +491,12 @@ where
 {
     /// Retrieve the current pointer focus
     pub fn current_focus(&self) -> Option<<D as SeatHandler>::PointerFocus> {
-        self.inner.lock().unwrap().focus.clone().map(|(focus, _)| focus)
+        self.current_focus_with_origin().map(|(focus, _)| focus)
+    }
+
+    /// The current pointer target and its origin at the last motion event.
+    pub fn current_focus_with_origin(&self) -> Option<(D::PointerFocus, Point<f64, Logical>)> {
+        self.inner.lock().unwrap().focus.clone()
     }
 }
 
