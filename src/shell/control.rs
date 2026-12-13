@@ -48,6 +48,8 @@ pub(crate) const INSET: i32 = crate::radius::WELL_GAP;
 /// A row of the lists that open, the networks and the outputs, and the rule above the last.
 pub(crate) const LIST_ROW: i32 = 30;
 pub(crate) const LIST_RULE: i32 = 9;
+/// The room a well's title takes at its top.
+pub(crate) const WELL_TITLE: i32 = 26;
 const PLAYER_HEIGHT: i32 = 64;
 const ART: i32 = 40;
 const BUTTON: i32 = 28;
@@ -540,9 +542,9 @@ impl ControlCenter {
         let inner = WIDTH - PADDING * 2;
         let recording = recording(self.in_use).len() as i32;
         if recording > 0 {
-            let height = 26 + IN_USE_ROW * recording + 6;
+            let height = WELL_TITLE + IN_USE_ROW * recording + INSET;
             groups.push((rect(PADDING, *y, inner, height), Some("使用中")));
-            parts.push((Part::InUse, rect(PADDING, *y + 26, inner, IN_USE_ROW * recording)));
+            parts.push((Part::InUse, rect(PADDING, *y + WELL_TITLE, inner, IN_USE_ROW * recording)));
             *y += height + GAP;
         }
 

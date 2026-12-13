@@ -12,7 +12,7 @@ use smithay::{
 use crate::{
     control::{
         draw_icon, draw_list_row, draw_panel, draw_switch, draw_well, rect, show_line, to_f64, Layout, GAP,
-        ICON, INSET, LIST_ROW, PADDING, WIDTH,
+        ICON, INSET, LIST_ROW, PADDING, WELL_TITLE, WIDTH,
     },
     glass::Tier,
     menubar::{
@@ -27,8 +27,6 @@ use crate::{
 
 /// How often what the panel shows is read again while it is open.
 const READ_EVERY: Duration = Duration::from_secs(2);
-/// The room a well's title takes at its top.
-const TITLE: i32 = 26;
 /// The Wi-Fi well, its name beside its switch.
 const HEADER: i32 = 32;
 /// A wired connection's row: its address over its interface.
@@ -140,24 +138,24 @@ impl Panel {
                 if indexes.is_empty() {
                     continue;
                 }
-                let height = TITLE + LIST_ROW * indexes.len() as i32 + INSET;
+                let height = WELL_TITLE + LIST_ROW * indexes.len() as i32 + INSET;
                 groups.push((rect(PADDING, y, inner, height), Some(title)));
                 for (place, index) in indexes.into_iter().enumerate() {
                     parts.push((
                         Part::Wifi(index),
-                        row(y + TITLE + LIST_ROW * place as i32, LIST_ROW),
+                        row(y + WELL_TITLE + LIST_ROW * place as i32, LIST_ROW),
                     ));
                 }
                 y += height + GAP;
             }
         }
         if !found.wired.is_empty() {
-            let height = TITLE + WIRED_ROW * found.wired.len() as i32 + INSET;
+            let height = WELL_TITLE + WIRED_ROW * found.wired.len() as i32 + INSET;
             groups.push((rect(PADDING, y, inner, height), Some(WIRED)));
             for index in 0..found.wired.len() {
                 parts.push((
                     Part::Wired(index),
-                    row(y + TITLE + WIRED_ROW * index as i32, WIRED_ROW),
+                    row(y + WELL_TITLE + WIRED_ROW * index as i32, WIRED_ROW),
                 ));
             }
             y += height + GAP;
