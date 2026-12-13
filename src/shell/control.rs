@@ -51,7 +51,7 @@ pub(crate) const LIST_RULE: i32 = 9;
 const PLAYER_HEIGHT: i32 = 64;
 const ART: i32 = 40;
 const BUTTON: i32 = 28;
-const ICON: i32 = 16;
+pub(crate) const ICON: i32 = 16;
 /// A slider's knob, its radius.
 pub(crate) const KNOB: i32 = 7;
 pub(crate) const OPEN_TIME: f64 = 0.16;

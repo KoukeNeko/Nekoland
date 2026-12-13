@@ -383,6 +383,7 @@ pub(crate) enum Popup {
     Clock(ClockPanel),
     Stats(crate::stats::Panel),
     Sound(crate::sound::Panel),
+    Network(crate::network::Panel),
     Island(crate::island::Panel),
 }
 
@@ -412,6 +413,7 @@ impl MenuBar {
     popup_as!(clock_panel, clock_panel_mut, Clock, ClockPanel);
     popup_as!(stats_panel, stats_panel_mut, Stats, crate::stats::Panel);
     popup_as!(sound_panel, sound_panel_mut, Sound, crate::sound::Panel);
+    popup_as!(network_panel, network_panel_mut, Network, crate::network::Panel);
     popup_as!(island, island_mut, Island, crate::island::Panel);
 
     /// Opens `popup` in the place of the one open. One opened from nothing fades in; going
@@ -451,6 +453,7 @@ pub(crate) struct Drawn {
     open: Option<usize>,
     control: bool,
     sound_panel: bool,
+    network_panel: bool,
     island: bool,
     notification_center: bool,
     clock_panel: bool,

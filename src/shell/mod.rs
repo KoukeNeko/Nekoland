@@ -12,6 +12,7 @@ pub mod lyric_sources;
 pub mod lyrics;
 pub mod media;
 pub mod menubar;
+pub mod network;
 pub mod notices;
 pub mod notification_center;
 pub mod overview;

@@ -272,7 +272,7 @@ pub(crate) fn draw_panel(width: i32, height: i32, dark: bool, radius: i32) -> Op
 pub(super) const EDGE_LIGHT: f64 = 0.12;
 
 /// A switch, lit in ink when on, its knob at the end it is turned to.
-pub(super) fn draw_switch(cr: &Context, colors: &Colors, (x, y, w, h): (f64, f64, f64, f64), on: bool) {
+pub(crate) fn draw_switch(cr: &Context, colors: &Colors, (x, y, w, h): (f64, f64, f64, f64), on: bool) {
     text::rounded_rectangle(cr, x, y, w, h, h / 2.0);
     let alpha = if on { 1.0 } else { 0.18 };
     cr.set_source_rgba(colors.ink.0, colors.ink.1, colors.ink.2, alpha);

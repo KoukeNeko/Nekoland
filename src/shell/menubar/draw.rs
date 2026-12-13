@@ -661,6 +661,7 @@ impl MenuBar {
             let base = slot;
             let lit = open == Some(first + index)
                 || (source == Source::Sound && self.sound_panel().is_some())
+                || (source == Source::Network && self.network_panel().is_some())
                 || matches!(source, Source::Stats(view) if self.stats_panel().is_some_and(|open| view.owns(open.view)));
             if lit {
                 highlight(cr, rect, colors);

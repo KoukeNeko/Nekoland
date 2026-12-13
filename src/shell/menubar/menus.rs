@@ -45,29 +45,6 @@ impl MenuBar {
         icon.or_else(|| found.then(|| text::named_icon(FALLBACK_STATUS_ICON, "", STATUS_ICON, tint)).flatten())
     }
 
-    /// The network item's menu: what the connection is, and its address.
-    pub(super) fn network_entries(&self) -> Vec<Entry> {
-        match &self.network {
-            Some(network) => {
-                let kind = if network.wireless { "Wi-Fi" } else { "乙太網路" };
-                let state = if network.connected {
-                    "已連線"
-                } else {
-                    "未連線"
-                };
-                let mut entries = vec![
-                    Entry::note(format!("{kind}：{state}")),
-                    Entry::note(network.interface.clone()),
-                ];
-                if let Some(address) = network.address {
-                    entries.push(Entry::note(format!("IP 位址 {address}")));
-                }
-                entries
-            }
-            None => Vec::new(),
-        }
-    }
-
     /// The battery item's menu, as the Mac's: its charge, the power source and the time left,
     /// Low Power Mode, the applications using significant energy, and the battery's settings.
     pub(super) fn battery_entries(&self) -> Vec<Entry> {
@@ -302,12 +279,12 @@ impl Nekoland {
                 .find(|item| item.key == *key)
                 .map(|item| item.menu.iter().map(Entry::from_menu).collect())
                 .unwrap_or_default(),
-            Source::Network => self.menu_bar.network_entries(),
             Source::Vpn => self.menu_bar.vpn.as_deref().map(crate::vpn::menu).unwrap_or_default(),
             Source::Battery => self.menu_bar.battery_entries(),
             Source::Island
             | Source::Control
             | Source::Sound
+            | Source::Network
             | Source::Notifications
             | Source::Clock
             | Source::Recording

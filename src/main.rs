@@ -14,7 +14,7 @@ pub(crate) use protocols::{agent, handlers, image_capture, ipc, lock, login, scr
 pub(crate) use render::{clicks, fps, frame, glass, identify, kept, motion, rounded, sprite, text};
 pub(crate) use shell::{
     agenda, appgrid, clockbar, clockmenu, control, desktop, dock, fileinfo, hover, island,
-    lyric_sources, lyrics, media, menubar, notices, notification_center, overview, stacks, stats,
+    lyric_sources, lyrics, media, menubar, network, notices, notification_center, overview, stacks, stats,
     switcher, widgets,
 };
 pub(crate) use system::{config, dbus, helper, ime, nautilus, power, privacy, qrc, sound, vpn, xtray};

@@ -167,6 +167,7 @@ impl Nekoland {
     pub(crate) fn menu_bar_panel_open(&self) -> bool {
         self.menu_bar.control().is_some()
             || self.menu_bar.sound_panel().is_some()
+            || self.menu_bar.network_panel().is_some()
             || self.menu_bar.island().is_some()
             || self.menu_bar.notification_center().is_some()
             || self.stats_panel_view().is_some()
@@ -330,6 +331,7 @@ impl Nekoland {
             open: self.menu_bar.menu().and_then(|open| open.title),
             control: self.menu_bar.control().is_some(),
             sound_panel: self.menu_bar.sound_panel().is_some(),
+            network_panel: self.menu_bar.network_panel().is_some(),
             island: self.menu_bar.island().is_some(),
             notification_center: self.menu_bar.notification_center().is_some(),
             clock_panel: self.menu_bar.clock_panel().is_some(),
@@ -377,6 +379,7 @@ impl Nekoland {
         }
         self.refresh_control_center();
         self.refresh_sound_panel();
+        self.refresh_network_panel();
         self.refresh_island();
         self.refresh_notification_center();
         self.menu_bar.agenda.refresh();
@@ -461,6 +464,7 @@ impl Nekoland {
         }
         overlays.extend(self.control_center_overlay());
         overlays.extend(self.sound_panel_overlay());
+        overlays.extend(self.network_panel_overlay());
         overlays.extend(self.island_overlays());
         overlays.extend(self.stats_overlay());
         overlays.extend(self.clock_panel_overlay());
@@ -743,6 +747,11 @@ impl Nekoland {
         find(Source::Sound).or_else(|| find(Source::Control))
     }
 
+    /// Where the network's panel opens under: the bar's network item.
+    pub(crate) fn network_anchor(&self) -> Option<Rectangle<i32, Logical>> {
+        self.menu_bar.titles.iter().find(|title| title.source == Source::Network).map(|title| title.rect)
+    }
+
     /// Where the island's capsule is in the bar, while it shows.
     pub(crate) fn island_anchor(&self) -> Option<Rectangle<i32, Logical>> {
         self.menu_bar.titles.iter().find(|title| title.source == Source::Island).map(|title| title.rect)
@@ -764,6 +773,10 @@ impl Nekoland {
             }
             Source::Sound => {
                 self.toggle_sound_panel();
+                return;
+            }
+            Source::Network => {
+                self.toggle_network_panel();
                 return;
             }
             Source::Island => {
@@ -971,6 +984,7 @@ impl Nekoland {
             Some(Popup::Menu(open)) => open.title == Some(title),
             Some(Popup::Control(_)) => *source == Source::Control,
             Some(Popup::Sound(_)) => *source == Source::Sound,
+            Some(Popup::Network(_)) => *source == Source::Network,
             Some(Popup::Island(_)) => *source == Source::Island,
             Some(Popup::Notifications(_)) => source.opens_notifications(),
             Some(Popup::Clock(_)) => *source == Source::Clock,
@@ -1047,6 +1061,7 @@ impl Nekoland {
         let taken = match &self.menu_bar.popup {
             Some(Popup::Control(_)) => self.control_press(local),
             Some(Popup::Sound(_)) => self.sound_press(local),
+            Some(Popup::Network(_)) => self.network_press(local),
             Some(Popup::Island(_)) => self.island_press(local),
             Some(Popup::Stats(_)) => self.stats_press(local),
             Some(Popup::Notifications(_)) => self.notification_center_press(local),
@@ -1090,6 +1105,7 @@ impl Nekoland {
         match &self.menu_bar.popup {
             Some(Popup::Control(_)) => return self.control_motion(local),
             Some(Popup::Sound(_)) => return self.sound_motion(local),
+            Some(Popup::Network(_)) => return self.network_motion(local),
             Some(Popup::Island(_)) => return self.island_motion(local),
             Some(Popup::Stats(_)) => return self.stats_motion(local),
             Some(Popup::Notifications(_)) => return self.notification_center_motion(local),
@@ -1150,6 +1166,7 @@ impl Nekoland {
         match &self.menu_bar.popup {
             Some(Popup::Control(_)) => return self.control_release(local),
             Some(Popup::Sound(_)) => return self.sound_release(local),
+            Some(Popup::Network(_)) => return self.network_release(local),
             Some(Popup::Island(_)) => return self.island_release(local),
             Some(Popup::Stats(_)) => return self.stats_release(local),
             Some(Popup::Notifications(_)) => return self.notification_center_release(local),

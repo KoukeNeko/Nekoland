@@ -334,6 +334,57 @@ fn parse_wifi(text: &str) -> Vec<WifiNetwork> {
     networks
 }
 
+/// The Wi-Fi networks NetworkManager keeps a connection for, by the connection's name.
+// shortcut: a connection's name is taken for its network's, which NetworkManager names it
+// unless renamed; read each one's 802-11-wireless.ssid once a renamed one is met.
+pub fn read_known_wifi() -> Vec<String> {
+    let Ok(output) = Command::new("nmcli").args(["-t", "-f", "TYPE,NAME", "connection", "show"]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("802-11-wireless:"))
+        .map(|name| name.replace("\\:", ":").replace("\\\\", "\\"))
+        .collect()
+}
+
+/// A wired device as NetworkManager has it: its interface, whether it is connected, and
+/// its first IPv4 address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wired {
+    pub interface: String,
+    pub connected: bool,
+    pub address: Option<String>,
+}
+
+pub fn read_wired() -> Vec<Wired> {
+    let shown = Command::new("nmcli")
+        .args(["-t", "-f", "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,IP4.ADDRESS", "device", "show"])
+        .output();
+    match shown {
+        Ok(output) if output.status.success() => parse_wired(&String::from_utf8_lossy(&output.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// nmcli's `KEY:value` lines, a block for each device with a blank line between; the
+/// ethernet ones. Its state is NetworkManager's number, 100 once connected.
+fn parse_wired(text: &str) -> Vec<Wired> {
+    text.split("\n\n")
+        .filter_map(|block| {
+            let field = |key: &str| block.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'));
+            if field("GENERAL.TYPE")? != "ethernet" {
+                return None;
+            }
+            Some(Wired {
+                interface: field("GENERAL.DEVICE")?.to_string(),
+                connected: field("GENERAL.STATE")?.starts_with("100 "),
+                address: field("IP4.ADDRESS[1]").and_then(|address| address.split('/').next()).map(str::to_string),
+            })
+        })
+        .collect()
+}
+
 /// Joins a network with what NetworkManager has kept for it; when that is not enough, as
 /// for a network with a password not joined before, Settings asks for what it needs.
 pub fn join_wifi(ssid: &str) {
@@ -579,6 +630,21 @@ fn ipv4_addresses() -> HashMap<String, Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wired_devices_are_read_from_nmcli() {
+        let text = "GENERAL.DEVICE:eno1\nGENERAL.TYPE:ethernet\nGENERAL.STATE:100 (connected)\n\
+            IP4.ADDRESS[1]:192.168.1.5/24\nIP4.ADDRESS[2]:10.0.0.2/8\n\n\
+            GENERAL.DEVICE:wlp9s0\nGENERAL.TYPE:wifi\nGENERAL.STATE:100 (connected)\n\n\
+            GENERAL.DEVICE:enp5s0\nGENERAL.TYPE:ethernet\nGENERAL.STATE:20 (unavailable)\n";
+        assert_eq!(
+            parse_wired(text),
+            [
+                Wired { interface: "eno1".into(), connected: true, address: Some("192.168.1.5".into()) },
+                Wired { interface: "enp5s0".into(), connected: false, address: None },
+            ]
+        );
+    }
 
     /// A supply's files, as `name=value` lines.
     fn files(lines: &'static str) -> impl Fn(&str) -> String {
