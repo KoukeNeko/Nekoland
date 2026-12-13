@@ -683,6 +683,19 @@ popover.menu listview > row > box > image {
 popover.menu listview > row > box > label {
   margin-right: 6px;
 }
+/* Nekoland's own lists put a check of theirs before the label, on the choice made alone, as
+ * the row's :selected follows the pointer (crates/ui/src/style.rs, choices): 4 in, and the
+ * label 22 in with the box's 4 after the mark. */
+.nk-choices popover.menu listview > row {
+  padding-left: 4px;
+}
+.nk-choices popover.menu listview > row:selected {
+  background-image: none;
+}
+.nk-choices popover.menu listview > row > box > image {
+  opacity: 1;
+  -gtk-icon-size: 14px;
+}
 /* A submenu's arrow is the one Nekoland's own menus draw. */
 popover.menu modelbutton arrow.right {
   -gtk-icon-source: -gtk-icontheme("nekoland-submenu-symbolic");
