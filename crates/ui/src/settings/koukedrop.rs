@@ -242,7 +242,8 @@ fn show_card(rows: &CardRows) {
         let reason = report["missing"][0]["say"].as_str();
         rows.blocked.set_visible(reason.is_some());
         rows.blocked.set_subtitle(reason.unwrap_or_default());
-        rows.group.set_visible(rows.mode.is_visible() || rows.blocked.is_visible());
+        // Not is_visible(), which is false for every row of a group still hidden.
+        rows.group.set_visible(rows.card.borrow().is_some() || reason.is_some());
     });
 }
 
