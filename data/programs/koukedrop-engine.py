@@ -10,7 +10,7 @@ Commands:  {"cmd": "browse", "on": true}            look for devices while a win
            {"cmd": "cancel", "send": "s1"}
            {"cmd": "answer", "ask": "<id>", "accept": true}
            {"cmd": "simulate_ask"}                  only with --simulate: a device asks to send
-Events:    {"event": "ready", "radio": "awdl" | "simulated" | "none"}
+Events:    {"event": "ready", "radio": "awdl" | "simulated" | "none", "reason"}   why, when none
            {"event": "peer", "id", "name", "model"}  {"event": "lost", "id"}
            {"event": "ask", "ask", "sender", "model", "files", "url", "text", "icon", "pin"}
            {"event": "ask_gone", "ask"}             the sender gave up before an answer
@@ -339,12 +339,17 @@ class Owly:
 
         def check():
             # What the card can do here, without taking it: Wi-Fi stays as it is until asked.
-            doctor = subprocess.run([OWLY, "doctor"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            doctor = subprocess.run([OWLY, "doctor", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.DEVNULL, text=True)
             ready = doctor.returncode == 0
+            reason = None
+            if not ready:
+                # What owlyd would say bringing the radio up, as the first thing in the way.
+                missing = read_json(doctor.stdout).get("missing") or [{}]
+                reason = missing[0].get("say") or f"owly doctor ended with {doctor.returncode}"
             with self.lock:
                 if self.said is None:  # the radio has not come up or failed meanwhile, which says more
-                    self.tell_radio("awdl" if ready else "none", None if ready else " ".join(doctor.stdout.split()))
+                    self.tell_radio("awdl" if ready else "none", reason)
 
         threading.Thread(target=check, daemon=True).start()
 

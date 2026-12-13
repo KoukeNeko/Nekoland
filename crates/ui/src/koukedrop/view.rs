@@ -528,10 +528,13 @@ fn radio_hint() -> (gtk::Box, gtk::Label) {
     (row, label)
 }
 
-fn hint_for(radio: &str) -> Option<&'static str> {
-    match radio {
-        "lan" => Some("只能與 Android 裝置互傳：要和 iPhone、iPad、Mac 互傳，需要支援 AWDL 的 Wi-Fi 網卡。"),
-        "none" => Some("找不到可以用來互傳的網路或網卡。"),
+/// With owly's `reason` when it said why iPhones, iPads and Macs cannot be reached.
+fn hint_for(radio: &str, reason: Option<&str>) -> Option<String> {
+    match (radio, reason) {
+        ("lan", Some(reason)) => Some(format!("只能與 Android 裝置互傳：{reason}")),
+        ("lan", None) => Some("只能與 Android 裝置互傳：要和 iPhone、iPad、Mac 互傳，需要支援 AWDL 的 Wi-Fi 網卡。".into()),
+        ("none", Some(reason)) => Some(format!("無法與 iPhone、iPad、Mac 互傳：{reason}")),
+        ("none", None) => Some("找不到可以用來互傳的網路或網卡。".into()),
         _ => None,
     }
 }
@@ -634,9 +637,9 @@ pub fn present_window(shared: &Rc<Shared>) {
 
     *peers.on_refresh.borrow_mut() = Some(Box::new(move |shared: &Shared| {
         choice.set_label(discover_label(shared.discoverable()));
-        let said = hint_for(shared.radio());
+        let said = hint_for(shared.radio(), shared.airdrop_reason().as_deref());
         hint_row.set_visible(said.is_some());
-        hint.set_text(said.unwrap_or_default());
+        hint.set_text(&said.unwrap_or_default());
     }));
     peers.refresh(shared);
 
@@ -821,9 +824,9 @@ pub fn present_sheet(shared: &Rc<Shared>, files: Vec<String>) {
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     column.append(&actions);
     *peers.on_refresh.borrow_mut() = Some(Box::new(move |shared: &Shared| {
-        let said = hint_for(shared.radio());
+        let said = hint_for(shared.radio(), shared.airdrop_reason().as_deref());
         hint_row.set_visible(said.is_some());
-        hint.set_text(said.unwrap_or_default());
+        hint.set_text(&said.unwrap_or_default());
     }));
     peers.refresh(shared);
 
@@ -862,7 +865,8 @@ mod tests {
         assert_eq!(status_class(SendState::Waiting, Some("1093")), Some("pin"));
         assert_eq!(status_class(SendState::Waiting, None), None);
         assert_eq!(status_class(SendState::Failed, None), Some("failed"));
-        assert_eq!(hint_for("awdl"), None);
-        assert!(hint_for("lan").is_some_and(|hint| hint.contains("Android")));
+        assert_eq!(hint_for("awdl", None), None);
+        assert!(hint_for("lan", None).is_some_and(|hint| hint.contains("AWDL")));
+        assert!(hint_for("lan", Some("Wrong channel.")).is_some_and(|hint| hint.ends_with("Wrong channel.")));
     }
 }

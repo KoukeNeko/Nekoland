@@ -105,12 +105,17 @@ impl Config {
     }
 }
 
-/// What the control center and Settings read, a `key=value` a line.
-fn state_text(until: Option<u64>, radio: &str) -> String {
-    match until {
+/// What the control center and Settings read, a `key=value` a line, with why AirDrop's card
+/// is not there when owly said.
+fn state_text(until: Option<u64>, radio: &str, reason: Option<&str>) -> String {
+    let mut text = match until {
         Some(until) => format!("mode=everyone\nuntil={until}\nradio={radio}\n"),
         None => format!("mode=off\nuntil=0\nradio={radio}\n"),
+    };
+    if let Some(reason) = reason {
+        text.push_str(&format!("reason={}\n", reason.replace('\n', " ")));
     }
+    text
 }
 
 /// The engines' radios as one word: whether AirDrop's card is there, or Quick Share alone.
@@ -202,6 +207,8 @@ pub struct Shared {
     config: RefCell<Config>,
     engines: RefCell<Vec<Engine>>,
     radios: RefCell<HashMap<Protocol, String>>,
+    /// Why AirDrop's engine has no radio, as owly said.
+    airdrop_reason: RefCell<Option<String>>,
     pub peers: RefCell<Vec<Peer>>,
     /// By the send's id, which the engines name it by.
     pub sends: RefCell<HashMap<String, Sending>>,
@@ -226,6 +233,7 @@ impl Shared {
             config: RefCell::new(Config::load()),
             engines: RefCell::new(Vec::new()),
             radios: RefCell::new(HashMap::new()),
+            airdrop_reason: RefCell::new(None),
             peers: RefCell::new(Vec::new()),
             sends: RefCell::new(HashMap::new()),
             asks: RefCell::new(HashMap::new()),
@@ -265,6 +273,7 @@ impl Shared {
         }
         *self.engines.borrow_mut() = engines;
         self.radios.borrow_mut().clear();
+        self.airdrop_reason.borrow_mut().take();
         self.peers.borrow_mut().clear();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -294,6 +303,11 @@ impl Shared {
 
     pub fn radio(&self) -> &'static str {
         radio_summary(&self.radios.borrow())
+    }
+
+    /// Why iPhones, iPads and Macs cannot be reached, while they cannot and owly said why.
+    pub fn airdrop_reason(&self) -> Option<String> {
+        matches!(self.radio(), "lan" | "none").then(|| self.airdrop_reason.borrow().clone()).flatten()
     }
 
     pub fn discoverable(&self) -> bool {
@@ -328,7 +342,7 @@ impl Shared {
             return;
         };
         let path = PathBuf::from(runtime).join("nekoland/koukedrop");
-        if let Err(err) = atomic_write::write_atomic(&path, state_text(self.until.get(), self.radio())) {
+        if let Err(err) = atomic_write::write_atomic(&path, state_text(self.until.get(), self.radio(), self.airdrop_reason().as_deref())) {
             eprintln!("nekoland-koukedrop: {}: {err}", path.display());
         }
     }
@@ -432,8 +446,11 @@ impl Shared {
     fn on_event(self: &Rc<Self>, protocol: Protocol, event: Event) {
         match event {
             Event::Ready { radio, reason } => {
-                if let Some(reason) = reason {
+                if let Some(reason) = &reason {
                     eprintln!("nekoland-koukedrop: {}: {reason}", protocol.key());
+                }
+                if protocol == Protocol::AirDrop {
+                    *self.airdrop_reason.borrow_mut() = reason;
                 }
                 self.radios.borrow_mut().insert(protocol, radio);
                 if let Some(engine) = self.engine(protocol) {
@@ -823,8 +840,9 @@ mod tests {
 
     #[test]
     fn the_state_file_says_until_when_and_which_radio() {
-        assert_eq!(state_text(Some(1_765_400_000), "awdl"), "mode=everyone\nuntil=1765400000\nradio=awdl\n");
-        assert_eq!(state_text(None, "none"), "mode=off\nuntil=0\nradio=none\n");
+        assert_eq!(state_text(Some(1_765_400_000), "awdl", None), "mode=everyone\nuntil=1765400000\nradio=awdl\n");
+        assert_eq!(state_text(None, "none", None), "mode=off\nuntil=0\nradio=none\n");
+        assert_eq!(state_text(None, "lan", Some("Off\nchannel.")), "mode=off\nuntil=0\nradio=lan\nreason=Off channel.\n");
     }
 
     #[test]

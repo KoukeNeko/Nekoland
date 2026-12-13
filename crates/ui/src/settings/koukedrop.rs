@@ -20,12 +20,14 @@ fn state_path() -> PathBuf {
 }
 
 /// What nekoland-koukedrop says it is doing: who may find it, until when in Unix seconds, and
-/// the radio it reaches Apple's devices through (`awdl`, `simulated` or `none`).
+/// the radio it reaches Apple's devices through (`awdl`, `simulated` or `none`), and why owly
+/// has none when it said.
 #[derive(Debug, Default, PartialEq)]
 struct State {
     mode: String,
     until: u64,
     radio: String,
+    reason: String,
 }
 
 fn read_state(text: &str) -> State {
@@ -35,6 +37,7 @@ fn read_state(text: &str) -> State {
             "mode" => state.mode = value.trim().to_string(),
             "until" => state.until = value.trim().parse().unwrap_or(0),
             "radio" => state.radio = value.trim().to_string(),
+            "reason" => state.reason = value.trim().to_string(),
             _ => {}
         }
     }
@@ -81,13 +84,16 @@ fn tell_koukedrop(args: &[&str]) {
 
 /// Whom KoukeDrop can reach, from `state`, read from a file that is missing when it is not
 /// running: `lan` is Quick Share alone, over the network, with no card for Apple's devices.
-fn radio_text(state: Option<&State>) -> &'static str {
-    match state.map(|state| state.radio.as_str()) {
-        None => "KoukeDrop 沒有在執行",
-        Some("awdl") => "可與 iPhone、iPad、Mac 及 Android 裝置互傳",
-        Some("lan") => "可與 Android 裝置互傳；要和 Apple 裝置互傳需要支援 AWDL 的網卡",
-        Some("simulated") => "模擬模式",
-        Some(_) => "找不到支援的網卡",
+fn radio_text(state: Option<&State>) -> String {
+    let Some(state) = state else { return "KoukeDrop 沒有在執行".into() };
+    let reason = &state.reason;
+    match state.radio.as_str() {
+        "awdl" => "可與 iPhone、iPad、Mac 及 Android 裝置互傳".into(),
+        "lan" if !reason.is_empty() => format!("可與 Android 裝置互傳；無法與 Apple 裝置互傳：{reason}"),
+        "lan" => "可與 Android 裝置互傳；要和 Apple 裝置互傳需要支援 AWDL 的網卡".into(),
+        "simulated" => "模擬模式".into(),
+        _ if !reason.is_empty() => format!("無法與 Apple 裝置互傳：{reason}"),
+        _ => "找不到支援的網卡".into(),
     }
 }
 
@@ -161,7 +167,7 @@ pub(crate) fn koukedrop_page() -> adw::PreferencesPage {
                 String::new()
             });
             // A subtitle rather than a value at the end: the longest wording wraps.
-            status.set_subtitle(radio_text(state.as_ref()));
+            status.set_subtitle(&radio_text(state.as_ref()));
             airdrop.set_active(flag_of(&config, "airdrop"));
             quickshare.set_active(flag_of(&config, "quickshare"));
             showing.set(false);
@@ -243,9 +249,16 @@ mod tests {
     #[test]
     fn the_state_reads_each_line_it_knows() {
         let state = read_state("mode=everyone\nuntil=1765400000\nradio=simulated\nother=1\n");
-        assert_eq!(state, State { mode: "everyone".into(), until: 1_765_400_000, radio: "simulated".into() });
+        assert_eq!(
+            state,
+            State { mode: "everyone".into(), until: 1_765_400_000, radio: "simulated".into(), reason: String::new() }
+        );
         assert_eq!(radio_text(Some(&state)), "模擬模式");
         assert!(radio_text(Some(&read_state("radio=lan"))).starts_with("可與 Android"));
+        assert_eq!(
+            radio_text(Some(&read_state("radio=lan\nreason=Use channel 6=ok.\n"))),
+            "可與 Android 裝置互傳；無法與 Apple 裝置互傳：Use channel 6=ok."
+        );
         assert_eq!(radio_text(Some(&read_state("mode=off\nradio=none\n"))), "找不到支援的網卡");
         assert_eq!(radio_text(None), "KoukeDrop 沒有在執行");
     }
