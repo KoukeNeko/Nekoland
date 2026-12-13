@@ -27,8 +27,9 @@ and the permissions change. Tags are seven colours kept in the `user.xdg.tags` a
 other programs see them. Several files are renamed at once by replacing or adding text or by a
 numbered name; files compress into a `.zip`, a picture turns or becomes the wallpaper, and
 連接伺服器 (Ctrl+K) mounts smb, sftp, ftp or WebDAV through GVfs. The disks built into the
-computer are mounted at login, which polkit lets the person at the computer do without the
-administrator's password (`data/system/polkit/50-nekoland-disks.rules`). Copying and moving are
+computer are mounted at `/mnt/<label>` at boot, for every user (see [Disks](#disks)); one opened
+from the sidebar is mounted through udisks, which polkit lets the person at the computer do
+without the administrator's password (`data/system/polkit/50-nekoland-disks.rules`). Copying and moving are
 `nekoland-fileop`'s, a drag held over a folder opens it, and pictures, PDFs and videos show
 thumbnails from Files' cache, made with `pdftoppm` and `ffmpeg` when missing. It answers
 `org.freedesktop.FileManager1` when Nautilus does not hold it, so 在檔案中顯示 comes to it;
@@ -196,11 +197,16 @@ with a later one; 儲存掃描檔 writes one as a gzipped `.nekoscan` to open el
 `nekoland-disks`, from `crates/ui/`, is 磁碟: the drives and what is on them. `lsblk` and `losetup`
 are read every three seconds, and each drive's partitions and free space are drawn side by
 side as wide as they are large, with how full each is, beside a list of them. Choosing one
-shows what can be done to it: 掛載 and 卸載 through `udisksctl`, 停用 or 啟用 for swap, 調整大小
+shows what can be done to it: 掛載 and 卸載, 停用 or 啟用 for swap, 調整大小
 for ext4, Btrfs, XFS (larger only) and NTFS, 檢查檔案系統, 格式化 to ext4, Btrfs, XFS, exFAT, FAT32,
 NTFS or swap, quick or written over with zeros, 新增分割區 in free space, and 建立分割表 on a
-drive with none. What `udisksctl` may not do, and all the rest, is done as root through
-`sudo -A`, asking for the password with `nekoland-askpass`; the partition the system runs from
+drive with none. The drives built into the computer are mounted at `/mnt/<label>`, as Windows
+gives each a letter: `nekoland-mount` (`data/programs/nekoland-mount.sh`) mounts them at boot
+for every user, and 掛載 and 格式化 mount one there too. Everyone may write to them: a new ext4,
+Btrfs or XFS has a root folder anyone may add to, as `/tmp`; on exFAT and FAT, and on NTFS for
+what Windows wrote, every file is everyone's, while what Linux writes to NTFS keeps its owner.
+A partition `/etc/fstab` names is mounted where it says, and external drives through
+`udisksctl`. What `udisksctl` may not do, and all the rest, is done as root through `sudo -A`, asking for the password with `nekoland-askpass`; the partition the system runs from
 is not unmounted or formatted. An external drive can be 退出; the menu reads its SMART data
 (with `smartmontools`), times it, writes it to a `.img` or `.img.zst` and writes one back, and
 清除磁碟 wipes it. 開啟映像檔 makes a loop drive of an image, shown under 映像檔. A job's

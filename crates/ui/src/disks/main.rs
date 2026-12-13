@@ -442,12 +442,12 @@ impl Window {
             });
             self.window.add_action(&action);
         };
-        on_part("mount", |this, _, part| this.run_job(&format!("掛載「{}」", part.label()), format!("無法掛載「{}」", part.label()), ops::mount(&part)));
+        on_part("mount", |this, disk, part| this.run_job(&format!("掛載「{}」", part.label()), format!("無法掛載「{}」", part.label()), ops::mount(&disk, &part)));
         on_part("unmount", |this, _, part| this.unmount(part));
         on_part("swap", |this, _, part| this.run_job("處理 swap", "無法處理 swap".into(), ops::swap(&part, !part.mounted())));
         on_part("resize", Window::resize);
         on_part("check", |this, _, part| this.check(&part));
-        on_part("format", |this, _, part| this.format(part));
+        on_part("format", Window::format);
         let new_partition = gio::SimpleAction::new("new-partition", None);
         let this = self.clone();
         new_partition.connect_activate(move |_, _| {
@@ -981,7 +981,7 @@ impl Window {
         self.run_job(&format!("退出「{name}」"), format!("無法退出「{name}」"), ops::eject(disk));
     }
 
-    fn format(self: &Rc<Self>, part: Part) {
+    fn format(self: &Rc<Self>, disk: Disk, part: Part) {
         let known: Vec<&str> = ops::FILE_SYSTEMS.iter().map(|(_, name)| *name).collect();
         let current = ops::FILE_SYSTEMS.iter().position(|(id, _)| *id == part.fstype).unwrap_or(0) as u32;
         let fs = combo("檔案系統", &known, current);
@@ -1002,7 +1002,7 @@ impl Window {
                     return;
                 };
                 let fstype = ops::FILE_SYSTEMS[fs.selected() as usize].0;
-                let job = ops::format(&part, fstype, name.text().as_str(), wipe.selected() == 1);
+                let job = ops::format(&disk, &part, fstype, name.text().as_str(), wipe.selected() == 1);
                 this.run_job(&format!("格式化「{name_text}」"), format!("無法格式化「{name_text}」"), job);
             },
         );

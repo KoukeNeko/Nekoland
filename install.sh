@@ -246,8 +246,8 @@ sudo rm -rf /etc/systemd/system/*.wants/nekoland-owl@*.service /usr/local/lib/sy
 # The sensors' panel sets the fans through it as root, polkit asking for the password.
 sudo install -Dm 755 "$src/data/programs/nekoland-fan.sh" /usr/local/libexec/nekoland-fan
 sudo install -Dm 644 -t /usr/share/polkit-1/actions "$src/data/system/polkit/io.github.koukeneko.Nekoland.fan.policy"
-# Files mounts the computer's own disks at login, which udisks would ask the administrator's
-# password for; this lets whoever sits at the computer.
+# Opening a built-in disk in Files mounts it through udisks, which would ask the administrator's
+# password for it; this lets whoever sits at the computer.
 sudo install -Dm 644 "$src/data/system/polkit/50-nekoland-disks.rules" /etc/polkit-1/rules.d/50-nekoland-disks.rules
 # The keyring's prompters too, ahead of gcr-prompter's in /usr/share.
 sudo install -Dm 644 -t /usr/local/share/dbus-1/services \
@@ -330,6 +330,16 @@ if booted_with_systemd; then
     sudo systemctl daemon-reload
     sudo systemctl enable nekoland-sensors.service
     sudo systemctl restart nekoland-sensors.service
+fi
+
+# The built-in disks at /mnt/<label> from boot, for every user, as Windows gives each a letter;
+# the Disks app mounts them there too.
+say "Mounting the built-in disks at boot"
+sudo install -Dm 755 "$src/data/programs/nekoland-mount.sh" /usr/local/libexec/nekoland-mount
+sudo install -Dm 644 -t /usr/local/lib/systemd/system "$src/data/services/nekoland-mount.service"
+if booted_with_systemd; then
+    sudo systemctl daemon-reload
+    sudo systemctl enable nekoland-mount.service
 fi
 
 # The fans of boards whose Super I/O chip nct6775 drives, for the sensors' panel to set; Linux

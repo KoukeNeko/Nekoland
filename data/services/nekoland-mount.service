@@ -1,0 +1,14 @@
+# Mounts the disks built into the computer at /mnt before anyone logs in, for every user, as
+# Windows does. See nekoland-mount.sh.
+[Unit]
+Description=Mount the built-in disks at /mnt
+After=local-fs.target
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/nekoland-mount
+TimeoutStartSec=60s
+
+[Install]
+WantedBy=multi-user.target

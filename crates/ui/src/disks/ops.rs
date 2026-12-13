@@ -16,6 +16,9 @@ use serde_json::Value;
 
 use super::model::{Disk, Kind, Part};
 
+/// Mounts a drive built into the computer at /mnt/<label>, for every user, as it does at boot.
+const MOUNT_BUILT_IN: &str = "/usr/local/libexec/nekoland-mount";
+
 /// The file systems a partition can be made with: the name `mkfs` knows, and the name shown.
 pub const FILE_SYSTEMS: [(&str, &str); 7] = [
     ("ext4", "ext4"),
@@ -315,8 +318,8 @@ pub fn users_of(point: &str) -> Vec<String> {
 pub fn mkfs_argv(fstype: &str, label: &str, dev: &str) -> Vec<String> {
     let label = label.trim();
     let mut argv: Vec<String> = match fstype {
-        // mkfs leaves the root folder root's, and the user could not write to the mounted disk.
-        "ext4" => vec!["mkfs.ext4".into(), "-F".into(), "-q".into(), "-E".into(), format!("root_owner={}", owner())],
+        // Anyone may add to the root folder, as on Windows; mkfs leaves it root's alone.
+        "ext4" => vec!["mkfs.ext4".into(), "-F".into(), "-q".into(), "-E".into(), "root_perms=1777".into()],
         "btrfs" => vec!["mkfs.btrfs".into(), "-f".into(), "-q".into()],
         "xfs" => vec!["mkfs.xfs".into(), "-f".into(), "-q".into()],
         "exfat" => vec!["mkfs.exfat".into()],
@@ -334,19 +337,21 @@ pub fn mkfs_argv(fstype: &str, label: &str, dev: &str) -> Vec<String> {
     argv
 }
 
-fn owner() -> String {
-    format!("{}:{}", unsafe { libc::getuid() }, unsafe { libc::getgid() })
-}
-
-/// Hands the root folder of a new btrfs or xfs to the user, which their mkfs cannot as ext4's
-/// does. FAT, exFAT and NTFS take their owner from the mount.
-fn own_root(fstype: &str, dev: &str) -> Option<Step> {
+/// Lets anyone add to the root folder of a new btrfs or xfs, which their mkfs cannot as ext4's
+/// does. FAT, exFAT and NTFS have no owners, and take who may write from the mount.
+fn share_root(fstype: &str, dev: &str) -> Option<Step> {
     if !["btrfs", "xfs"].contains(&fstype) {
         return None;
     }
     let script = "t=$(mktemp -d) || exit 1; mount \"$1\" \"$t\" || { rmdir \"$t\"; exit 1; }; \
-        chown \"$2\" \"$t\"; r=$?; umount \"$t\" && rmdir \"$t\"; exit $r";
-    Some(Step::root(&["sh", "-c", script, "sh", dev, &owner()]))
+        chmod 1777 \"$t\"; r=$?; umount \"$t\" && rmdir \"$t\"; exit $r";
+    Some(Step::root(&["sh", "-c", script, "sh", dev]))
+}
+
+/// What mounts a new file system once made: on a drive built into the computer, at /mnt, as
+/// it would be at the next boot. An external one waits to be asked, as a USB drive is.
+fn mount_new(disk: &Disk, fstype: &str, dev: &str) -> Option<Step> {
+    (disk.kind == Kind::Internal && fstype != "swap").then(|| Step::root(&[MOUNT_BUILT_IN, dev]))
 }
 
 fn root_args(argv: Vec<String>) -> Step {
@@ -371,7 +376,10 @@ fn unmount_all(disk: &Disk) -> Vec<Step> {
     disk.parts.iter().flat_map(unmount_steps).collect()
 }
 
-pub fn mount(part: &Part) -> Job {
+pub fn mount(disk: &Disk, part: &Part) -> Job {
+    if disk.kind == Kind::Internal {
+        return Job::new(&format!("掛載「{}」", part.label()), vec![Step::root(&[MOUNT_BUILT_IN, &part.path])]);
+    }
     let name: String = part.label().chars().map(|c| if c == '/' || c == ' ' { '_' } else { c }).collect();
     // A label of "..", or one hidden, must not lead the mount point out of the user's folder.
     let name = if name.is_empty() || name.starts_with('.') { part.kname.clone() } else { name };
@@ -406,15 +414,16 @@ pub fn eject(disk: &Disk) -> Job {
     Job::new(&format!("退出「{}」", disk.title()), steps)
 }
 
-pub fn format(part: &Part, fstype: &str, label: &str, zero: bool) -> Job {
+pub fn format(disk: &Disk, part: &Part, fstype: &str, label: &str, zero: bool) -> Job {
     let mut steps = unmount_steps(part);
     if zero {
         steps.push(Step::root(&["dd", "if=/dev/zero", &format!("of={}", part.path), "bs=4M", "status=progress", "conv=fsync"]).of_bytes(part.size).tolerated());
     }
     steps.push(Step::root(&["wipefs", "-a", &part.path]));
     steps.push(root_args(mkfs_argv(fstype, label, &part.path)));
-    steps.extend(own_root(fstype, &part.path));
+    steps.extend(share_root(fstype, &part.path));
     steps.push(Step::root(&["udevadm", "settle"]).tolerated());
+    steps.extend(mount_new(disk, fstype, &part.path));
     Job::new(&format!("格式化「{}」", part.label()), steps)
 }
 
@@ -463,8 +472,9 @@ pub fn create(disk: &Disk, start: u64, size: u64, fstype: &str, label: &str) -> 
         Action::FindNew { disk: disk.path.clone(), start },
         Action::Run(root_args(mkfs_argv(fstype, label, "{new}"))),
     ];
-    actions.extend(own_root(fstype, "{new}").map(Action::Run));
+    actions.extend(share_root(fstype, "{new}").map(Action::Run));
     actions.push(Action::Run(Step::root(&["udevadm", "settle"]).tolerated()));
+    actions.extend(mount_new(disk, fstype, "{new}").map(Action::Run));
     Job { reason: format!("新增分割區於「{}」", disk.title()), actions, interruptible: true }
 }
 
@@ -564,7 +574,7 @@ pub fn check(part: &Part) -> Option<Job> {
 }
 
 pub fn image_create(disk: &Disk, file: &Path, zstd: bool) -> Job {
-    let owner = owner();
+    let owner = format!("{}:{}", unsafe { libc::getuid() }, unsafe { libc::getgid() });
     let copy = if zstd {
         "zstd -T0 -q -c -- \"$1\" > \"$t\""
     } else {
@@ -709,8 +719,7 @@ mod tests {
 
     #[test]
     fn mkfs_commands_carry_the_label() {
-        let root_owner = format!("root_owner={}", owner());
-        assert_eq!(mkfs_argv("ext4", "資料", "/dev/sda1"), ["mkfs.ext4", "-F", "-q", "-E", &root_owner, "-L", "資料", "/dev/sda1"]);
+        assert_eq!(mkfs_argv("ext4", "資料", "/dev/sda1"), ["mkfs.ext4", "-F", "-q", "-E", "root_perms=1777", "-L", "資料", "/dev/sda1"]);
         assert_eq!(mkfs_argv("vfat", "backup disk long", "/dev/sda1"), ["mkfs.vfat", "-n", "BACKUP DISK", "/dev/sda1"]);
         assert_eq!(mkfs_argv("swap", "", "/dev/sda2"), ["mkswap", "-f", "/dev/sda2"]);
     }
@@ -811,7 +820,7 @@ mod tests {
         disk.parts = vec![part.clone()];
         finish(resize(&disk, &part, Resize::Ext, 48 << 20)).unwrap_err(); // the file system has not been made yet
 
-        finish(format(&part, "ext4", "資料", false)).unwrap();
+        finish(format(&disk, &part, "ext4", "資料", false)).unwrap();
         assert!(said(&["dumpe2fs", "-h", &part.path]).contains("資料"));
         finish(check(&part).unwrap()).unwrap();
 
@@ -870,22 +879,29 @@ mod tests {
         part.kname = "sdb1".into();
         part.path = "/dev/sdb1".into();
         part.name = "..".into();
-        let Action::Run(step) = &mount(&part).actions[0] else { panic!("a mount runs a command") };
+        let Action::Run(step) = &mount(&disk, &part).actions[0] else { panic!("a mount runs a command") };
         let root = step.fallback.as_ref().expect("root mounts when udisks may not");
         let point = root.argv.last().unwrap();
         assert!(point.ends_with("/sdb1") && !point.contains(".."), "{point}");
         assert!(root.argv[2].contains("nosuid,nodev"));
     }
     #[test]
-    fn a_new_linux_file_system_is_handed_to_the_user() {
-        let disk = Disk { path: "/dev/sdb".into(), kname: "sdb".into(), name: String::new(), size: 0, kind: crate::model::Kind::External,
+    fn anyone_may_write_to_a_new_file_system() {
+        let mut disk = Disk { path: "/dev/sdb".into(), kname: "sdb".into(), name: String::new(), size: 0, kind: crate::model::Kind::External,
             read_only: false, tran: String::new(), table: None, backing: None, parts: Vec::new() };
-        let owns = |job: Job| job.actions.iter().any(|action| matches!(action, Action::Run(step) if step.argv.iter().any(|arg| arg.contains("chown") || arg.starts_with("root_owner="))));
+        let runs = |job: &Job, what: &str| job.actions.iter().any(|action| matches!(action, Action::Run(step) if step.argv.iter().any(|arg| arg.contains(what))));
         let part = whole(&disk, "ext4");
-        assert!(owns(format(&part, "ext4", "", false)));
-        assert!(owns(create(&disk, 0, 1 << 20, "btrfs", "")));
-        assert!(owns(format(&part, "xfs", "", false)));
-        assert!(!owns(format(&part, "exfat", "", false)));
+        assert!(runs(&format(&disk, &part, "ext4", "", false), "root_perms=1777"));
+        assert!(runs(&create(&disk, 0, 1 << 20, "btrfs", ""), "chmod 1777"));
+        assert!(runs(&format(&disk, &part, "xfs", "", false), "chmod 1777"));
+        assert!(!runs(&format(&disk, &part, "exfat", "", false), "chmod"));
+        // Mounted at /mnt once made, on a drive built into the computer only, and not as swap.
+        assert!(!runs(&format(&disk, &part, "ext4", "", false), MOUNT_BUILT_IN));
+        disk.kind = crate::model::Kind::Internal;
+        assert!(runs(&format(&disk, &part, "ext4", "", false), MOUNT_BUILT_IN));
+        assert!(runs(&create(&disk, 0, 1 << 20, "exfat", ""), MOUNT_BUILT_IN));
+        assert!(!runs(&format(&disk, &part, "swap", "", false), MOUNT_BUILT_IN));
+        assert!(runs(&mount(&disk, &part), MOUNT_BUILT_IN));
     }
     #[test]
     fn a_failed_unmount_stops_what_overwrites_the_disk() {
@@ -896,7 +912,7 @@ mod tests {
         part.path = "/dev/sdb1".into();
         part.mounts = vec![("/dev/sdb1".into(), "/media/user/data".into())];
         disk.parts = vec![part.clone()];
-        for job in [format(&part, "ext4", "", false), wipe(&disk, false, None), image_restore(Path::new("a.img"), &disk)] {
+        for job in [format(&disk, &part, "ext4", "", false), wipe(&disk, false, None), image_restore(Path::new("a.img"), &disk)] {
             let Action::Run(step) = &job.actions[0] else { panic!("an unmount runs a command") };
             assert_eq!(step.argv[..2], ["udisksctl", "unmount"], "{}", job.reason);
             assert!(!step.tolerate, "{}", job.reason);

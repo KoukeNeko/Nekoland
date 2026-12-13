@@ -381,8 +381,7 @@ pub fn ask_trash(changed: impl FnOnce() + 'static) {
     );
 }
 
-/// The volumes that can be mounted and are not: the sidebar's rows that mount one, and of
-/// them the computer's own, which Files mounts at login.
+/// The volumes that can be mounted and are not: the sidebar's rows that mount one.
 pub fn unmounted_volumes() -> Vec<gio::Volume> {
     gio::VolumeMonitor::get()
         .volumes()
