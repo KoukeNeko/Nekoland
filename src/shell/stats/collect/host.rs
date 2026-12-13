@@ -321,10 +321,9 @@ impl Nvidia {
     }
 }
 
-/// The discrete GPU's reading: AMD's, else NVIDIA's, asked for every `seconds`.
+/// The discrete GPU's reading: NVIDIA's, asked for every `seconds`, else AMD's. NVIDIA's
+/// comes first, as an AMD processor's own GPU reads just like an AMD card.
 pub(in super::super) fn read_discrete(before: &mut Before, seconds: u32) -> Option<Gpu> {
-    gpu::read_amd().or_else(|| {
-        before.nvidia.keep(true, seconds);
-        before.nvidia.read()
-    })
+    before.nvidia.keep(true, seconds);
+    before.nvidia.read().or_else(gpu::read_amd)
 }

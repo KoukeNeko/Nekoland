@@ -1347,7 +1347,7 @@ impl Tasks {
                 // answers, they start counting again when it does not.
                 let (mut engines, at) = tasks.drm.take();
                 let read = gio::spawn_blocking(move || {
-                    let discrete = gpu::read_amd().or_else(gpu::read_nvidia);
+                    let discrete = gpu::read_nvidia().or_else(gpu::read_amd);
                     if discrete.is_some() {
                         return (discrete, engines, None);
                     }

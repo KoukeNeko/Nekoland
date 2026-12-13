@@ -231,7 +231,7 @@ pub(super) fn read_network(before: &mut Before, elapsed: Option<f64>, named: &st
     })
 }
 
-/// Every GPU that has a busy figure: AMD's, NVIDIA's, then Intel's, the discrete ones first;
+/// Every GPU that has a busy figure: NVIDIA's, AMD's, then Intel's, the discrete ones first;
 /// and how busy each process that says so in fdinfo keeps one, from 0 to 1.
 pub(super) fn read_gpus(before: &mut Before, elapsed: Option<f64>, every: u32) -> (Vec<Gpu>, Vec<(i32, f64)>) {
     let mut gpus: Vec<Gpu> = read_discrete(before, every).into_iter().collect();
