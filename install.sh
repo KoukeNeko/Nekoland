@@ -359,7 +359,7 @@ fi
 say "Starting the lighting service"
 if sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
     sudo flatpak install --system -y --noninteractive flathub org.openrgb.OpenRGB; then
-    openrgb="/usr/bin/flatpak run --no-documents-portal --command=openrgb org.openrgb.OpenRGB"
+    openrgb="/usr/bin/flatpak run --die-with-parent --no-documents-portal --command=openrgb org.openrgb.OpenRGB"
     $openrgb --print-udev-rules | sudo tee /etc/udev/rules.d/60-openrgb.rules >/dev/null
     { sudo udevadm control --reload && sudo udevadm trigger; } || true
     ! dpkg -s openrgb >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y -q openrgb

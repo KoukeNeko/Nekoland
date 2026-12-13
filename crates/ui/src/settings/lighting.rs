@@ -25,8 +25,11 @@ const UNIT: &str = "openrgb.service";
 const OPENRGB: &str = "/usr/bin/openrgb";
 /// OpenRGB from Flathub, which Market updates with the other applications.
 const FLATPAK_APP: &str = "org.openrgb.OpenRGB";
-/// What runs Flathub's OpenRGB; the documents portal is not always there, and OpenRGB needs none.
-const FLATPAK_RUN: [&str; 5] = ["/usr/bin/flatpak", "run", "--no-documents-portal", "--command=openrgb", FLATPAK_APP];
+/// What runs Flathub's OpenRGB. Its sandbox is in a scope of its own, which stopping the unit
+/// leaves running unless it dies with `flatpak`; the documents portal is not always there, and
+/// OpenRGB needs none.
+const FLATPAK_RUN: [&str; 6] =
+    ["/usr/bin/flatpak", "run", "--die-with-parent", "--no-documents-portal", "--command=openrgb", FLATPAK_APP];
 /// The udev rules that give the session the devices; Flathub's OpenRGB writes them, as it cannot
 /// install them itself.
 const RULES: &str = "/etc/udev/rules.d/60-openrgb.rules";
