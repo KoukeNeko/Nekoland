@@ -105,17 +105,12 @@ impl Config {
     }
 }
 
-/// What the control center and Settings read, a `key=value` a line, with why AirDrop's card
-/// is not there when owly said.
-fn state_text(until: Option<u64>, radio: &str, reason: Option<&str>) -> String {
-    let mut text = match until {
+/// What the control center and Settings read, a `key=value` a line.
+fn state_text(until: Option<u64>, radio: &str) -> String {
+    match until {
         Some(until) => format!("mode=everyone\nuntil={until}\nradio={radio}\n"),
         None => format!("mode=off\nuntil=0\nradio={radio}\n"),
-    };
-    if let Some(reason) = reason {
-        text.push_str(&format!("reason={}\n", reason.replace('\n', " ")));
     }
-    text
 }
 
 /// The engines' radios as one word: whether AirDrop's card is there, or Quick Share alone.
@@ -342,7 +337,7 @@ impl Shared {
             return;
         };
         let path = PathBuf::from(runtime).join("nekoland/koukedrop");
-        if let Err(err) = atomic_write::write_atomic(&path, state_text(self.until.get(), self.radio(), self.airdrop_reason().as_deref())) {
+        if let Err(err) = atomic_write::write_atomic(&path, state_text(self.until.get(), self.radio())) {
             eprintln!("nekoland-koukedrop: {}: {err}", path.display());
         }
     }
@@ -840,9 +835,8 @@ mod tests {
 
     #[test]
     fn the_state_file_says_until_when_and_which_radio() {
-        assert_eq!(state_text(Some(1_765_400_000), "awdl", None), "mode=everyone\nuntil=1765400000\nradio=awdl\n");
-        assert_eq!(state_text(None, "none", None), "mode=off\nuntil=0\nradio=none\n");
-        assert_eq!(state_text(None, "lan", Some("Off\nchannel.")), "mode=off\nuntil=0\nradio=lan\nreason=Off channel.\n");
+        assert_eq!(state_text(Some(1_765_400_000), "awdl"), "mode=everyone\nuntil=1765400000\nradio=awdl\n");
+        assert_eq!(state_text(None, "none"), "mode=off\nuntil=0\nradio=none\n");
     }
 
     #[test]

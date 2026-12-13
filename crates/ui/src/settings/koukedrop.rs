@@ -20,14 +20,12 @@ fn state_path() -> PathBuf {
 }
 
 /// What nekoland-koukedrop says it is doing: who may find it, until when in Unix seconds, and
-/// the radio it reaches Apple's devices through (`awdl`, `simulated` or `none`), and why owly
-/// has none when it said.
+/// the radio it reaches Apple's devices through (`awdl`, `simulated` or `none`).
 #[derive(Debug, Default, PartialEq)]
 struct State {
     mode: String,
     until: u64,
     radio: String,
-    reason: String,
 }
 
 fn read_state(text: &str) -> State {
@@ -37,7 +35,6 @@ fn read_state(text: &str) -> State {
             "mode" => state.mode = value.trim().to_string(),
             "until" => state.until = value.trim().parse().unwrap_or(0),
             "radio" => state.radio = value.trim().to_string(),
-            "reason" => state.reason = value.trim().to_string(),
             _ => {}
         }
     }
@@ -83,18 +80,71 @@ fn tell_koukedrop(args: &[&str]) {
 }
 
 /// Whom KoukeDrop can reach, from `state`, read from a file that is missing when it is not
-/// running: `lan` is Quick Share alone, over the network, with no card for Apple's devices.
-fn radio_text(state: Option<&State>) -> String {
-    let Some(state) = state else { return "KoukeDrop 沒有在執行".into() };
-    let reason = &state.reason;
-    match state.radio.as_str() {
-        "awdl" => "可與 iPhone、iPad、Mac 及 Android 裝置互傳".into(),
-        "lan" if !reason.is_empty() => format!("可與 Android 裝置互傳；無法與 Apple 裝置互傳：{reason}"),
-        "lan" => "可與 Android 裝置互傳；要和 Apple 裝置互傳需要支援 AWDL 的網卡".into(),
-        "simulated" => "模擬模式".into(),
-        _ if !reason.is_empty() => format!("無法與 Apple 裝置互傳：{reason}"),
-        _ => "找不到支援的網卡".into(),
+/// running: `lan` is Quick Share alone, over the network; why Apple's devices are out of reach
+/// is under 網卡.
+fn radio_text(state: Option<&State>) -> &'static str {
+    match state.map(|state| state.radio.as_str()) {
+        None => "KoukeDrop 沒有在執行",
+        Some("awdl") => "可與 iPhone、iPad、Mac 及 Android 裝置互傳",
+        Some("lan") => "只能與 Android 裝置互傳",
+        Some("simulated") => "模擬模式",
+        Some(_) => "找不到支援的網卡",
     }
+}
+
+/// What `owly doctor --json` says of the Wi-Fi card AirDrop borrows: its name with what its
+/// mode asks of Wi-Fi, and the first thing in the way of AirDrop, owly's own words.
+fn card_text(report: &serde_json::Value) -> (Option<(String, &'static str)>, Option<String>) {
+    let need = match report["mode"].as_str() {
+        Some("shared") => Some("借用時仍連著 Wi-Fi，路由器要在頻道 6、44 或 149"),
+        Some("concurrent") => Some("借用時仍連著 Wi-Fi，不限頻道"),
+        Some("exclusive" | "active-monitor") => Some("借用時會暫時斷開 Wi-Fi"),
+        _ => None,
+    };
+    let card = report["station"].as_str().zip(need).map(|(station, need)| {
+        let name = match report["driver"].as_str() {
+            Some(driver) => format!("{station}（{driver}）"),
+            None => station.to_string(),
+        };
+        (name, need)
+    });
+    let blocked = report["missing"][0]["say"].as_str().map(str::to_string);
+    (card, blocked)
+}
+
+/// Fills the 網卡 group from `owly doctor`, which asks owlyd, off the main loop.
+fn show_card(group: &adw::PreferencesGroup, card: &adw::ActionRow, blocked: &adw::ActionRow) {
+    let argv = ["owly", "doctor", "--json"].map(std::ffi::OsStr::new);
+    let child = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE) {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("owly doctor: {err}");
+            group.set_visible(false);
+            return;
+        }
+    };
+    let (group, card, blocked) = (group.downgrade(), card.downgrade(), blocked.downgrade());
+    glib::spawn_future_local(async move {
+        let report = match child.communicate_utf8_future(None).await {
+            Ok((text, _)) => serde_json::from_str(text.as_deref().unwrap_or_default()).unwrap_or_default(),
+            Err(err) => {
+                eprintln!("owly doctor: {err}");
+                serde_json::Value::Null
+            }
+        };
+        let (Some(group), Some(card), Some(blocked)) = (group.upgrade(), card.upgrade(), blocked.upgrade()) else {
+            return;
+        };
+        let (named, reason) = card_text(&report);
+        card.set_visible(named.is_some());
+        if let Some((name, need)) = named {
+            card.set_title(&name);
+            card.set_subtitle(need);
+        }
+        blocked.set_visible(reason.is_some());
+        blocked.set_subtitle(&reason.unwrap_or_default());
+        group.set_visible(card.is_visible() || blocked.is_visible());
+    });
 }
 
 pub(crate) fn koukedrop_page() -> adw::PreferencesPage {
@@ -121,9 +171,7 @@ pub(crate) fn koukedrop_page() -> adw::PreferencesPage {
 
     let apple = adw::PreferencesGroup::builder()
         .description(
-            "KoukeDrop 只在找裝置或允許被探索時借用這台電腦的 Wi-Fi 網卡，直接連到附近的 iPhone、iPad 與 Mac。\
-             有些網卡借用時仍連著 Wi-Fi（路由器要在頻道 6、44 或 149），有些會暫時斷開 Wi-Fi；\
-             在終端機執行 owly doctor 可看這張網卡屬於哪一種。",
+            "KoukeDrop 只在找裝置或允許被探索時借用這台電腦的 Wi-Fi 網卡，直接連到附近的 iPhone、iPad 與 Mac。",
         )
         .build();
     let airdrop = adw::SwitchRow::builder().title("與 iPhone、iPad、Mac 互傳").build();
@@ -137,6 +185,13 @@ pub(crate) fn koukedrop_page() -> adw::PreferencesPage {
         .build();
     android.add(&quickshare);
     page.add(&android);
+
+    let card_group = adw::PreferencesGroup::builder().title("Wi-Fi 網卡").visible(false).build();
+    let card = adw::ActionRow::new();
+    let blocked = adw::ActionRow::builder().title("無法與 iPhone、iPad、Mac 互傳").build();
+    card_group.add(&card);
+    card_group.add(&blocked);
+    page.add(&card_group);
 
     // Set while the rows are made to show what is, not changed by the person.
     let showing = Rc::new(Cell::new(false));
@@ -167,13 +222,23 @@ pub(crate) fn koukedrop_page() -> adw::PreferencesPage {
                 String::new()
             });
             // A subtitle rather than a value at the end: the longest wording wraps.
-            status.set_subtitle(&radio_text(state.as_ref()));
+            status.set_subtitle(radio_text(state.as_ref()));
             airdrop.set_active(flag_of(&config, "airdrop"));
             quickshare.set_active(flag_of(&config, "quickshare"));
             showing.set(false);
         }
     ));
     show();
+    show_card(&card_group, &card, &blocked);
+    page.connect_map(glib::clone!(
+        #[weak]
+        card_group,
+        #[weak]
+        card,
+        #[weak]
+        blocked,
+        move |_| show_card(&card_group, &card, &blocked)
+    ));
     // Shown again, what changed meanwhile: 所有人 running out, the radio found or lost.
     page.connect_map(glib::clone!(
         #[strong]
@@ -249,17 +314,28 @@ mod tests {
     #[test]
     fn the_state_reads_each_line_it_knows() {
         let state = read_state("mode=everyone\nuntil=1765400000\nradio=simulated\nother=1\n");
-        assert_eq!(
-            state,
-            State { mode: "everyone".into(), until: 1_765_400_000, radio: "simulated".into(), reason: String::new() }
-        );
+        assert_eq!(state, State { mode: "everyone".into(), until: 1_765_400_000, radio: "simulated".into() });
         assert_eq!(radio_text(Some(&state)), "模擬模式");
-        assert!(radio_text(Some(&read_state("radio=lan"))).starts_with("可與 Android"));
-        assert_eq!(
-            radio_text(Some(&read_state("radio=lan\nreason=Use channel 6=ok.\n"))),
-            "可與 Android 裝置互傳；無法與 Apple 裝置互傳：Use channel 6=ok."
-        );
+        assert_eq!(radio_text(Some(&read_state("radio=lan"))), "只能與 Android 裝置互傳");
         assert_eq!(radio_text(Some(&read_state("mode=off\nradio=none\n"))), "找不到支援的網卡");
         assert_eq!(radio_text(None), "KoukeDrop 沒有在執行");
+    }
+
+    #[test]
+    fn the_card_says_what_its_mode_needs_and_what_is_in_the_way() {
+        let report = serde_json::json!({
+            "station": "wlp9s0", "driver": "mt7925e", "mode": "shared",
+            "missing": [{"id": "radio", "say": "Wrong channel."}, {"id": "backend", "say": "Later."}]
+        });
+        assert_eq!(
+            card_text(&report),
+            (Some(("wlp9s0（mt7925e）".into(), "借用時仍連著 Wi-Fi，路由器要在頻道 6、44 或 149")), Some("Wrong channel.".into()))
+        );
+        let ready = serde_json::json!({"station": "wlan0", "mode": "exclusive", "missing": []});
+        assert_eq!(card_text(&ready), (Some(("wlan0".into(), "借用時會暫時斷開 Wi-Fi")), None));
+        // No card at all: only why.
+        let none = serde_json::json!({"station": null, "missing": [{"id": "hardware", "say": "No Wi-Fi."}]});
+        assert_eq!(card_text(&none), (None, Some("No Wi-Fi.".into())));
+        assert_eq!(card_text(&serde_json::Value::Null), (None, None));
     }
 }
