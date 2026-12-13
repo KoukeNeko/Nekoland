@@ -48,7 +48,7 @@ run_packages="libgl1-mesa-dri libegl-mesa0 libgbm1 mesa-vulkan-drivers mesa-va-d
     libvte-2.91-gtk4-0 libpoppler-glib8t64 qpdf sane-utils slurp fonts-jetbrains-mono
     tesseract-ocr tesseract-ocr-chi-tra tesseract-ocr-eng zbar-tools libnotify-bin wordnet
     udisks2 parted e2fsprogs btrfs-progs xfsprogs exfatprogs ntfs-3g dosfstools smartmontools zstd
-    gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 openrgb
+    gvfs-backends gnome-keyring libpam-gnome-keyring rclone fuse3 flatpak
     iw hostapd
     gjs gettext gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit2-4.1 gir1.2-soup-3.0
     gir1.2-gtklayershell-0.1 gir1.2-gstreamer-1.0 gstreamer1.0-plugins-good gstreamer1.0-pulseaudio"
@@ -350,17 +350,26 @@ if sudo modprobe -q nct6775 2>/dev/null; then
 fi
 
 # The lights of boards, memory, fans and strips, which Settings' 燈光 sets through OpenRGB's
-# server: the boards' and memory's are on I²C, which Linux leaves unloaded until asked, and the
-# server is kept to this computer, where OpenRGB's own unit listens on every network. It loads
-# what Settings last set as it starts. Settings writes the same drop-in when it starts the server.
-if command -v openrgb >/dev/null; then
-    say "Starting the lighting service"
+# server: Flathub's, which keeps up with the boards OpenRGB knows where the system's package lags
+# behind, and which is taken away for it. Flathub's cannot add the udev rules that give the
+# session the devices, so it writes them here. The boards' and memory's are on I²C, which Linux
+# leaves unloaded until asked, and the server is kept to this computer, where OpenRGB's own unit
+# listens on every network. It loads what Settings last set as it starts. Settings writes the
+# same unit when it starts the server.
+say "Starting the lighting service"
+if sudo flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
+    sudo flatpak install --system -y --noninteractive flathub org.openrgb.OpenRGB; then
+    openrgb="/usr/bin/flatpak run --no-documents-portal --command=openrgb org.openrgb.OpenRGB"
+    $openrgb --print-udev-rules | sudo tee /etc/udev/rules.d/60-openrgb.rules >/dev/null
+    { sudo udevadm control --reload && sudo udevadm trigger; } || true
+    ! dpkg -s openrgb >/dev/null 2>&1 || sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y -q openrgb
     echo i2c-dev | sudo tee /etc/modules-load.d/nekoland-i2c.conf >/dev/null
     sudo modprobe -q i2c-dev || true
-    lighting=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/openrgb.service.d
-    mkdir -p "$lighting"
-    printf '[Service]\nExecStart=\nExecStart=/usr/bin/openrgb --server --server-host 127.0.0.1 --profile Nekoland\n' \
-        > "$lighting/nekoland.conf"
+    units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+    mkdir -p "$units"
+    printf '[Unit]\nDescription=OpenRGB SDK Server\nAfter=network.target\n\n[Service]\nExecStart=%s --server --server-host 127.0.0.1 --profile Nekoland\nRestart=always\n\n[Install]\nWantedBy=default.target\n' \
+        "$openrgb" > "$units/openrgb.service"
+    rm -f "$units/openrgb.service.d/nekoland.conf"
     if booted_with_systemd && systemctl --user daemon-reload 2>/dev/null; then
         systemctl --user enable openrgb.service
         systemctl --user restart openrgb.service

@@ -18,10 +18,18 @@ use common::lighting::{engine, sdk};
 use engine::{Inputs, Lights, Place, Rule, EFFECTS, KEPT};
 use sdk::{Controller, Mode, Rgb, Sdk};
 
-/// The server's own unit, given Nekoland's arguments by a drop-in: it listens on this computer
-/// only, where OpenRGB's default is every network the computer is on.
+/// The server's unit, written whole with Nekoland's arguments: it listens on this computer only,
+/// where OpenRGB's default is every network the computer is on.
 const UNIT: &str = "openrgb.service";
+/// OpenRGB as the system packages it, which lags behind the boards OpenRGB knows.
 const OPENRGB: &str = "/usr/bin/openrgb";
+/// OpenRGB from Flathub, which Market updates with the other applications.
+const FLATPAK_APP: &str = "org.openrgb.OpenRGB";
+/// What runs Flathub's OpenRGB; the documents portal is not always there, and OpenRGB needs none.
+const FLATPAK_RUN: [&str; 5] = ["/usr/bin/flatpak", "run", "--no-documents-portal", "--command=openrgb", FLATPAK_APP];
+/// The udev rules that give the session the devices; Flathub's OpenRGB writes them, as it cannot
+/// install them itself.
+const RULES: &str = "/etc/udev/rules.d/60-openrgb.rules";
 const SERVER_ARGS: [&str; 5] = ["--server", "--server-host", "127.0.0.1", "--profile", KEPT];
 /// What makes the board's SMBus readable where its firmware keeps it, added for GRUB to boot with.
 const LAX: &str = "acpi_enforce_resources=lax";
@@ -46,7 +54,7 @@ const RIVALS: [(&str, &str, Option<&str>); 5] = [
 /// What stands in the way of the lights, looked for on this computer.
 #[derive(Default)]
 struct Diagnosis {
-    installed: bool,
+    service: Option<Service>,
     i2c: bool,
     grub: bool,
     /// The boot argument has been added, and booted with.
@@ -62,13 +70,51 @@ fn diagnose() -> Diagnosis {
             .any(|entry| entry.file_name().to_string_lossy().starts_with("i2c-"))
     });
     Diagnosis {
-        installed: Path::new(OPENRGB).exists(),
+        service: installed_service(),
         i2c,
         grub: Path::new("/etc/default/grub").exists(),
         lax_added: Path::new(LAX_FILE).exists(),
         lax_booted: std::fs::read_to_string("/proc/cmdline").is_ok_and(|line| line.contains(LAX)),
         rivals: rivals(),
     }
+}
+
+/// The OpenRGB installed: its version, and whether it is Flathub's.
+#[derive(Clone)]
+struct Service {
+    version: String,
+    flatpak: bool,
+}
+
+fn installed_service() -> Option<Service> {
+    if let Some(version) = output("flatpak", &["list", "--app", "--columns=application,version"]).as_deref().and_then(listed_version) {
+        return Some(Service { version, flatpak: true });
+    }
+    Path::new(OPENRGB).exists().then(|| Service {
+        version: output("dpkg-query", &["-W", "-f=${Version}", "openrgb"]).map(|version| package_version(&version)).unwrap_or_default(),
+        flatpak: false,
+    })
+}
+
+/// OpenRGB's version in what `flatpak` lists as application and version, a tab apart.
+fn listed_version(listed: &str) -> Option<String> {
+    listed.lines().find_map(|line| Some(line.strip_prefix(FLATPAK_APP)?.strip_prefix('\t')?.trim().to_string()))
+}
+
+/// A package's version as people know it: "0.9" of "0.9+git20251009+ds-1".
+fn package_version(version: &str) -> String {
+    version.trim().split(['+', '~', '-']).next().unwrap_or_default().to_string()
+}
+
+/// The newer OpenRGB Flathub has than `service`, asked of the network; empty where Flathub names
+/// no version.
+fn newer_service(service: &Service) -> Option<String> {
+    if service.flatpak {
+        return output("flatpak", &["remote-ls", "--updates", "--app", "--columns=application,version"]).as_deref().and_then(listed_version);
+    }
+    let info = output("env", &["LC_ALL=C", "flatpak", "remote-info", "--system", "flathub", FLATPAK_APP])?;
+    let version = info.lines().find_map(|line| line.trim().strip_prefix("Version:"))?.trim().to_string();
+    (version != service.version).then_some(version)
 }
 
 fn rivals() -> Vec<(usize, Vec<u32>)> {
@@ -119,11 +165,25 @@ fn has_user_systemd() -> bool {
 
 /// Starts the server, or starts it again to look for devices anew, and waits for it to listen.
 fn start_server(again: bool) -> bool {
+    let program: &[&str] = if installed_service().is_some_and(|service| service.flatpak) { &FLATPAK_RUN } else { &[OPENRGB] };
     if has_user_systemd() {
-        let drop_in = glib::user_config_dir().join(format!("systemd/user/{UNIT}.d/nekoland.conf"));
-        let unit = format!("[Service]\nExecStart=\nExecStart={OPENRGB} {}\n", SERVER_ARGS.join(" "));
-        if let Err(err) = drop_in.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&drop_in, unit)) {
-            eprintln!("燈光: {}: {err}", drop_in.display());
+        let units = glib::user_config_dir().join("systemd/user");
+        // Whole rather than a drop-in over the packaged unit, which goes with the package as
+        // Flathub's OpenRGB replaces it.
+        let unit = format!(
+            "[Unit]\nDescription=OpenRGB SDK Server\nAfter=network.target\n\n[Service]\nExecStart={} {}\nRestart=always\n\n[Install]\nWantedBy=default.target\n",
+            program.join(" "),
+            SERVER_ARGS.join(" ")
+        );
+        let path = units.join(UNIT);
+        if let Err(err) = std::fs::create_dir_all(&units).and_then(|_| std::fs::write(&path, unit)) {
+            eprintln!("燈光: {}: {err}", path.display());
+        }
+        let drop_in = units.join(format!("{UNIT}.d/nekoland.conf"));
+        if let Err(err) = std::fs::remove_file(&drop_in) {
+            if err.kind() != io::ErrorKind::NotFound {
+                eprintln!("燈光: {}: {err}", drop_in.display());
+            }
         }
         run("systemctl", &["--user", "daemon-reload"]);
         run("systemctl", &["--user", "enable", UNIT]);
@@ -133,8 +193,8 @@ fn start_server(again: bool) -> bool {
             run("pkill", &["-x", "openrgb"]);
             std::thread::sleep(Duration::from_secs(1));
         }
-        if let Err(err) = Command::new(OPENRGB).args(SERVER_ARGS).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-            eprintln!("燈光: {OPENRGB}: {err}");
+        if let Err(err) = Command::new(program[0]).args(&program[1..]).args(SERVER_ARGS).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            eprintln!("燈光: {}: {err}", program[0]);
             return false;
         }
     }
@@ -202,6 +262,9 @@ struct Page {
     again: Cell<bool>,
     /// Something slow is under way, as the server starting.
     busy: Cell<bool>,
+    /// The newer OpenRGB Flathub has, and whether it is being installed.
+    newer: RefCell<Option<String>>,
+    updating: Cell<bool>,
     since: Instant,
     accent: Cell<Rgb>,
     wallpaper: Cell<Rgb>,
@@ -244,6 +307,8 @@ pub(crate) fn lighting_page() -> adw::PreferencesPage {
         applying: Cell::new(false),
         again: Cell::new(false),
         busy: Cell::new(false),
+        newer: RefCell::default(),
+        updating: Cell::new(false),
         since: Instant::now(),
         accent: Cell::new(accent()),
         wallpaper: Cell::new(wallpaper_color().unwrap_or([180, 120, 160])),
@@ -284,7 +349,10 @@ pub(crate) fn lighting_page() -> adw::PreferencesPage {
     page.connect_map(glib::clone!(
         #[strong]
         shown,
-        move |_| reload(&shown)
+        move |_| {
+            reload(&shown);
+            look_for_update(&shown);
+        }
     ));
     // The control center changes it too; what this page saved itself reads back the same.
     if let Ok(monitor) = gio::File::for_path(engine::path()).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
@@ -635,6 +703,9 @@ fn fill(shown: &Rc<Page>) {
         }
         for controller in &controllers {
             filled.push((shown.devices.clone(), device_row(shown, controller).upcast()));
+        }
+        if let Some(service) = &shown.diagnosis.borrow().service {
+            filled.push((shown.devices.clone(), service_row(shown, service, false).upcast()));
         }
     }
     for (group, widget) in &filled {
@@ -2371,7 +2442,7 @@ fn problem_rows(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<adw::Action
     let row = |title: &str, subtitle: &str| adw::ActionRow::builder().title(title).subtitle(subtitle).build();
     let button = |label: &str| gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
 
-    if !diagnosis.installed {
+    let Some(service) = &diagnosis.service else {
         let install = row("燈光服務", "尚未安裝 OpenRGB，安裝後即可控制各廠牌的燈光裝置");
         let go = button("安裝");
         go.add_css_class("suggested-action");
@@ -2380,20 +2451,16 @@ fn problem_rows(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<adw::Action
             shown,
             move |go| {
                 go.set_sensitive(false);
-                let args = [apt::quiet_apt_get(), &["install", "openrgb"][..]].concat();
-                as_root("安裝燈光服務", &args, None, move |worked| {
-                    if worked {
-                        restart(&shown, false);
-                    } else {
-                        alert::notice(&shown.summary, "無法安裝 OpenRGB", Some("請確認網路連線與密碼是否正確，然後再試一次。"));
-                        reload(&shown);
-                    }
-                });
+                install_service(&shown, None);
             }
         ));
         install.add_suffix(&go);
         rows.push(install);
         return rows;
+    };
+    let working = shown.reachable.get() && !controllers.is_empty();
+    if !working && (shown.updating.get() || shown.newer.borrow().is_some()) {
+        rows.push(service_row(shown, service, true));
     }
     if busy {
         let waiting = row("燈光服務", "正在啟動並偵測裝置，請稍候⋯");
@@ -2454,6 +2521,106 @@ fn problem_rows(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<adw::Action
         rows.push(none);
     }
     rows
+}
+
+/// OpenRGB's version and the update Flathub has; with `problem`, among what needs attention, where
+/// the update is the first thing to try.
+fn service_row(shown: &Rc<Page>, service: &Service, problem: bool) -> adw::ActionRow {
+    let newer = shown.newer.borrow().clone();
+    let to = |what: &str| match newer.as_deref() {
+        Some("") | None => what.to_string(),
+        Some(version) => format!("{what}至 {version}"),
+    };
+    let row = adw::ActionRow::builder().title("燈光服務").build();
+    let installed = format!("OpenRGB {}", service.version);
+    if problem {
+        row.set_subtitle(&if newer.is_some() { format!("{installed}，{}", to("可更新")) } else { installed.clone() });
+    } else {
+        row.add_prefix(&gtk::Image::from_icon_name("display-brightness-symbolic"));
+        if newer.is_some() {
+            row.set_subtitle(&to("可更新"));
+        }
+        row.add_suffix(&gtk::Label::builder().label(&installed).css_classes(["dim-label"]).build());
+    }
+    if shown.updating.get() {
+        row.set_subtitle(&format!("{}⋯", to("正在更新")));
+        row.add_suffix(&gtk::Spinner::builder().spinning(true).build());
+        return row;
+    }
+    if newer.is_none() {
+        return row;
+    }
+    let go = gtk::Button::builder().label("更新").valign(gtk::Align::Center).build();
+    if problem {
+        go.add_css_class("suggested-action");
+    }
+    let service = service.clone();
+    go.connect_clicked(glib::clone!(
+        #[weak]
+        shown,
+        move |go| {
+            if service.flatpak {
+                return install_service(&shown, Some(&service));
+            }
+            let body = format!(
+                "將從 Flathub 安裝 OpenRGB {}，並移除系統套件 OpenRGB {}。需要管理員密碼。",
+                shown.newer.borrow().clone().unwrap_or_default(),
+                service.version
+            );
+            let service = service.clone();
+            alert::confirm(go, "更新燈光服務？", Some(&body), "更新", move || install_service(&shown, Some(&service)));
+        }
+    ));
+    row.add_suffix(&go);
+    row
+}
+
+/// Installs OpenRGB from Flathub, updates it there, or puts it in place of the system's package
+/// (`from`), then writes its udev rules and starts its server again.
+fn install_service(shown: &Rc<Page>, from: Option<&Service>) {
+    let rules = format!(
+        "{} --print-udev-rules > {RULES}.new && mv {RULES}.new {RULES} && udevadm control --reload && udevadm trigger",
+        FLATPAK_RUN.join(" ")
+    );
+    let script = match from {
+        Some(service) if service.flatpak => format!("flatpak update --system -y --noninteractive {FLATPAK_APP} && {rules}"),
+        _ => {
+            let mut script = format!(
+                "flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && flatpak install --system -y --noninteractive flathub {FLATPAK_APP} && {rules}"
+            );
+            if from.is_some() {
+                script.push_str(&format!(" && {} remove openrgb", apt::quiet_apt_get().join(" ")));
+            }
+            script
+        }
+    };
+    let (reason, failed) = if from.is_some() { ("更新燈光服務", "無法更新燈光服務") } else { ("安裝燈光服務", "無法安裝 OpenRGB") };
+    shown.updating.set(from.is_some());
+    fill(shown);
+    let shown = shown.clone();
+    as_root(reason, &["sh", "-c", &script], None, move |worked| {
+        shown.updating.set(false);
+        if worked {
+            shown.newer.replace(None);
+            restart(&shown, true);
+        } else {
+            alert::notice(&shown.summary, failed, Some("請確認網路連線與密碼是否正確，然後再試一次。"));
+            reload(&shown);
+        }
+    });
+}
+
+/// Asks Flathub whether it has a newer OpenRGB, which takes the network, apart from reading the
+/// devices.
+fn look_for_update(shown: &Rc<Page>) {
+    let shown = shown.clone();
+    glib::spawn_future_local(async move {
+        let newer = gio::spawn_blocking(|| installed_service().and_then(|service| newer_service(&service))).await.ok().flatten();
+        if *shown.newer.borrow() != newer {
+            shown.newer.replace(newer);
+            fill(&shown);
+        }
+    });
 }
 
 /// Another program setting the lights, and what stops it: its system service turned off, or
@@ -2571,6 +2738,15 @@ mod tests {
             color_mode: 0,
             colors: Vec::new(),
         }
+    }
+
+    #[test]
+    fn openrgb_versions_are_read_as_people_know_them() {
+        let listed = "org.openrgb.OpenRGB.Plugin.Effects\t5\norg.openrgb.OpenRGB\t1.1\n";
+        assert_eq!(listed_version(listed).as_deref(), Some("1.1"));
+        assert_eq!(listed_version("org.example.App\t2.0\n"), None);
+        assert_eq!(package_version("0.9+git20251009+ds-1"), "0.9");
+        assert_eq!(package_version("1.0~rc2-1\n"), "1.0");
     }
 
     #[test]
