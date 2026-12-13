@@ -3,19 +3,21 @@
 
 use std::{
     cell::{Cell, RefCell},
+    process::{Command, Stdio},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-use crate::{alert, group, output};
+use crate::{alert, group};
 
 /// How long the page looks for devices nearby each time.
 const SCAN_SECONDS: &str = "8";
 /// How long a question to bluetoothctl may hold up the window: without bluetoothd it waits
 /// for the daemon forever.
-const QUERY_SECONDS: &str = "2";
+const QUERY_TIME: Duration = Duration::from_secs(2);
 /// Where the kernel lists Bluetooth adapters.
 const ADAPTERS_DIR: &str = "/sys/class/bluetooth";
 
@@ -44,10 +46,32 @@ fn has_adapter() -> bool {
     std::fs::read_dir(ADAPTERS_DIR).is_ok_and(|mut adapters| adapters.next().is_some())
 }
 
-/// What bluetoothctl answers, given up on after `QUERY_SECONDS`.
+/// What bluetoothctl answers, given up on after `QUERY_TIME`. Not bluetoothctl's own
+/// `--timeout`, which waits all of it even once the answer is in.
 fn query(args: &[&str]) -> Option<String> {
-    let bounded: Vec<&str> = ["--timeout", QUERY_SECONDS].into_iter().chain(args.iter().copied()).collect();
-    output("bluetoothctl", &bounded)
+    let command = args.join(" ");
+    let mut child = Command::new("bluetoothctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .inspect_err(|err| eprintln!("bluetoothctl {command}: {err}"))
+        .ok()?;
+    let asked = Instant::now();
+    // shortcut: an answer past the pipe's 64 KiB would block bluetoothctl until it is given up
+    // on; read stdout on a thread if a listing ever grows that long.
+    while child.try_wait().ok()?.is_none() {
+        if asked.elapsed() > QUERY_TIME {
+            eprintln!("bluetoothctl {command}: no answer");
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let answer = child.wait_with_output().ok()?;
+    answer.status.success().then(|| String::from_utf8_lossy(&answer.stdout).into_owned())
 }
 
 /// "Device AA:BB:CC:DD:EE:FF Name" lines; a device that gave no name has its address for one.
