@@ -351,6 +351,9 @@ pub struct Lights {
     pub tuning: BTreeMap<String, Tuning>,
     /// Zones kept dark, as `key#zone`.
     pub zones_off: Vec<String>,
+    /// Strips found without a length and given one, as `key#zone`; one set back to none after
+    /// stays so.
+    pub sized: Vec<String>,
     /// Each light's color for `CUSTOM`, by device.
     pub custom: BTreeMap<String, Vec<Rgb>>,
     pub screen: Screen,

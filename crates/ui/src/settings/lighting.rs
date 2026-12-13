@@ -37,6 +37,9 @@ const SERVER_ARGS: [&str; 5] = ["--server", "--server-host", "127.0.0.1", "--pro
 /// What makes the board's SMBus readable where its firmware keeps it, added for GRUB to boot with.
 const LAX: &str = "acpi_enforce_resources=lax";
 const LAX_FILE: &str = "/etc/default/grub.d/nekoland-lighting.cfg";
+/// The length a strip is given that its controller cannot measure, as on most boards' addressable
+/// headers: about three fans' worth. The lights past a shorter strip's end are sent nowhere.
+const UNSIZED_LEDS: u32 = 60;
 /// How long the server is waited for after it is started, as it looks for devices first.
 const START_WAIT: Duration = Duration::from_secs(20);
 /// The most lights of a device the preview draws.
@@ -579,6 +582,7 @@ fn reload(shown: &Rc<Page>) {
                         .collect()
                 };
                 shown.unable.replace(unable);
+                size_strips(&shown, &controllers);
                 shown.controllers.replace(controllers);
                 shown.profiles.replace(profiles.into_iter().filter(|name| name != KEPT).collect());
                 shown.reachable.set(true);
@@ -2524,6 +2528,40 @@ fn problem_rows(shown: &Rc<Page>, controllers: &[Controller]) -> Vec<adw::Action
         rows.push(none);
     }
     rows
+}
+
+/// Gives the strips found without a length one, once each, so that they light without being
+/// measured first, as other makers' programs light them.
+fn size_strips(shown: &Rc<Page>, controllers: &[Controller]) {
+    let missing: Vec<(String, u32, u32)> = {
+        let lights = shown.lights.borrow();
+        controllers
+            .iter()
+            .flat_map(|controller| {
+                controller.zones.iter().enumerate().map(move |(at, zone)| (controller, at, zone))
+            })
+            .filter(|(_, _, zone)| zone.leds == 0 && zone.leds_max > zone.leds_min)
+            .map(|(controller, at, zone)| {
+                (format!("{}#{}", controller.key(), zone.name), at as u32, UNSIZED_LEDS.clamp(zone.leds_min, zone.leds_max))
+            })
+            .filter(|(zone_key, ..)| !lights.sized.contains(zone_key))
+            .collect()
+    };
+    if missing.is_empty() {
+        return;
+    }
+    save(shown, |lights| lights.sized.extend(missing.iter().map(|(zone_key, ..)| zone_key.clone())));
+    with_server(shown, "無法變更 LED 數量", move |sdk| {
+        for controller in sdk.controllers()? {
+            let prefix = format!("{}#", controller.key());
+            for (zone_key, at, leds) in &missing {
+                if zone_key.strip_prefix(&prefix).is_some_and(|name| controller.zones.get(*at as usize).is_some_and(|zone| zone.name == name)) {
+                    sdk.resize_zone(controller.index, *at, *leds)?;
+                }
+            }
+        }
+        Ok(())
+    }, push);
 }
 
 /// OpenRGB's version and the update Flathub has; with `problem`, among what needs attention, where
