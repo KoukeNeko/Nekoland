@@ -648,8 +648,8 @@ combobox popover.menu {
   padding-top: 0;
 }
 /* A list to choose from, as a drop-down's or a combo row's, is a menu: its rows laid out,
- * lit and marked as a menu's entries. GTK puts its mark after the label; the menu's mark is
- * drawn where a menu has it instead, on the row that is chosen, and GTK's hidden. */
+ * lit and marked as a menu's entries. The mark is GTK's own, after the label, drawn as the
+ * menu's: the row's :selected follows the pointer, and only GTK's mark keeps to the chosen. */
 popover.menu listview {
   padding: 0;
   background: none;
@@ -657,19 +657,13 @@ popover.menu listview {
 popover.menu listview > row {
   min-height: 32px;
   margin: 0;
-  padding: 0 10px 0 22px;
+  padding: 0 10px;
   font-size: 11pt;
   font-weight: 500;
   border-radius: var(--nekoland-radius-inner);
   background-color: transparent;
-  background-repeat: no-repeat;
-  background-position: 4px center;
-  background-size: 14px 14px;
   transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
     color 0s linear 20ms;
-}
-popover.menu listview > row:selected {
-  background-image: -gtk-icontheme("nekoland-check-symbolic");
 }
 popover.menu listview > row:hover,
 popover.menu listview > row:focus-visible {
@@ -677,8 +671,8 @@ popover.menu listview > row:focus-visible {
   color: var(--nekoland-on-ink);
 }
 popover.menu listview > row > box > image {
-  opacity: 0;
-  -gtk-icon-size: 0;
+  -gtk-icon-source: -gtk-icontheme("nekoland-check-symbolic");
+  -gtk-icon-size: 14px;
 }
 popover.menu listview > row > box > label {
   margin-right: 6px;
