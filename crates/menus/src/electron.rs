@@ -4,6 +4,7 @@
 //! loaded, before Electron's own code runs; the file is left as it is.
 
 mod patterns;
+mod webview;
 
 use std::ffi::OsStr;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -86,6 +87,9 @@ unsafe extern "C" fn init() {
         });
     if !electron {
         return;
+    }
+    if let Ok(exe) = fs::read_link("/proc/self/exe") {
+        webview::init(&exe);
     }
     let mut program = None;
     dl_iterate_phdr(first, &mut program as *mut Option<Program> as *mut c_void);
