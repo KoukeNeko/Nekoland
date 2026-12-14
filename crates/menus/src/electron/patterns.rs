@@ -17,6 +17,9 @@
 //! words are medium, not regular; and the row under the pointer is drawn on the screen's
 //! pixels, smoothed, not stretched. Their glass is `chromium`'s.
 //!
+//! In owl, the Chromium ChatGPT's app is built on, the menus' colours would not be the GTK
+//! theme's: its windows take Chromium's own, opaque. GTK's are added for every window there.
+//!
 //! Found already changed, as the old nekoland-conform-electron changed executables on disk,
 //! the changes are made again over the old ones.
 
@@ -176,6 +179,9 @@ struct Patterns {
     /// PaintFlags::PaintFlags() followed by setAntiAlias(true) and setStyle(kFill_Style), which
     /// names the field antialiasing is bit 0 of: and $~0xc1, disp(%reg), %eax; inc %eax.
     antialias: Regex,
+    /// AddGtkNativeColorMixer() returns at once unless the ColorProviderKey it is given is GTK's:
+    /// cmp $1 (SystemTheme::kGtk), 0xc(%reg); je, to the rest.
+    gtk_colours: Regex,
 }
 
 impl Patterns {
@@ -226,6 +232,7 @@ impl Patterns {
             ),
             gtk_popup_paint: re(r"\xb9\x01\x00{3}\x45\x31\xc0\xe8(.{4})"),
             antialias: re(r"\xe8(.{4})\xb8\x3e\xff\xff\xff\x41?\x23(?:\x44\x24|[\x40-\x47])(.)\xff\xc0"),
+            gtk_colours: re(r"\x83[\x78-\x7f]\x0c\x01\x0f\x84(.{4})"),
         }
     }
 }
@@ -437,6 +444,7 @@ pub fn changes(image: &Image) -> Result<Vec<Change>, String> {
     patch_buttons(image, &patterns, &mut code)?;
     if patch_menus(&patterns, &mut code)? {
         patch_menu_hover(&patterns, &mut code)?;
+        patch_gtk_colours(image, &patterns, &mut code);
     }
     Ok(differences(text.bytes, &code.out, text.vaddr))
 }
@@ -468,6 +476,22 @@ fn read<'a>(image: &Image<'a>, address: i64, len: usize) -> Option<&'a [u8]> {
     })
 }
 
+/// Where `text` is linked as a string of its own, a NUL before and after it.
+fn find_strings(image: &Image, text: &[u8]) -> Vec<i64> {
+    let bounded = [b"\0", text, b"\0"].concat();
+    image
+        .segments
+        .iter()
+        .flat_map(|s| {
+            s.bytes
+                .windows(bounded.len())
+                .enumerate()
+                .filter(|(_, w)| *w == bounded)
+                .map(|(at, _)| (s.vaddr + at + 1) as i64)
+        })
+        .collect()
+}
+
 /// Where `value` is linked in a segment that is only read, for a movsd to load.
 fn find_constant(image: &Image, value: &[u8]) -> Option<i64> {
     image
@@ -483,17 +507,7 @@ fn find_constant(image: &Image, value: &[u8]) -> Option<i64> {
 
 /// Sets Electron's Adwaita buttons as Nekoland's; false when it has no such buttons.
 fn patch_buttons(image: &Image, patterns: &Patterns, code: &mut Code) -> Result<bool, String> {
-    let breeze: Vec<i64> = image
-        .segments
-        .iter()
-        .flat_map(|s| {
-            s.bytes
-                .windows(8)
-                .enumerate()
-                .filter(|(_, w)| *w == b"\0Breeze\0")
-                .map(|(at, _)| (s.vaddr + at + 1) as i64)
-        })
-        .collect();
+    let breeze = find_strings(image, b"Breeze");
     if breeze.is_empty() {
         return Ok(false);
     }
@@ -850,6 +864,41 @@ fn patch_menu_hover(patterns: &Patterns, code: &mut Code) -> Result<bool, String
     Ok(true)
 }
 
+/// Adds GTK's colours to every window of owl's: AddGtkNativeColorMixer(), the one function that
+/// reads "button.text-button:disabled", jumps past its check of the window's theme. Left as it
+/// is where the program is not owl's, or the check is not found as it should be.
+fn patch_gtk_colours(image: &Image, patterns: &Patterns, code: &mut Code) {
+    if find_strings(image, b"owl-electron-scheme-replay").is_empty() {
+        return;
+    }
+    let disabled = find_strings(image, b"button.text-button:disabled");
+    let mut checks: Vec<Found> = Vec::new();
+    for lea in code.find_all(&patterns.rip_lea, 0, code.out.len()) {
+        if lea.start + 7 > code.out.len() || !disabled.contains(&code.target(lea.start + 3, 4)) {
+            continue;
+        }
+        let Some(start) = code.rfind(PROLOGUE, lea.start.saturating_sub(0x1000), lea.start) else {
+            continue;
+        };
+        if let Some(check) = code.find_first(&patterns.gtk_colours, start, start + 0x40) {
+            if checks.iter().all(|c| c.start != check.start) {
+                checks.push(check);
+            }
+        }
+    }
+    let [check] = &checks[..] else {
+        return;
+    };
+    // jmp to the rest, and nop where the check was longer.
+    let mut jump = vec![0xe9];
+    jump.extend(rel32(
+        code.address(check.start + 5),
+        code.target(check.start_of(0), 4),
+    ));
+    jump.resize(check.end - check.start, 0x90);
+    code.write(check.start, &jump);
+}
+
 /// A small executable laid out as Electron's code is: the Adwaita button style, the call that
 /// redraws the buttons, MenuConfig's constructor and InitCommon(), the rows' painting, and
 /// padding for the hooks.
@@ -889,6 +938,13 @@ mod tests {
     /// The style InitCommon() asks the menus' font in, Electron 44's.
     const FONT: usize = INIT + 10;
     const BODY_3: i32 = 0x101c;
+    /// The string that marks owl, the one AddGtkNativeColorMixer() reads, and that function:
+    /// its check of the window's theme and the rest.
+    const OWL: usize = 0x141;
+    const DISABLED: usize = 0x171;
+    const GTK_MIXER: usize = 0x600;
+    const GTK_CHECK: usize = GTK_MIXER + 11;
+    const GTK_REST: usize = GTK_MIXER + 30;
 
     /// Where code at `at` in the file is linked.
     fn linked(at: usize) -> usize {
@@ -1042,6 +1098,23 @@ mod tests {
         put(file, PREFERRED, &code);
 
         put(file, HOVER + 4, b"\x41\x8b\x41\x04\x90\x90"); // mov 4(%r9), %eax
+    }
+
+    /// AddGtkNativeColorMixer(), as owl has it, in an executable that is owl's or not.
+    fn gtk_colours(file: &mut [u8], owl: bool) {
+        if owl {
+            put(file, OWL - 1, b"\0owl-electron-scheme-replay\0");
+        }
+        put(file, DISABLED - 1, b"\0button.text-button:disabled\0");
+        let mut code = PROLOGUE.to_vec();
+        code.extend(b"\x48\x81\xec\x08\x03\0\0"); // sub $0x308, %rsp
+        code.extend(b"\x83\x7e\x0c\x01\x0f\x84"); // cmpl $1, 0xc(%rsi); je the rest
+        code.extend(rel(GTK_CHECK + 10, linked(GTK_REST)));
+        code.extend(b"\x48\x81\xc4\x08\x03\0\0\x5d\xc3"); // add $0x308, %rsp; pop %rbp; ret
+        code.extend(b"\x48\x8d\x05"); // lea "button.text-button:disabled", %rax
+        code.extend(rel(GTK_REST + 7, DISABLED));
+        code.push(0xc3);
+        put(file, GTK_MIXER, &code);
     }
 
     fn electron(menus: bool) -> Vec<u8> {
@@ -1228,6 +1301,26 @@ mod tests {
         assert_ne!(hook, PAINT_FLAGS);
         let code = hover_hook_code(linked(hook) as i64, linked(PAINT_FLAGS) as i64, 0x18);
         assert_eq!(after[hook..hook + code.len()], code);
+    }
+
+    #[test]
+    fn gives_owls_windows_the_gtk_themes_colours() {
+        let mut before = electron(true);
+        gtk_colours(&mut before, true);
+        let after = changed(&before);
+        assert_eq!(after[GTK_CHECK], 0xe9);
+        assert_eq!(
+            after[GTK_CHECK + 1..GTK_CHECK + 5],
+            rel(GTK_CHECK + 5, linked(GTK_REST))
+        );
+        assert_eq!(after[GTK_CHECK + 5..GTK_CHECK + 10], [0x90; 5]);
+        assert_eq!(changes_in(&after), []);
+
+        // Other Electrons' windows have the GTK theme's colours already.
+        let mut other = electron(true);
+        gtk_colours(&mut other, false);
+        let after = changed(&other);
+        assert_eq!(after[GTK_MIXER..GTK_REST], other[GTK_MIXER..GTK_REST]);
     }
 
     #[test]
