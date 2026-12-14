@@ -94,11 +94,19 @@ pub fn has_square_corners(window: &Window) -> bool {
     }
 }
 
-/// Whether a window is an X11 one that draws its own decoration: its rounded corners and
-/// shadow are its own, and X11 says nothing of where its body is, so glass, which is square
-/// behind an X11 window, would show past its corners.
-pub fn is_x11_drawing_own_frame(window: &Window) -> bool {
-    matches!(window.underlying_surface(), WindowSurface::X11(surface) if surface.is_decorated())
+/// What Waydroid's windows' application IDs start with. Each is the whole of Android's
+/// screen, see-through but for the app's own window in it, which Android frames and places.
+const WAYDROID_APP_ID_PREFIX: &str = "waydroid.";
+
+/// Whether a window draws its own frame where the compositor cannot tell its body from what
+/// is clear around it, so that glass, which is square behind the window, would show past its
+/// body: an X11 one that draws its own decoration, its rounded corners and shadow its own,
+/// and one of Waydroid's.
+pub fn draws_own_frame(window: &Window) -> bool {
+    match window.underlying_surface() {
+        WindowSurface::X11(surface) => surface.is_decorated(),
+        WindowSurface::Wayland(_) => app_id(window).starts_with(WAYDROID_APP_ID_PREFIX),
+    }
 }
 
 /// How far past its body a window's own shadow reaches at least: libadwaita's reaches 15

@@ -42,7 +42,7 @@ use crate::{
     state::{ABOVE_WINDOWS, BELOW_WINDOWS},
     text::Picture,
     windows::{
-        app_id, is_managed, is_x11_drawing_own_frame, ALERT_APP_IDS, CONFIRM_APP_ID,
+        app_id, draws_own_frame, is_managed, ALERT_APP_IDS, CONFIRM_APP_ID,
         LAUNCHER_APP_ID,
     },
     Nekoland,

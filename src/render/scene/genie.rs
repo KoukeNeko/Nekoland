@@ -212,7 +212,7 @@ pub(super) fn genie_glass(
     let corner = (f64::from(WINDOW_RADIUS) * crate::windows::roundness(window).0).round() as i32;
     let radius = match state.shadow_radius(window, corner) {
         Some(radius) => radius,
-        None if is_managed(window) && !is_x11_drawing_own_frame(window) => corner,
+        None if is_managed(window) && !draws_own_frame(window) => corner,
         None => return None,
     };
     let body = Rectangle::new(from.loc - output_loc, from.size).to_physical_precise_round(scale);
