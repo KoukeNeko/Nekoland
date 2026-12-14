@@ -504,7 +504,8 @@ pub fn places(bookmarks: &Bookmarks) -> Vec<(Option<&'static str>, Vec<Place>)> 
     let shown: Vec<PathBuf> = all.iter().filter_map(|mount| mount.root().path()).collect();
     let table = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
     drives.extend(mnt_drives(&table, &shown).into_iter().map(|point| {
-        let label = point.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let label = volume_label(&point)
+            .unwrap_or_else(|| point.file_name().unwrap_or_default().to_string_lossy().into_owned());
         place(themed("drive-harddisk-symbolic"), &label, Location::Folder(gio::File::for_path(point)))
     }));
     drives.extend(unmounted_volumes().into_iter().map(|volume| Place {
@@ -740,6 +741,40 @@ fn mnt_drives(table: &[u8], shown: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The label of the file system mounted at `point`, from udev's /dev/disk/by-label, whose
+/// link is to the device the mount point's files are on.
+fn volume_label(point: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let device = std::fs::metadata(point).ok()?.dev();
+    std::fs::read_dir("/dev/disk/by-label")
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|link| std::fs::metadata(link.path()).is_ok_and(|node| node.rdev() == device))
+        .map(|link| unescape_udev(link.file_name().as_encoded_bytes()))
+}
+
+/// udev writes the bytes it will not put in a link's name, such as `/` and spaces, as `\xNN`.
+fn unescape_udev(name: &[u8]) -> String {
+    let mut label = Vec::with_capacity(name.len());
+    let mut i = 0;
+    while i < name.len() {
+        let hex = name
+            .get(i + 2..i + 4)
+            .filter(|_| name[i..].starts_with(b"\\x"))
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        if let Some(byte) = hex {
+            label.push(byte);
+            i += 4;
+        } else {
+            label.push(name[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&label).into_owned()
+}
+
 fn mount_is_network(table: &[u8], path: &Path) -> bool {
     let mount = mount_entries(table)
         .filter(|(point, _)| path.starts_with(point))
@@ -818,6 +853,12 @@ mod tests {
             mnt_drives(table, &[PathBuf::from("/mnt/Data")]),
             [PathBuf::from("/mnt/Github"), PathBuf::from("/mnt/My Disk")]
         );
+    }
+
+    #[test]
+    fn udev_label_links_are_unescaped() {
+        assert_eq!(unescape_udev(b"My\\x20Disk\\x2f\xE8\xB3\x87\xE6\x96\x99"), "My Disk/資料");
+        assert_eq!(unescape_udev(b"a\\xZZ"), "a\\xZZ");
     }
 
     #[test]
