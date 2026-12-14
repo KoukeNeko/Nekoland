@@ -499,6 +499,14 @@ pub fn places(bookmarks: &Bookmarks) -> Vec<(Option<&'static str>, Vec<Place>)> 
             opens: false,
         })
         .partition(|place| place.mount.as_ref().is_some_and(|m| !is_server(m)));
+    // GIO hides disks mounted under /mnt that fstab does not mark x-gvfs-show; Nekoland's
+    // disk views count /mnt as the person's, so they are listed here too.
+    let shown: Vec<PathBuf> = all.iter().filter_map(|mount| mount.root().path()).collect();
+    let table = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    drives.extend(mnt_drives(&table, &shown).into_iter().map(|point| {
+        let label = point.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        place(themed("drive-harddisk-symbolic"), &label, Location::Folder(gio::File::for_path(point)))
+    }));
     drives.extend(unmounted_volumes().into_iter().map(|volume| Place {
         volume: Some(volume.clone()),
         ..place(volume.symbolic_icon(), &volume.name(), Location::Recent)
@@ -723,6 +731,15 @@ pub fn mount_entries(table: &[u8]) -> impl Iterator<Item = (PathBuf, &str)> {
     })
 }
 
+/// The local disks mounted right under /mnt that are not among `shown`, in table order.
+fn mnt_drives(table: &[u8], shown: &[PathBuf]) -> Vec<PathBuf> {
+    mount_entries(table)
+        .filter(|(point, _)| point.parent() == Some(Path::new("/mnt")) && !shown.contains(point))
+        .filter(|(point, _)| !mount_is_network(table, point))
+        .map(|(point, _)| point)
+        .collect()
+}
+
 fn mount_is_network(table: &[u8], path: &Path) -> bool {
     let mount = mount_entries(table)
         .filter(|(point, _)| path.starts_with(point))
@@ -787,6 +804,20 @@ mod tests {
         let drive = hamasen_server(record(drive)).unwrap();
         assert!(!drive.gvfs);
         assert_eq!(drive.location.path().unwrap(), home().join("Hamasen/a_b"));
+    }
+
+    #[test]
+    fn local_disks_under_mnt_are_listed_once() {
+        let table = b"46 1 259:5 / / rw - ext4 /dev/nvme0n1p5 rw\n\
+50 46 259:7 / /mnt/Github rw - ext4 /dev/nvme1n1p1 rw\n\
+51 46 0:60 / /mnt/Data rw - fuseblk /dev/nvme2n1p1 rw\n\
+52 46 259:3 / /mnt/My\\040Disk rw - ntfs3 /dev/nvme0n1p3 rw\n\
+53 46 0:61 / /mnt/nas rw - cifs //nas/share rw\n\
+54 50 259:8 / /mnt/Github/inner rw - ext4 /dev/sda1 rw\n";
+        assert_eq!(
+            mnt_drives(table, &[PathBuf::from("/mnt/Data")]),
+            [PathBuf::from("/mnt/Github"), PathBuf::from("/mnt/My Disk")]
+        );
     }
 
     #[test]
