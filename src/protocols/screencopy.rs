@@ -84,7 +84,7 @@ impl Frame {
         }
     }
 
-    fn failed(&self) {
+    pub(crate) fn failed(&self) {
         match &self.target {
             Target::Wlr(frame) => frame.failed(),
             Target::Ext(frame) => frame.failed(FailureReason::Unknown),

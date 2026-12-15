@@ -64,12 +64,15 @@ pub(super) fn render(
     crate::screencopy::finish(renderer, std::mem::take(readings));
 
     // A dark output is still looked at every `IDLE_REDRAW`, to come back on at once.
+    let mut captured_dark = false;
     let (queued, shown) = if state.screens_off || state.space.output_geometry(output).is_none() {
         if dark.insert(crtc) {
             if let Err(err) = surface.with_compositor(smithay::backend::drm::compositor::DrmCompositor::clear) {
                 warn!("could not turn {} off: {err}", output.name());
             }
         }
+        captured_dark = state.space.output_geometry(output).is_some()
+            && capture_dark(state, renderer, output, cursors, glass.get_mut(&crtc), readings);
         (false, None)
     } else {
         if dark.remove(&crtc) {
@@ -94,7 +97,7 @@ pub(super) fn render(
     };
     let output = output.clone();
     // Captures read back are copied at the next draw, which comes soon for them.
-    let idle = if guard.last_drawn.elapsed() < QUIET_AFTER || !guard.readings.is_empty() {
+    let idle = if guard.last_drawn.elapsed() < QUIET_AFTER || !guard.readings.is_empty() || captured_dark {
         IDLE_REDRAW
     } else {
         QUIET_REDRAW
@@ -283,6 +286,63 @@ pub(super) fn draw(
     screencopy: Vec<crate::screencopy::Frame>,
     readings: &mut Vec<crate::screencopy::Reading>,
 ) -> Result<(bool, RenderElementStates), Box<dyn std::error::Error>> {
+    let (elements, cursor) = elements(state, renderer, output, cursors, glass)?;
+    let mut frame = surface
+        .render_frame(renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
+        .map_err(|err| err.to_string())?;
+    wait_until_drawn(&frame);
+    let is_empty = frame.is_empty;
+    let shown = std::mem::take(&mut frame.states);
+    if !screencopy.is_empty() {
+        readings.extend(crate::screencopy::copy(renderer, output, &elements, cursor, screencopy));
+    }
+    if state.lighting.wants_screen(&output.name(), state.space.outputs().next() == Some(output)) {
+        match crate::screencopy::edges(renderer, output, &elements[cursor.min(elements.len())..]) {
+            Ok(edges) => state.lighting.screen(edges),
+            Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
+        }
+    }
+    if is_empty {
+        return Ok((false, shown));
+    }
+    surface.queue_frame(()).map_err(|err| err.to_string())?;
+    Ok((true, shown))
+}
+
+/// Copies what `output`, turned off, would show into the frames waiting for it, so that
+/// sharing it goes on; and the windows shared. Whether there were frames for it.
+fn capture_dark(
+    state: &mut Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    cursors: &mut Cursors,
+    glass: Option<&mut Glass>,
+    readings: &mut Vec<crate::screencopy::Reading>,
+) -> bool {
+    let frames = state.take_screencopy(output);
+    let captured = !frames.is_empty();
+    if captured {
+        match elements(state, renderer, output, cursors, glass) {
+            Ok((elements, cursor)) => readings.extend(crate::screencopy::copy(renderer, output, &elements, cursor, frames)),
+            Err(err) => {
+                warn!("render: {err}");
+                frames.iter().for_each(crate::screencopy::Frame::failed);
+            }
+        }
+    }
+    readings.extend(state.capture_windows(renderer));
+    state.capture_agent_windows(renderer);
+    captured
+}
+
+/// What `output` shows, front to back, and how many of them, at the front, are the cursor.
+fn elements(
+    state: &Nekoland,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    cursors: &mut Cursors,
+    glass: Option<&mut Glass>,
+) -> Result<(Vec<OutputElement>, usize), Box<dyn std::error::Error>> {
     let output_origin = state
         .space
         .output_geometry(output)
@@ -305,27 +365,7 @@ pub(super) fn draw(
     let cursor = elements.len() + scene.len();
     scene.extend(scene_elements(state, renderer, output, glass)?);
     elements.extend(zoomed(scene, pointer, state.config.zoom));
-
-    let mut frame = surface
-        .render_frame(renderer, &elements, CLEAR_COLOR, FrameFlags::DEFAULT)
-        .map_err(|err| err.to_string())?;
-    wait_until_drawn(&frame);
-    let is_empty = frame.is_empty;
-    let shown = std::mem::take(&mut frame.states);
-    if !screencopy.is_empty() {
-        readings.extend(crate::screencopy::copy(renderer, output, &elements, cursor, screencopy));
-    }
-    if state.lighting.wants_screen(&output.name(), state.space.outputs().next() == Some(output)) {
-        match crate::screencopy::edges(renderer, output, &elements[cursor.min(elements.len())..]) {
-            Ok(edges) => state.lighting.screen(edges),
-            Err(err) => tracing::debug!("lights: the screen's edges: {err}"),
-        }
-    }
-    if is_empty {
-        return Ok((false, shown));
-    }
-    surface.queue_frame(()).map_err(|err| err.to_string())?;
-    Ok((true, shown))
+    Ok((elements, cursor))
 }
 
 /// Where the display cannot be told to wait for the renderer, waits for it here. Without
