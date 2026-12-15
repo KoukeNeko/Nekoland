@@ -197,8 +197,9 @@ if pkill -f "^([^ ]*/)?$paper_engine_daemon"; then
     setsid systemd-run --user --scope --quiet --collect $paper_engine_daemon >/dev/null 2>&1 </dev/null &
 fi
 sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/*.desktop
-# Folders open in Files, not in whichever installed program also lists them first, unless the
-# person picked another (GIO reads this for XDG_CURRENT_DESKTOP=Nekoland).
+# Folders and archives open in Files and 3D models in Preview, not in whichever installed
+# program also lists them first, unless the person picked another (GIO reads this for
+# XDG_CURRENT_DESKTOP=Nekoland).
 sudo install -Dm 644 -t /usr/local/share/applications "$src"/data/applications/nekoland-mimeapps.list
 # GIO finds which program opens a kind of file from the folder's cache, not the files themselves.
 sudo update-desktop-database -q /usr/local/share/applications

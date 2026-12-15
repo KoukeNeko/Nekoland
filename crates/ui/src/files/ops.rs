@@ -479,6 +479,13 @@ pub fn open(win: &Weak<Window>, chosen: &[gio::FileInfo]) {
         if crate::appimage::open(&win, &file, info) {
             continue;
         }
+        // Files itself opens it by taking it apart here, rather than in a window of its own.
+        if is_archive(info) && opens_in_files(info) {
+            if let Some(pane) = win.pane() {
+                extract(&win, &pane, &file);
+            }
+            continue;
+        }
         gtk::RecentManager::default().add_item(&file.uri());
         if let Err(err) = gio::AppInfo::launch_default_for_uri(&file.uri(), Some(&context)) {
             win.alert(
@@ -487,6 +494,15 @@ pub fn open(win: &Weak<Window>, chosen: &[gio::FileInfo]) {
             );
         }
     }
+}
+
+/// Whether Files is what opens `info`'s kind of file, as it is for archives unless another
+/// program was chosen.
+fn opens_in_files(info: &gio::FileInfo) -> bool {
+    info.content_type()
+        .and_then(|kind| gio::AppInfo::default_for_type(&kind, false))
+        .and_then(|app| app.id())
+        .is_some_and(|id| id == format!("{}.desktop", crate::APP_ID))
 }
 
 /// The folder a folder item stands for: a mount's or a link's target, else itself.

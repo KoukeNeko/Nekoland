@@ -342,7 +342,7 @@ fn main() -> glib::ExitCode {
             if is_dir {
                 Window::open(app, Where::Folder(file.clone()));
             } else {
-                show_item(app, file);
+                open_item(app, file);
             }
         }
     });
@@ -518,6 +518,26 @@ fn show_item(app: &adw::Application, file: &gio::File) {
     let win = Window::open(app, Where::Folder(folder));
     if let Some(pane) = win.pane() {
         pane.select_when_listed(file.clone(), |_| {});
+    }
+}
+
+/// A file opened from elsewhere: an archive is taken apart beside it, in a window of its
+/// folder, as the Mac's 封存工具程式 does; anything else is shown there.
+fn open_item(app: &adw::Application, file: &gio::File) {
+    let archive = file
+        .query_info(
+            "standard::content-type",
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .is_ok_and(|info| ops::is_archive(&info));
+    if !archive {
+        return show_item(app, file);
+    }
+    let Some(folder) = file.parent() else { return };
+    let win = Window::open(app, Where::Folder(folder));
+    if let Some(pane) = win.pane() {
+        ops::extract(&win, &pane, file);
     }
 }
 

@@ -1,5 +1,15 @@
 [Default Applications]
 inode/directory=io.github.koukeneko.Nekoland.Files.desktop
+application/zip=io.github.koukeneko.Nekoland.Files.desktop
+application/x-tar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-compressed-tar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-bzip-compressed-tar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-xz-compressed-tar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-zstd-compressed-tar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-7z-compressed=io.github.koukeneko.Nekoland.Files.desktop
+application/vnd.rar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-rar=io.github.koukeneko.Nekoland.Files.desktop
+application/x-cpio=io.github.koukeneko.Nekoland.Files.desktop
 model/gltf-binary=io.github.koukeneko.Nekoland.Preview.desktop
 model/gltf+json=io.github.koukeneko.Nekoland.Preview.desktop
 model/obj=io.github.koukeneko.Nekoland.Preview.desktop
