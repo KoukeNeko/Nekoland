@@ -413,7 +413,9 @@ impl<S: Source> OfferData for WlOfferData<S> {
 
     fn validated(&self) -> bool {
         let data = self.state.lock().unwrap();
-        data.accepted
+        // Nekoland: as in 0.7.0, a target that chose no action did not take it; else it
+        // gets neither drop nor leave and keeps the offer into the next drag.
+        data.accepted && !data.chosen_action.is_empty()
     }
 }
 
