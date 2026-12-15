@@ -29,6 +29,7 @@ mod imaging;
 mod inspector;
 mod markup;
 mod menus;
+mod model;
 mod pdfdoc;
 mod prefs;
 mod subject;
@@ -49,9 +50,10 @@ const MAX_SCALE: f64 = 16.0;
 const ZOOM_STEP: f64 = 1.25;
 /// How far two fingers go across the touchpad, in pixels, to turn a page.
 const SWIPE_DISTANCE: f64 = 150.0;
-/// What the Mac's Preview opens: PDFs and pictures, camera RAW and the less common ones too.
-/// Which of them can be read depends on the image loaders installed.
-const MIME_TYPES: [&str; 23] = [
+/// What the Mac's Preview opens: PDFs and pictures, camera RAW and the less common ones too,
+/// and games' textures and 3D models. Which pictures can be read depends on the image loaders
+/// installed.
+const MIME_TYPES: [&str; 28] = [
     "application/pdf",
     "image/png",
     "image/jpeg",
@@ -75,6 +77,11 @@ const MIME_TYPES: [&str; 23] = [
     "image/x-xbitmap",
     "image/x-pict",
     "application/illustrator",
+    "image/x-dds",
+    "model/gltf-binary",
+    "model/gltf+json",
+    "model/obj",
+    "model/stl",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -459,6 +466,8 @@ struct Win {
     zoom: Cell<Zoom>,
     /// The picture shown; a PDF's pages are in `pdf` instead.
     shown: RefCell<Option<Pixbuf>>,
+    /// The 3D model shown, in the stack's `model`.
+    model: model::Viewer,
     syncing: Cell<bool>,
     /// Set once the window may close, its changes saved or let go.
     closing: Cell<bool>,
@@ -693,6 +702,7 @@ fn magick_coder(path: &Path) -> Option<&'static str> {
         "cr3" => "cr3",
         "3fr" => "3fr",
         "fff" => "fff",
+        "dds" => "dds",
         _ => return None,
     })
 }
@@ -700,6 +710,10 @@ fn magick_coder(path: &Path) -> Option<&'static str> {
 /// The picture in `path`: by gdk-pixbuf, or by ImageMagick as a PNG for the formats it
 /// cannot read (HDR, SGI, PICT, OpenEXR, camera RAW, and the like) when it is installed.
 fn load_picture(path: &Path) -> Result<Pixbuf, String> {
+    // A model's still, for its thumbnail, the slideshow or a page made of it.
+    if model::is_model(path) {
+        return model::load(path).map(|model| model::render(&model, model::View::default(), 512, 512).to_pixbuf());
+    }
     let first = match Pixbuf::from_file(path) {
         Ok(pixbuf) => return Ok(pixbuf),
         Err(err) => err.to_string(),
@@ -1024,6 +1038,8 @@ impl Win {
         let (pdf_column, pdf_scroll) = pdf_pages();
         let (sheet, sheet_scroll) = contact_sheet();
         let (stack, loupe_layer, view) = view_stack(&scroll, &pdf_scroll, &sheet_scroll);
+        let model = model::Viewer::new();
+        stack.add_named(&model.area, Some("model"));
         let (list, contents, notes, bookmarks, sidebar_stack) = sidebar_lists();
         let (zoom_box, zoom_button) = zoom_box();
         let highlight_button = highlight_button();
@@ -1077,6 +1093,7 @@ impl Win {
             current: Cell::new(0),
             zoom: Cell::new(Zoom::Fit),
             shown: RefCell::new(None),
+            model,
             syncing: Cell::new(false),
             closing: Cell::new(false),
             pdf_scroll,
@@ -1826,6 +1843,25 @@ impl Win {
             return self.show(&item, edited);
         }
         match item.page {
+            None if model::is_model(&item.path) => {
+                *self.shown.borrow_mut() = None;
+                self.update_actions();
+                let weak = Rc::downgrade(self);
+                let path = item.path.clone();
+                glib::spawn_future_local(async move {
+                    let loaded = gio::spawn_blocking(move || model::load(&path))
+                        .await
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                    let Some(win) = weak.upgrade() else { return };
+                    if !win.item().is_some_and(|shown| Rc::ptr_eq(&shown, &item)) {
+                        return;
+                    }
+                    match loaded {
+                        Ok(model) => win.show_model(&item, model),
+                        Err(err) => win.fail(&item, &err),
+                    }
+                });
+            }
             None => {
                 // Nothing is edited or saved from the picture before while this one is read.
                 *self.shown.borrow_mut() = None;
@@ -1864,6 +1900,7 @@ impl Win {
 
     /// What is being done to the item shown ends as another is shown.
     fn leave_item(&self) {
+        self.model.set(None);
         self.set_mask(None, Vec::new());
         self.stroke.take();
         self.chosen.take();
@@ -2247,6 +2284,18 @@ impl Win {
         }
         self.show_tools();
         self.apply_zoom();
+        self.update_title(item);
+        self.update_actions();
+    }
+
+    /// A 3D model, turned by dragging; nothing on it is edited or zoomed as a picture is.
+    fn show_model(self: &Rc<Self>, item: &Item, model: model::Model) {
+        self.model.set(Some(model));
+        if self.sidebar_mode.get() != Sidebar::ContactSheet {
+            self.stack.set_visible_child_name("model");
+        }
+        self.zoom_button.set_label("");
+        self.show_tools();
         self.update_title(item);
         self.update_actions();
     }

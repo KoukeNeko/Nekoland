@@ -1,2 +1,6 @@
 [Default Applications]
 inode/directory=io.github.koukeneko.Nekoland.Files.desktop
+model/gltf-binary=io.github.koukeneko.Nekoland.Preview.desktop
+model/gltf+json=io.github.koukeneko.Nekoland.Preview.desktop
+model/obj=io.github.koukeneko.Nekoland.Preview.desktop
+model/stl=io.github.koukeneko.Nekoland.Preview.desktop
