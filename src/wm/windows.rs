@@ -52,6 +52,9 @@ pub const ALERT_APP_IDS: [&str; 5] = [
 /// The title of 截圖's full-screen window for choosing what to take: it shows a still
 /// picture of the screen, so it appears and goes at once, without the windows' motion.
 pub const SHOT_OVERLAY_TITLE: &str = "截圖範圍";
+/// The titles browsers give a video's picture-in-picture window, in English and in Chinese:
+/// it has the browser's application ID, and nothing else tells it from the browser's windows.
+pub const PICTURE_IN_PICTURE_TITLES: [&str; 3] = ["Picture in picture", "Picture-in-Picture", "子母畫面"];
 /// The application ID of the on-screen keyboard, kept in front and never given the keyboard.
 pub const KEYBOARD_APP_ID: &str = "io.github.koukeneko.Nekoland.Keyboard";
 /// The application ID of the thumbnail 截圖 shows of a picture just taken, in the bottom

@@ -157,16 +157,17 @@ impl Nekoland {
         }
     }
 
-    /// Puts the pictures 截圖 pinned, and the system's alerts over them, back in front of
-    /// whatever was raised.
+    /// Puts the pictures 截圖 pinned, browsers' picture-in-picture videos, and the system's
+    /// alerts over them, back in front of whatever was raised.
     pub fn raise_pins(&mut self) {
         let mut pins: Vec<Window> = self
             .space
             .elements()
             .filter(|window| {
-                let app_id = app_id(window);
+                let (title, app_id) = window_names(window);
                 [PIN_APP_ID, KEYBOARD_APP_ID, SHOT_THUMBNAIL_APP_ID].contains(&app_id.as_str())
                     || ALERT_APP_IDS.contains(&app_id.as_str())
+                    || PICTURE_IN_PICTURE_TITLES.contains(&title.as_str())
             })
             .cloned()
             .collect();
