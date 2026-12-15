@@ -79,7 +79,13 @@ pub fn show(app: &adw::Application, entry: PathBuf, saved: Option<PathBuf>) {
         let window = window.clone();
         move || {
             let window = window.clone();
-            let id = glib::timeout_add_local_once(SHOWN, move || window.close());
+            // A thumbnail being dragged is hidden, and stays until the drag ends: the
+            // picture is given from it until then.
+            let id = glib::timeout_add_local_once(SHOWN, move || {
+                if window.is_visible() {
+                    window.close();
+                }
+            });
             if let Some(old) = timer.replace(Some(id)) {
                 old.remove();
             }
@@ -162,11 +168,14 @@ fn drag_source(picture: &gtk::Picture, window: &gtk::ApplicationWindow, img: Img
     }
     {
         // The thumbnail as it shows, at its size in points; the texture alone would be
-        // drawn at its pixels, twice that.
+        // drawn at its pixels, twice that. Taken as it is now, as it goes from its corner
+        // into the pointer's hand, as on the Mac.
         let shown = gtk::WidgetPaintable::new(Some(picture));
+        let window = window.clone();
         drag.connect_drag_begin(move |source, _| {
             let (x, y) = held.get();
-            source.set_icon(Some(&shown), x as i32, y as i32);
+            source.set_icon(Some(&shown.current_image()), x as i32, y as i32);
+            window.set_visible(false);
         });
     }
     {
