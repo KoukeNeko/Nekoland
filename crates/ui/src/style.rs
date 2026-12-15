@@ -54,6 +54,8 @@ fn list_choices_as_menus() {
         }
         glib::ffi::GTRUE
     }
+    // The signal exists once the widget class does, which nothing may have made yet.
+    let _class = glib::Class::<gtk::Widget>::from_type(gtk::Widget::static_type());
     let realize = glib::subclass::signal::SignalId::lookup("realize", gtk::Widget::static_type())
         .expect("GTK's widgets are realized");
     unsafe {
