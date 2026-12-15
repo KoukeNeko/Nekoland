@@ -1,7 +1,7 @@
 //! The smaller protocols clients expect from a desktop, each with little to decide.
 
 use smithay::{
-    delegate_alpha_modifier, delegate_data_control, delegate_fractional_scale, delegate_input_method_manager,
+    delegate_alpha_modifier, delegate_data_control, delegate_fifo, delegate_fractional_scale, delegate_input_method_manager,
     delegate_primary_selection, delegate_single_pixel_buffer, delegate_text_input_manager,
     delegate_keyboard_shortcuts_inhibit, delegate_viewporter, delegate_virtual_keyboard_manager,
     delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
@@ -17,6 +17,7 @@ use smithay::{
     wayland::{
         alpha_modifier::AlphaModifierState,
         compositor::with_states,
+        fifo::FifoManagerState,
         fractional_scale::{with_fractional_scale, FractionalScaleHandler, FractionalScaleManagerState},
         idle_inhibit::IdleInhibitManagerState,
         keyboard_shortcuts_inhibit::{
@@ -63,6 +64,9 @@ pub struct Protocols {
     // What fades a whole surface, an input method's candidates with the glass behind them.
     _alpha_modifier: AlphaModifierState,
     _single_pixel_buffer: SinglePixelBufferState,
+    // What SDL looks for before it draws on Wayland instead of XWayland; its barriers are let
+    // go with the frame callbacks (Nekoland::finish_frame).
+    _fifo: FifoManagerState,
     _security_context: SecurityContextState,
     pub session_lock: SessionLockManagerState,
     _idle_inhibit: IdleInhibitManagerState,
@@ -91,6 +95,7 @@ impl Protocols {
             _viewporter: ViewporterState::new::<Nekoland>(dh),
             _alpha_modifier: AlphaModifierState::new::<Nekoland>(dh),
             _single_pixel_buffer: SinglePixelBufferState::new::<Nekoland>(dh),
+            _fifo: FifoManagerState::new::<Nekoland>(dh),
             // A sandbox inside a sandbox would shed the outer one's limits.
             _security_context: SecurityContextState::new::<Nekoland, _>(dh, unsandboxed),
             session_lock: SessionLockManagerState::new::<Nekoland, _>(dh, unsandboxed),
@@ -284,6 +289,7 @@ impl Nekoland {
 delegate_fractional_scale!(Nekoland);
 delegate_pointer_gestures!(Nekoland);
 delegate_alpha_modifier!(Nekoland);
+delegate_fifo!(Nekoland);
 
 impl InputMethodHandler for Nekoland {
     fn new_popup(&mut self, surface: ImePopupSurface) {

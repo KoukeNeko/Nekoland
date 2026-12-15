@@ -1,4 +1,9 @@
-use std::{collections::HashSet, ffi::OsString, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    ffi::OsString,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use smithay::{
     backend::{
@@ -7,7 +12,10 @@ use smithay::{
     },
     desktop::{
         layer_map_for_output,
-        utils::{send_frames_surface_tree, update_surface_primary_scanout_output},
+        utils::{
+            send_frames_surface_tree, surface_primary_scanout_output, update_surface_primary_scanout_output,
+            with_surfaces_surface_tree,
+        },
         LayerSurface, PopupManager, Space, Window, WindowSurfaceType,
     },
     input::{keyboard::Keycode, pointer::{CursorImageStatus, MotionEvent}, Seat, SeatState},
@@ -17,14 +25,15 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle,
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState, SurfaceData},
+        compositor::{CompositorClientState, CompositorHandler, CompositorState, SurfaceData},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        fifo::FifoBarrierCachedState,
         output::OutputManagerState,
         security_context::{SecurityContext, SecurityContextHandler, SecurityContextListenerSource},
         selection::data_device::DataDeviceState,
@@ -639,6 +648,7 @@ impl Nekoland {
         if let CursorImageStatus::Surface(surface) = &self.cursor_status {
             send_frames_surface_tree(surface, output, time, throttle, |_, _| Some(output.clone()));
         }
+        self.release_fifo_barriers(output, time, shown);
 
         self.space.refresh();
         self.popups.cleanup();
@@ -648,6 +658,59 @@ impl Nekoland {
         }
     }
 }
+
+impl Nekoland {
+    /// Lets through the wp_fifo_v1 commits waiting on a surface's last one being shown, as its
+    /// frame callbacks are told: at once where the frame just drawn on `output` showed it, and
+    /// every `HIDDEN_FRAME_INTERVAL` where it shows nowhere, so a game nobody sees draws as seldom.
+    fn release_fifo_barriers(&mut self, output: &Output, time: Duration, shown: Option<&RenderElementStates>) {
+        let mut clients: Vec<Client> = Vec::new();
+        let mut release = |surface: &WlSurface, states: &SurfaceData, visible: bool| {
+            let mut cached = states.cached_state.get::<FifoBarrierCachedState>();
+            if cached.current().barrier.is_none() {
+                return;
+            }
+            let released = states.data_map.get_or_insert_threadsafe(|| FifoReleased(Mutex::new(None)));
+            let mut last = released.0.lock().unwrap();
+            if !visible && last.is_some_and(|last| time.saturating_sub(last) < HIDDEN_FRAME_INTERVAL) {
+                return;
+            }
+            *last = Some(time);
+            if let Some(barrier) = cached.current().barrier.take() {
+                barrier.signal();
+            }
+            if let Some(client) = surface.client().filter(|c| !clients.iter().any(|known| known.id() == c.id())) {
+                clients.push(client);
+            }
+        };
+        // Without a record of what the frame showed, everything is taken as shown, as the
+        // frame callbacks are.
+        let on_output = |surface: &WlSurface, states: &SurfaceData| {
+            shown.is_none() || surface_primary_scanout_output(surface, states).as_ref() == Some(output)
+        };
+        for window in self.space.elements() {
+            let active = self.lock.is_none() && self.agent.is_window_active(window);
+            window.with_surfaces(|surface, states| release(surface, states, active || on_output(surface, states)));
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.with_surfaces(|surface, states| release(surface, states, on_output(surface, states)));
+        }
+        for window in self.minimized.iter().map(|(window, _)| window).chain(self.workspaces.parked_windows()) {
+            let active = self.lock.is_none() && self.agent.is_window_active(window);
+            window.with_surfaces(|surface, states| release(surface, states, active));
+        }
+        if let Some(lock) = self.lock_surface(output) {
+            with_surfaces_surface_tree(lock.wl_surface(), |surface, states| release(surface, states, true));
+        }
+        let dh = self.display_handle.clone();
+        for client in clients {
+            self.client_compositor_state(&client).blocker_cleared(self, &dh);
+        }
+    }
+}
+
+/// When a surface's fifo barrier was last let go, for one shown nowhere to wait its turn.
+struct FifoReleased(Mutex<Option<Duration>>);
 
 /// The output a surface is shown on, going by what the frame just drawn on `output` showed
 /// of it; `output` itself where no frame says.
