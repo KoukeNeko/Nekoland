@@ -339,11 +339,13 @@ pub(super) fn popup_elements(
     scale: f64,
 ) -> Vec<SceneElement> {
     let mut elements = Vec::new();
-    let pop = state
-        .config
-        .animations
-        .then(|| motion::popup_pop(popup.wl_surface()))
-        .flatten();
+    // Input methods animate their own surfaces. Scaling them around the
+    // padded popup's center pulls the candidates away from the caret.
+    let pop = if state.config.animations && matches!(popup, PopupKind::Xdg(_)) {
+        motion::popup_pop(popup.wl_surface())
+    } else {
+        None
+    };
     let alpha = pop.map_or(1.0, |(_, alpha)| alpha);
     let pivot = popup_pivot(popup, Rectangle::new(origin, popup.geometry().size));
     let surfaces: Vec<SurfaceElement> = render_elements_from_surface_tree(
@@ -380,6 +382,9 @@ pub(super) fn popup_elements(
                         glass_pixels(radius, scale),
                     )
                 })
+                // Input-method blur regions follow circular arcs drawn by the client.
+                // Keep the compositor's continuous corners for menus.
+                .map(|pane| if matches!(popup, PopupKind::InputMethod(_)) { pane.circular() } else { pane })
                 .map(|pane| SceneElement::Glass(pane.faded(alpha * surface_alpha(popup.wl_surface())))),
         );
     }

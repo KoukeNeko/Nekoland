@@ -117,18 +117,17 @@ impl InputMethodHandle {
         let mut inner = self.inner.lock().unwrap();
         inner.popup_handle.rectangle = rect;
 
-        let popup_surface = match inner.popup_handle.surface.clone() {
-            Some(popup_surface) => popup_surface,
-            None => return,
-        };
-
-        *popup_surface.rectangle.lock().unwrap() = rect;
-        popup_surface.set_location(rect.loc);
-
+        // An IM may split the text and its glass across several surfaces.
+        // Give every live role the same caret before the next repaint.
+        inner.popup_handle.surfaces.retain(PopupSurface::alive);
         if let Some(instance) = &inner.instance {
             let data = instance.object.data::<InputMethodUserData<D>>().unwrap();
-            (data.popup_repositioned)(state, popup_surface);
-        };
+            for popup in &inner.popup_handle.surfaces {
+                *popup.rectangle.lock().unwrap() = rect;
+                popup.set_location(rect.loc);
+                (data.popup_repositioned)(state, popup.clone());
+            }
+        }
     }
 
     /// Activate input method on the given surface.
@@ -144,7 +143,8 @@ impl InputMethodHandle {
             im.popup_handle.rectangle = initial_rect;
             if let Some(instance) = im.instance.as_ref() {
                 instance.object.activate();
-                if let Some(popup) = im.popup_handle.surface.as_mut() {
+                im.popup_handle.surfaces.retain(PopupSurface::alive);
+                for popup in &mut im.popup_handle.surfaces {
                     let data = instance.object.data::<InputMethodUserData<D>>().unwrap();
                     let location = (data.popup_geometry_callback)(state, surface);
                     // Remove old popup.
@@ -175,7 +175,8 @@ impl InputMethodHandle {
             if let Some(instance) = im.instance.as_mut() {
                 instance.object.deactivate();
                 instance.done();
-                if let Some(popup) = im.popup_handle.surface.as_mut() {
+                im.popup_handle.surfaces.retain(PopupSurface::alive);
+                for popup in &mut im.popup_handle.surfaces {
                     let data = instance.object.data::<InputMethodUserData<D>>().unwrap();
                     if popup.get_parent().is_some() {
                         (data.dismiss_popup)(state, popup.clone());
@@ -183,7 +184,7 @@ impl InputMethodHandle {
                     popup.set_parent(None);
                 }
             }
-            if let Some(popup) = im.popup_handle.surface.as_mut() {
+            for popup in &im.popup_handle.surfaces {
                 *popup.rectangle.lock().unwrap() = Rectangle::default();
                 popup.set_location(Default::default());
             }
@@ -310,7 +311,9 @@ where
                 );
                 let popup_rect = Arc::new(Mutex::new(input_method.popup_handle.rectangle));
                 let popup = PopupSurface::new(instance, surface, popup_rect, parent);
-                input_method.popup_handle.surface = Some(popup.clone());
+                let surfaces = &mut input_method.popup_handle.surfaces;
+                surfaces.retain(|old| old.alive() && old.wl_surface() != popup.wl_surface());
+                surfaces.push(popup.clone());
                 if popup.get_parent().is_some() {
                     state.new_popup(popup);
                 }
@@ -372,11 +375,7 @@ where
             let mut inner = data.handle.inner.lock().unwrap();
             inner.instance = None;
             inner.pending_state = PendingInputMethodState::default();
-            inner.popup_handle.rectangle = Rectangle::default();
-            if let Some(popup) = inner.popup_handle.surface.as_mut() {
-                *popup.rectangle.lock().unwrap() = Rectangle::default();
-                popup.set_location(Default::default());
-            }
+            inner.popup_handle = PopupHandle::default();
         }
         data.text_input_handle.leave();
     }

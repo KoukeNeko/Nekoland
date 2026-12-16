@@ -788,6 +788,36 @@ mod tests {
     }
 
     #[test]
+    fn ime_glass_and_candidates_follow_the_same_cursor_until_destroyed() {
+        let mut h = Harness::new();
+        let (mut app, ti, mut ime, im, glass, _) = h.setup_app_and_ime();
+        let compositor = ime.bind("wl_compositor", 4);
+        let surface = ime.alloc_id();
+        ime.send(compositor, 0, &[WireArg::U32(surface)]);
+        let candidates = ime.alloc_id();
+        ime.send(im, 4, &[WireArg::U32(candidates), WireArg::U32(surface)]);
+        h.roundtrip(&mut ime);
+
+        app.send(ti, 1, &[]);
+        app.send(ti, 7, &[]);
+        h.sync_both(&mut app, &mut ime);
+        let text = h.state.last_popup.clone().unwrap();
+        for (x, count) in [(390, 2), (412, 1)] {
+            h.state.repositioned_popups.clear();
+            app.send(ti, 6, &[WireArg::I32(x), WireArg::I32(780), WireArg::I32(1), WireArg::I32(16)]);
+            app.send(ti, 7, &[]);
+            h.sync_both(&mut app, &mut ime);
+            let rect = Rectangle::new((x, 780).into(), (1, 16).into());
+            assert_eq!(h.state.repositioned_popups, vec![rect; count]);
+            assert_eq!(text.text_input_rectangle(), rect);
+            if count == 2 {
+                ime.send(glass, 0, &[]);
+                h.roundtrip(&mut ime);
+            }
+        }
+    }
+
+    #[test]
     fn enable_and_cursor_rect_commits_ack_serial_without_bumping_im_done() {
         let mut h = Harness::new();
         let (mut app, ti, mut ime, im, popup, _) = h.setup_app_and_ime();
