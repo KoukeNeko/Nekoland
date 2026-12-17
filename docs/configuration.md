@@ -59,7 +59,7 @@ is already set.
 | `apps_view` | How the applications are shown: `overview` (the default), `launchpad`, `shelf` or `sidebar`; see [Overview](desktop.md#overview) |
 | `wallpaper`, `wallpaper_mode` | A picture drawn on the desktop by swaybg, and `fill` (the default), `fit` or `center` |
 | `desktop_icons`, `desktop_sort`, `desktop_free` | Whether the files in the Desktop folder show on the desktop, on unless set; their order: `name` (the default), `added`, `modified`, `created` or `kind`; and whether they stay where they are dragged instead, off unless set |
-| `hot_corner_top_left`, `hot_corner_top_right`, `hot_corner_bottom_left`, `hot_corner_bottom_right` | What pointing into that corner of a display does: `none` (the default), `overview`, `apps` or `lock` |
+| `hot_corner_top_left`, `hot_corner_top_right`, `hot_corner_bottom_left`, `hot_corner_bottom_right` | What pointing into that corner of a display does: `none` (the default), `overview`, `apps` or `lock`, optionally prefixed with modifier keys such as `Super+overview`, `Alt+lock` or `Ctrl+Shift+apps` (`Super`/`Cmd`, `Ctrl`, `Alt`/`Option`, `Shift`) |
 
 ## Dock
 

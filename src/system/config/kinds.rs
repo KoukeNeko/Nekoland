@@ -309,14 +309,130 @@ impl Config {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum HotCorner {
+/// What pointing into a corner of a display does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HotCornerAction {
+    #[default]
     None,
     /// The windows spread apart, as Super does.
     Overview,
     Apps,
     Lock,
+}
+
+impl HotCornerAction {
+    fn parse(text: &str) -> Option<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "none" => Some(Self::None),
+            "overview" => Some(Self::Overview),
+            "apps" => Some(Self::Apps),
+            "lock" => Some(Self::Lock),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Overview => "overview",
+            Self::Apps => "apps",
+            Self::Lock => "lock",
+        }
+    }
+}
+
+/// Modifier keys that must be held when pointing into a hot corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HotCornerModifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+impl HotCornerModifiers {
+    pub fn is_empty(self) -> bool {
+        !(self.ctrl || self.alt || self.shift || self.logo)
+    }
+
+    /// Whether `held` satisfies this corner's modifier requirement: when none are required,
+    /// any modifier state matches; otherwise the held modifiers must match exactly.
+    pub fn matches(self, held: smithay::input::keyboard::ModifiersState) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        held.ctrl == self.ctrl
+            && held.alt == self.alt
+            && held.shift == self.shift
+            && held.logo == self.logo
+    }
+}
+
+/// What pointing into a corner of a display does, optionally only while modifier keys are held,
+/// written as `none`, `overview`, `Super+overview` or `Ctrl+Alt+lock`.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(try_from = "String", into = "String")]
+pub struct HotCorner {
+    pub action: HotCornerAction,
+    pub modifiers: HotCornerModifiers,
+}
+
+impl HotCorner {
+    pub const NONE: Self = Self {
+        action: HotCornerAction::None,
+        modifiers: HotCornerModifiers {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            logo: false,
+        },
+    };
+}
+
+impl TryFrom<String> for HotCorner {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let tokens: Vec<&str> = text.split('+').map(str::trim).collect();
+        let Some((last, prefix)) = tokens.split_last() else {
+            return Err(format!("{text:?} is not a hot corner action"));
+        };
+        let action = HotCornerAction::parse(last)
+            .ok_or_else(|| format!("{text:?} is not a hot corner action (none, overview, apps or lock)"))?;
+        let mut modifiers = HotCornerModifiers::default();
+        for token in prefix {
+            match token.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => modifiers.ctrl = true,
+                "alt" | "option" => modifiers.alt = true,
+                "shift" => modifiers.shift = true,
+                "super" | "win" | "cmd" | "command" | "logo" | "meta" => modifiers.logo = true,
+                _ => return Err(format!("{token:?} in {text:?} is not a modifier (Super, Ctrl, Alt or Shift)")),
+            }
+        }
+        if action == HotCornerAction::None {
+            return Ok(Self::NONE);
+        }
+        Ok(Self { action, modifiers })
+    }
+}
+
+impl From<HotCorner> for String {
+    fn from(corner: HotCorner) -> String {
+        if corner.action == HotCornerAction::None {
+            return "none".into();
+        }
+        let mut parts: Vec<&str> = [
+            (corner.modifiers.logo, "Super"),
+            (corner.modifiers.ctrl, "Ctrl"),
+            (corner.modifiers.alt, "Alt"),
+            (corner.modifiers.shift, "Shift"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        parts.push(corner.action.name());
+        parts.join("+")
+    }
 }
 
 /// What the power button or closing the lid does.

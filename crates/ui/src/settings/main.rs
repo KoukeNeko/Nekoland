@@ -1661,15 +1661,127 @@ fn desktop_page(config: &Config) -> adw::PreferencesPage {
     dock.add(&subpage_row("其他選項", String::new, page_of_groups(&[others])));
     page.add(&dock);
 
-    let corners = group("");
-    for (title, key) in HOT_CORNER_KEYS {
-        corners.add(&choice_row(config, title, key, &HOT_CORNERS, &HOT_CORNER_NAMES));
-    }
     let more = group("");
     more.add(&subpage_row("視窗", String::new, windows_page(config)));
-    more.add(&subpage_row("熱點", hot_corners_summary, page_of_groups(&[corners])));
+    more.add(&subpage_row("熱點", hot_corners_summary, hot_corners_page(config)));
     page.add(&more);
     page
+}
+
+/// Parses a hot corner setting like `Super+Alt+overview` into its action index and
+/// `[Super, Ctrl, Alt, Shift]` flags.
+fn parse_hot_corner(raw: &str) -> (u32, [bool; 4]) {
+    let tokens: Vec<&str> = raw.split('+').map(str::trim).collect();
+    let Some((last, prefix)) = tokens.split_last() else {
+        return (0, [false; 4]);
+    };
+    let action = HOT_CORNERS
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(last))
+        .unwrap_or(0) as u32;
+    if action == 0 {
+        return (0, [false; 4]);
+    }
+    let mut modifiers = [false; 4];
+    for token in prefix {
+        match token.to_ascii_lowercase().as_str() {
+            "super" | "win" | "cmd" | "command" | "logo" | "meta" => modifiers[0] = true,
+            "ctrl" | "control" => modifiers[1] = true,
+            "alt" | "option" => modifiers[2] = true,
+            "shift" => modifiers[3] = true,
+            _ => {}
+        }
+    }
+    (action, modifiers)
+}
+
+/// Formats an action index and `[Super, Ctrl, Alt, Shift]` flags back to the config string.
+fn format_hot_corner(action: u32, modifiers: [bool; 4]) -> String {
+    let name = HOT_CORNERS.get(action as usize).copied().unwrap_or("none");
+    if name == "none" {
+        return "none".into();
+    }
+    let mut parts: Vec<&str> = HOT_CORNER_MODIFIERS
+        .into_iter()
+        .zip(modifiers)
+        .filter_map(|(label, on)| on.then_some(label))
+        .collect();
+    parts.push(name);
+    parts.join("+")
+}
+
+/// Hot corners subpage: each corner has its own action selector and optional modifier keys.
+fn hot_corners_page(config: &Config) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    for (title, key) in HOT_CORNER_KEYS {
+        page.add(&hot_corner_group(config, title, key));
+    }
+    page
+}
+
+fn hot_corner_group(config: &Config, title: &str, key: &'static str) -> adw::PreferencesGroup {
+    let (action_index, initial_mods) = parse_hot_corner(config.word(key));
+    let corner = group(title);
+
+    let action_row = adw::ComboRow::builder()
+        .title("動作")
+        .model(&gtk::StringList::new(&HOT_CORNER_NAMES))
+        .selected(action_index)
+        .build();
+
+    let mods_row = adw::ActionRow::builder()
+        .title("搭配按鍵")
+        .subtitle("按住選取的按鍵時才觸發")
+        .visible(action_index != 0)
+        .build();
+    let linked = gtk::Box::builder()
+        .css_classes(["linked"])
+        .valign(gtk::Align::Center)
+        .build();
+    let buttons: Vec<gtk::ToggleButton> = HOT_CORNER_MODIFIERS
+        .into_iter()
+        .zip(initial_mods)
+        .map(|(label, active)| {
+            let button = gtk::ToggleButton::builder().label(label).active(active).build();
+            linked.append(&button);
+            button
+        })
+        .collect();
+    mods_row.add_suffix(&linked);
+
+    let save: Rc<dyn Fn()> = Rc::new({
+        let action_row = action_row.clone();
+        let buttons = buttons.clone();
+        move || {
+            let modifiers = [
+                buttons[0].is_active(),
+                buttons[1].is_active(),
+                buttons[2].is_active(),
+                buttons[3].is_active(),
+            ];
+            let value = format_hot_corner(action_row.selected(), modifiers);
+            set(&format!("{key} = {value:?}"));
+        }
+    });
+
+    action_row.connect_selected_notify({
+        let mods_row = mods_row.clone();
+        let save = Rc::clone(&save);
+        move |row| {
+            mods_row.set_visible(row.selected() != 0);
+            save();
+        }
+    });
+    for button in &buttons {
+        button.connect_toggled({
+            let save = Rc::clone(&save);
+            move |_| save()
+        });
+    }
+
+    corner.add(&action_row);
+    corner.add(&mods_row);
+    corner
 }
 
 /// The corners set to do something, or 無.
@@ -1677,7 +1789,7 @@ fn hot_corners_summary() -> String {
     let config = Config::load();
     let set: Vec<&str> = HOT_CORNER_KEYS
         .iter()
-        .filter(|(_, key)| !matches!(config.word(key), "" | "none"))
+        .filter(|(_, key)| parse_hot_corner(config.word(key)).0 != 0)
         .map(|(title, _)| *title)
         .collect();
     if set.is_empty() { "無".into() } else { set.join("、") }
@@ -2113,6 +2225,7 @@ fn wallpaper_preview(mode: &Rc<Cell<u32>>) -> (gtk::AspectFrame, Rc<dyn Fn(PathB
 const NOTIFICATION_SECONDS: [i64; 4] = [3, 5, 10, 20];
 const HOT_CORNERS: [&str; 4] = ["none", "overview", "apps", "lock"];
 const HOT_CORNER_NAMES: [&str; 4] = ["無", "所有視窗", "應用程式", "鎖定螢幕"];
+const HOT_CORNER_MODIFIERS: [&str; 4] = ["Super", "Ctrl", "Alt", "Shift"];
 const HOT_CORNER_KEYS: [(&str, &str); 4] = [
     ("左上角", "hot_corner_top_left"),
     ("右上角", "hot_corner_top_right"),

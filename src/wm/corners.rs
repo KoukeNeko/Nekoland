@@ -2,7 +2,7 @@
 
 use smithay::utils::{Logical, Point};
 
-use crate::{config::HotCorner, state::Nekoland};
+use crate::{config::HotCornerAction, state::Nekoland};
 
 /// Returns which monitor corner `0..=3` contains `pos`, or `None` outside the 1px corner zones.
 fn corner_at(pos: Point<f64, Logical>, geometry: smithay::utils::Rectangle<f64, Logical>) -> Option<u8> {
@@ -51,11 +51,21 @@ impl Nekoland {
         if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
             return;
         }
-        match corner.map(|(_, action)| action) {
-            Some(HotCorner::Overview) => self.toggle_overview(),
-            Some(HotCorner::Apps) => self.show_apps(""),
-            Some(HotCorner::Lock) => self.lock_screen(),
-            Some(HotCorner::None) | None => {}
+        let Some((_, hot_corner)) = corner else {
+            return;
+        };
+        if hot_corner.action == HotCornerAction::None || !hot_corner.modifiers.matches(self.modifiers()) {
+            return;
+        }
+        if hot_corner.modifiers.logo {
+            // Do not fire the Super-alone shortcut when the modifier is released after triggering.
+            self.super_tap = false;
+        }
+        match hot_corner.action {
+            HotCornerAction::Overview => self.toggle_overview(),
+            HotCornerAction::Apps => self.show_apps(""),
+            HotCornerAction::Lock => self.lock_screen(),
+            HotCornerAction::None => {}
         }
     }
 }
@@ -91,5 +101,61 @@ mod tests {
         assert_eq!(corner_at(Point::from((1920.2, 819.5)), secondary), Some(2));
         assert_eq!(corner_at(Point::from((3199.5, 819.5)), secondary), Some(3));
         assert_eq!(corner_at(Point::from((0.0, 0.0)), secondary), None);
+    }
+
+    #[test]
+    fn hot_corner_parses_and_formats_modifiers() {
+        use crate::config::{HotCorner, HotCornerAction, HotCornerModifiers};
+
+        let plain = HotCorner::try_from("overview".to_string()).unwrap();
+        assert_eq!(plain.action, HotCornerAction::Overview);
+        assert!(plain.modifiers.is_empty());
+        assert_eq!(String::from(plain), "overview");
+
+        let with_cmd_alt = HotCorner::try_from("Cmd+Option+lock".to_string()).unwrap();
+        assert_eq!(
+            with_cmd_alt,
+            HotCorner {
+                action: HotCornerAction::Lock,
+                modifiers: HotCornerModifiers {
+                    logo: true,
+                    alt: true,
+                    ..Default::default()
+                },
+            }
+        );
+        assert_eq!(String::from(with_cmd_alt), "Super+Alt+lock");
+
+        let none = HotCorner::try_from("Super+none".to_string()).unwrap();
+        assert_eq!(none, HotCorner::NONE);
+        assert_eq!(String::from(none), "none");
+
+        assert!(HotCorner::try_from("Bogus+overview".to_string()).is_err());
+        assert!(HotCorner::try_from("Super+unknown".to_string()).is_err());
+    }
+
+    #[test]
+    fn hot_corner_modifiers_match_held_keys() {
+        use crate::config::HotCornerModifiers;
+        use smithay::input::keyboard::ModifiersState;
+
+        let any = HotCornerModifiers::default();
+        let none_held = ModifiersState::default();
+        let super_held = ModifiersState { logo: true, ..Default::default() };
+        let super_alt_held = ModifiersState { logo: true, alt: true, ..Default::default() };
+
+        // Unmodified hot corner triggers regardless of held modifiers.
+        assert!(any.matches(none_held));
+        assert!(any.matches(super_held));
+
+        // Modified hot corner requires the exact modifier set.
+        let need_super = HotCornerModifiers { logo: true, ..Default::default() };
+        assert!(!need_super.matches(none_held));
+        assert!(need_super.matches(super_held));
+        assert!(!need_super.matches(super_alt_held));
+
+        let need_super_alt = HotCornerModifiers { logo: true, alt: true, ..Default::default() };
+        assert!(!need_super_alt.matches(super_held));
+        assert!(need_super_alt.matches(super_alt_held));
     }
 }
