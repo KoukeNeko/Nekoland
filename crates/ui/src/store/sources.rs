@@ -908,19 +908,44 @@ fn installed_flatpak_icon(id: &str) -> Option<PathBuf> {
     .find(|path| path.exists())
 }
 
-/// Flatpak applications that have a newer version: (ID, remote).
-pub fn flatpak_updates() -> Vec<(String, String)> {
-    output(
-        "flatpak",
-        &["remote-ls", "--updates", "--app", "--columns=application,origin"],
-    )
-    .map(|text| {
-        text.lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(id, remote)| (id.to_string(), remote.to_string()))
-            .collect()
-    })
-    .unwrap_or_default()
+/// An application can be installed in both scopes, at different versions.
+#[derive(Clone, Copy)]
+pub enum FlatpakScope {
+    System,
+    User,
+}
+
+impl FlatpakScope {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::System => "--system",
+            Self::User => "--user",
+        }
+    }
+
+    pub fn updates(self) -> Vec<String> {
+        output(
+            "flatpak",
+            &[
+                "remote-ls",
+                self.flag(),
+                "--updates",
+                "--app",
+                "--columns=application",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+    }
+
+    pub fn update_command(self) -> Vec<String> {
+        ["flatpak", "update", self.flag(), "-y", "--noninteractive"]
+            .map(String::from)
+            .to_vec()
+    }
 }
 
 // The Snap Store, through snapd's socket.

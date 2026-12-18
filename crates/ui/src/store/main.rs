@@ -11,6 +11,10 @@ mod deb;
 use nekoland_ui::focus;
 use common::ipc;
 mod pling;
+mod sidebar;
+mod updates;
+use sidebar::Place;
+use updates::{update_plan, Package, Updates};
 use nekoland_ui::program;
 use nekoland_ui::removal;
 use nekoland_ui::selfupdate;
@@ -178,18 +182,7 @@ struct Store {
     sidebar: gtk::ListBox,
     updates_label: gtk::Label,
     /// What each sidebar row opens, by its index.
-    rows: RefCell<Vec<Place>>,
-}
-
-#[derive(Clone)]
-enum Place {
-    Explore,
-    Browsers,
-    Installed,
-    Updates,
-    Look(Look),
-    Source(&'static str),
-    Repository(Repository),
+    rows: RefCell<Rc<Vec<sidebar::Item>>>,
 }
 
 fn main() -> glib::ExitCode {
@@ -365,7 +358,7 @@ fn build(app: &adw::Application) -> Rc<Store> {
         toasts,
         sidebar,
         updates_label,
-        rows: RefCell::new(Vec::new()),
+        rows: RefCell::default(),
     });
     // Everything else holds the store weakly; the application keeps it while it runs.
     let kept = store.clone();
@@ -388,7 +381,8 @@ fn connect_places(store: &Rc<Store>, split: &adw::NavigationSplitView, search: &
         split,
         move |_, row| {
             let Some(row) = row else { return };
-            let Some(place) = store.rows.borrow().get(row.index() as usize).cloned() else {
+            let rows = store.rows.borrow().clone();
+            let Some(place) = rows.get(row.index() as usize).map(|item| item.place.clone()) else {
                 return;
             };
             let page = match place {
@@ -441,23 +435,20 @@ fn open_start(store: &Rc<Store>, search: &gtk::SearchEntry) {
             ),
         );
     } else {
-        let at = match start.as_str() {
-            "browsers" => 1,
-            "installed" => 2,
-            "updates" => 3,
-            "icons" => 4,
-            "cursors" => 5,
-            other => other.parse().unwrap_or(0),
-        };
-        store.sidebar.select_row(store.sidebar.row_at_index(at).as_ref());
+        select_place(store, &start);
     }
+}
+
+fn select_place(store: &Store, key: &str) {
+    let at = sidebar::index(&store.rows.borrow(), key);
+    store.sidebar.select_row(store.sidebar.row_at_index(at).as_ref());
 }
 
 fn fill_sidebar(store: &Rc<Store>) {
     while let Some(row) = store.sidebar.row_at_index(0) {
         store.sidebar.remove(&row);
     }
-    let mut places = vec![Place::Explore, Place::Browsers, Place::Installed, Place::Updates];
+    let rows = Rc::new(sidebar::items(sources::repositories()));
     let row = |label: &str, end: Option<&gtk::Label>| {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         line.append(
@@ -473,38 +464,13 @@ fn fill_sidebar(store: &Rc<Store>) {
         }
         line
     };
-    store.sidebar.append(&row("探索", None));
-    store.sidebar.append(&row("瀏覽器", None));
-    store.sidebar.append(&row("已安裝", None));
-    store.sidebar.append(&row("更新", Some(&store.updates_label)));
-    let first_look = places.len();
-    for look in [Look::Icons, Look::Cursors] {
-        store.sidebar.append(&row(look.name(), None));
-        places.push(Place::Look(look));
+    for item in rows.iter() {
+        let badge = matches!(item.place, Place::Updates).then_some(&store.updates_label);
+        store.sidebar.append(&row(&item.label, badge));
     }
-    let first_source = places.len();
-    for (label, id) in STANDARD {
-        store.sidebar.append(&row(label, None));
-        places.push(Place::Source(id));
-    }
-    let repos = sources::repositories();
-    let first_repo = places.len();
-    for repo in repos {
-        store.sidebar.append(&row(&repo.name, None));
-        places.push(Place::Repository(repo));
-    }
-    let has_repos = places.len() > first_repo;
+    *store.rows.borrow_mut() = rows.clone();
     store.sidebar.set_header_func(move |row, _| {
-        let index = row.index() as usize;
-        let title = if index == first_look {
-            Some("外觀")
-        } else if index == first_source {
-            Some("來源")
-        } else if index == first_repo && has_repos {
-            Some("其他套件庫")
-        } else {
-            None
-        };
+        let title = rows.get(row.index() as usize).and_then(|item| item.header);
         row.set_header(
             title
                 .map(|title| {
@@ -520,7 +486,6 @@ fn fill_sidebar(store: &Rc<Store>) {
                 .as_ref(),
         );
     });
-    *store.rows.borrow_mut() = places;
 }
 
 /// Work off the main thread, and what to do with its result back on it.
@@ -533,19 +498,23 @@ fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done
     });
 }
 
+fn show_update_count(store: &Store, count: usize) {
+    let label = if count == 0 {
+        String::new()
+    } else {
+        count.to_string()
+    };
+    store.updates_label.set_label(&label);
+}
+
 fn count_updates(store: &Rc<Store>) {
     background(
-        updates,
+        updates::check,
         glib::clone!(
             #[weak]
             store,
             move |found: Updates| {
-                let count = found.count();
-                store.updates_label.set_label(&if count > 0 {
-                    count.to_string()
-                } else {
-                    String::new()
-                });
+                show_update_count(&store, found.count());
             }
         ),
     );
@@ -1146,15 +1115,10 @@ fn updates_strip(store: &Rc<Store>) -> gtk::Widget {
     open.connect_clicked(glib::clone!(
         #[weak]
         store,
-        move |_| store
-            .sidebar
-            .select_row(store.sidebar.row_at_index(UPDATES_ROW).as_ref())
+        move |_| select_place(&store, "updates")
     ));
     strip.upcast()
 }
-
-/// Where the Updates page is in the sidebar.
-const UPDATES_ROW: i32 = 3;
 
 /// The pill at a card's end: what the app's page offers.
 fn get_pill(app: &App) -> gtk::Label {
@@ -2595,7 +2559,7 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
                                 move |result: Result<(), String>| match result {
                                     Ok(()) => {
                                         fill_sidebar(&store);
-                                        store.sidebar.select_row(store.sidebar.row_at_index(0).as_ref());
+                                        select_place(&store, "explore");
                                     }
                                     Err(err) if err.is_empty() => {}
                                     Err(err) => store.toasts.add_toast(
@@ -2635,82 +2599,6 @@ fn repository_page(store: &Rc<Store>, repo: Repository) -> adw::NavigationPage {
 
 // Updates.
 
-#[derive(Default)]
-struct Updates {
-    /// apt packages, with the versions they go from and to, and system Flatpaks.
-    admin: Vec<(String, String, String)>,
-    /// The person's own: Flatpaks and Homebrew.
-    user: Vec<(String, String, String)>,
-    snaps: Vec<String>,
-    next_snap_refresh: String,
-    /// Nekoland's own, when main has a newer commit than the one installed.
-    nekoland: Option<selfupdate::Status>,
-}
-
-impl Updates {
-    fn count(&self) -> usize {
-        self.admin.len() + self.user.len() + self.snaps.len() + usize::from(self.nekoland.is_some())
-    }
-}
-
-fn updates() -> Updates {
-    let (apt, flatpaks, brew, (snaps, next), nekoland) = std::thread::scope(|scope| {
-        let nekoland = scope.spawn(selfupdate::check);
-        let apt = scope.spawn(sources::apt_updates);
-        let flatpaks = scope.spawn(sources::flatpak_updates);
-        let brew = scope.spawn(sources::brew_updates);
-        let snaps = scope.spawn(sources::snap_updates);
-        (
-            apt.join().unwrap_or_default(),
-            flatpaks.join().unwrap_or_default(),
-            brew.join().unwrap_or_default(),
-            snaps.join().unwrap_or_default(),
-            nekoland
-                .join()
-                .ok()
-                .and_then(Result::ok)
-                .filter(|status| !status.is_current()),
-        )
-    });
-    let system_flatpaks: Vec<String> =
-        output_lines("flatpak", &["list", "--system", "--app", "--columns=application"]);
-    let mut found = Updates {
-        admin: apt
-            .into_iter()
-            .map(|(n, o, v)| (n, "apt".into(), format!("{o} → {v}")))
-            .collect(),
-        nekoland,
-        ..Default::default()
-    };
-    for (id, _) in flatpaks {
-        let entry = (id.clone(), "Flathub".into(), String::new());
-        if system_flatpaks.contains(&id) {
-            found.admin.push(entry);
-        } else {
-            found.user.push(entry);
-        }
-    }
-    found
-        .user
-        .extend(brew.into_iter().map(|name| (name, "brew".into(), String::new())));
-    found.snaps = snaps;
-    found.next_snap_refresh = next;
-    found
-}
-
-fn output_lines(program: &str, args: &[&str]) -> Vec<String> {
-    std::process::Command::new(program)
-        .args(args)
-        .output()
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
     let content = column();
     content.append(&loading());
@@ -2721,7 +2609,7 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
         .build();
     let page = page("更新", &content, Some(all.upcast_ref()));
     background(
-        updates,
+        updates::check,
         glib::clone!(
             #[weak]
             store,
@@ -2734,11 +2622,7 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                     content.remove(&child);
                 }
                 let count = found.count();
-                store.updates_label.set_label(&if count > 0 {
-                    count.to_string()
-                } else {
-                    String::new()
-                });
+                show_update_count(&store, count);
                 if count == 0 {
                     content.append(&empty("emblem-ok-symbolic", "沒有更新", "所有軟體都是最新版本。"));
                     return;
@@ -2751,20 +2635,15 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                     list.append(&selfupdate::row(Some(status.clone())));
                     content.append(&list);
                 }
-                let band = |title: &str, end: String, items: &[(String, String, String)]| {
+                let band = |title: &str, end: String, items: &[Package]| {
                     if items.is_empty() {
                         return;
                     }
                     content.append(&section(title, &end));
-                    content.append(&package_list(items));
+                    content.append(&package_list(items.iter().map(update_row)));
                 };
                 band("需要管理員", format!("{} 項", found.admin.len()), &found.admin);
                 band("使用者層級", format!("{} 項", found.user.len()), &found.user);
-                let snaps: Vec<_> = found
-                    .snaps
-                    .iter()
-                    .map(|name| (name.clone(), "Snap".to_string(), String::new()))
-                    .collect();
                 band(
                     "自動",
                     if found.next_snap_refresh.is_empty() {
@@ -2772,11 +2651,11 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
                     } else {
                         format!("下次 {}", found.next_snap_refresh)
                     },
-                    &snaps,
+                    &found.snaps,
                 );
 
                 // Nekoland updates from its own row.
-                all.set_sensitive(count > usize::from(found.nekoland.is_some()));
+                all.set_sensitive(found.package_count() > 0);
                 let found = Rc::new(found);
                 all.connect_clicked(glib::clone!(
                     #[weak]
@@ -2812,7 +2691,16 @@ fn updates_page(store: &Rc<Store>) -> adw::NavigationPage {
 }
 
 /// Packages, each its name over where it comes from, and at its end its versions.
-fn package_list(items: &[(String, String, String)]) -> gtk::ListBox {
+fn update_row(package: &Package) -> (&str, &str, Option<String>) {
+    match package {
+        Package::Apt(name, old, new) => (name, "apt", Some(format!("{old} → {new}"))),
+        Package::Flatpak(name) => (name, "Flathub", None),
+        Package::Brew(name) => (name, "brew", None),
+        Package::Snap(name) => (name, "Snap", None),
+    }
+}
+
+fn package_list<'a>(items: impl Iterator<Item = (&'a str, &'a str, Option<String>)>) -> gtk::ListBox {
     let list = gtk::ListBox::builder()
         .css_classes(["boxed-list"])
         .selection_mode(gtk::SelectionMode::None)
@@ -2822,7 +2710,7 @@ fn package_list(items: &[(String, String, String)]) -> gtk::ListBox {
             .title(glib::markup_escape_text(name))
             .subtitle(glib::markup_escape_text(from))
             .build();
-        if !versions.is_empty() {
+        if let Some(versions) = versions {
             row.add_suffix(
                 &gtk::Label::builder()
                     .label(versions)
@@ -2833,48 +2721,6 @@ fn package_list(items: &[(String, String, String)]) -> gtk::ListBox {
         list.append(&row);
     }
     list
-}
-
-fn update_plan(found: &Updates) -> sources::Plan {
-    let mut plan = sources::Plan::default();
-    let apt: Vec<&str> = found
-        .admin
-        .iter()
-        .filter(|(_, from, _)| from == "apt")
-        .map(|(name, ..)| name.as_str())
-        .collect();
-    if !apt.is_empty() {
-        let mut command: Vec<String> = sources::APT_GET
-            .iter()
-            .chain(&["install", "--only-upgrade"])
-            .map(ToString::to_string)
-            .collect();
-        command.extend(apt.iter().map(ToString::to_string));
-        plan.admin.push(command);
-    }
-    if found.admin.iter().any(|(_, from, _)| from == "Flathub") {
-        plan.admin.push(
-            ["flatpak", "update", "--system", "-y", "--noninteractive"]
-                .map(String::from)
-                .to_vec(),
-        );
-    }
-    // The person's own go after the administrator's, so a failing brew does not hold back
-    // the system's updates.
-    if found.user.iter().any(|(_, from, _)| from == "Flathub") {
-        plan.after.push(
-            ["flatpak", "update", "--user", "-y", "--noninteractive"]
-                .map(String::from)
-                .to_vec(),
-        );
-    }
-    if found.user.iter().any(|(_, from, _)| from == "brew") {
-        plan.after.push(["brew", "upgrade"].map(String::from).to_vec());
-    }
-    if !found.snaps.is_empty() {
-        plan.admin.push(["snap", "refresh"].map(String::from).to_vec());
-    }
-    plan
 }
 
 // An app's page.
@@ -3921,7 +3767,7 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
     }
     match &found.changes {
         Ok(changes) => {
-            let installs: Vec<(String, String, String)> = changes
+            let installs: Vec<_> = changes
                 .installs
                 .iter()
                 .map(|change| {
@@ -3929,13 +3775,13 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
                         Some(from) => format!("{from} → {}", change.version),
                         None => change.version.clone(),
                     };
-                    (change.name.clone(), String::new(), versions)
+                    (change.name.as_str(), "", (!versions.is_empty()).then_some(versions))
                 })
                 .collect();
-            let removes: Vec<(String, String, String)> = changes
+            let removes: Vec<_> = changes
                 .removes
                 .iter()
-                .map(|name| (name.clone(), String::new(), String::new()))
+                .map(|name| (name.as_str(), "", None))
                 .collect();
             for (title, items) in [("一併安裝", installs), ("一併移除", removes)] {
                 if items.is_empty() {
@@ -3943,7 +3789,7 @@ fn render_deb(store: &Rc<Store>, deb: &Rc<DebPage>) {
                 }
                 deb.content
                     .append(&section(title, &format!("{} 個", items.len())));
-                deb.content.append(&package_list(&items));
+                deb.content.append(&package_list(items.into_iter()));
             }
         }
         Err(err) => {
@@ -4107,28 +3953,4 @@ fn install_deb(store: &Rc<Store>, deb: &Rc<DebPage>, name: &str, standing: &deb:
             }
         ),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_systems_updates_do_not_wait_on_the_persons() {
-        let entry = |name: &str, from: &str| (name.to_string(), from.to_string(), String::new());
-        let found = Updates {
-            admin: vec![entry("curl", "apt")],
-            user: vec![entry("org.gimp.GIMP", "Flathub"), entry("jq", "brew")],
-            snaps: vec!["firefox".into()],
-            ..Default::default()
-        };
-        let plan = update_plan(&found);
-        let programs = |commands: &[Vec<String>]| -> Vec<String> {
-            commands.iter().map(|command| command[0].clone()).collect()
-        };
-        assert!(plan.user.is_empty());
-        assert!(plan.admin[0].ends_with(&["--only-upgrade".to_string(), "curl".to_string()]));
-        assert_eq!(plan.admin.last().unwrap(), &["snap", "refresh"]);
-        assert_eq!(programs(&plan.after), ["flatpak", "brew"]);
-    }
 }
