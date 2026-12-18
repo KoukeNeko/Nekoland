@@ -251,7 +251,6 @@ modelbutton:hover {
   color: @nekoland_on_ink;
 }
 
-menu,
 window.popup,
 popover.background,
 popover > .background {
@@ -260,18 +259,39 @@ popover > .background {
   border-radius: 10px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
 }
+/* GTK 3 draws a popup window's border square, outside a menu's round corners. */
+window.popup {
+  border: none;
+}
 
 /* A menu's own sheet is see-through, as GTK 4's menus are on the glass Nekoland lays under
- * every popup: its tint is glass_opacity's default, kept to 60% in the dark. GTK 3's menus
- * stand on their popup window's sheet all the same; Chromium's, which take their colour
- * from here without one, show the glass. A separator is 4 in from the rows' sides and in
- * a tint of the ink, as GTK 4's. */
-menu {
+ * every popup: its tint is glass_opacity's default, kept to 60% in the dark. The rest is as
+ * GTK 4's menus are, which are the compositor's own (../../gtk/nekoland.css,
+ * crates/common/src/menu_size.rs): a gap of 8 around rows 32 tall, corners 14, the edge a
+ * line an eighth lighter than what is behind, a real border, as Chromium takes its menus'
+ * edge from it, and Adwaita's frame around a menu bar's menus gone. GTK 3 adds a row's
+ * min-width to its words, so a menu is only as wide as they are. A separator's row is 12
+ * tall, its line 6 down, 4 in from the rows' sides and in a tint of the ink. */
+menu,
+.csd menu,
+menubar > menuitem menu:dir(ltr),
+menubar > menuitem menu:dir(rtl) {
+  margin: 0;
+  padding: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  box-shadow: none;
   background-color: @nekoland_menu_glass;
 }
+/* Its popup window's frame is only the shadow, around the same corners; a tooltip's is its own. */
+window.csd.popup decoration,
+menubar window.csd.popup decoration {
+  border-radius: 14px;
+  box-shadow: 0 0 14px 5px rgba(0, 0, 0, 0.15), 0 0 5px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.05);
+}
 menu separator {
-  margin-left: 4px;
-  margin-right: 4px;
+  min-height: 1px;
+  margin: 6px 4px 5px;
   background-color: alpha(@nekoland_ink, 0.12);
 }
 
@@ -279,6 +299,71 @@ menuitem {
   background-color: transparent;
   color: @nekoland_ink;
   border-radius: 6px;
+}
+menu menuitem {
+  min-height: 32px;
+  padding: 0 10px 0 22px;
+  font-size: 11pt;
+  font-weight: 500;
+}
+/* The check mark's column is kept in every menu, so the mark, 14, takes no room of its own
+ * but 4 into the row; it shows only what is chosen. */
+menu menuitem check,
+menu menuitem check:hover,
+menu menuitem check:checked,
+menu menuitem check:checked:hover,
+menu menuitem radio,
+menu menuitem radio:hover,
+menu menuitem radio:checked,
+menu menuitem radio:checked:hover {
+  min-width: 14px;
+  min-height: 14px;
+  margin: 0 4px 0 -18px;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  -gtk-icon-source: none;
+}
+menu menuitem check:checked,
+menu menuitem check:checked:hover,
+menu menuitem radio:checked,
+menu menuitem radio:checked:hover {
+  -gtk-icon-source: -gtk-icontheme("nekoland-check-symbolic");
+}
+/* A shortcut and an arrow in the ink's third tone, a disabled entry wholly in it. */
+menu menuitem accelerator {
+  margin-left: 24px;
+  color: @nekoland_ink_3;
+}
+menu menuitem arrow:dir(ltr) {
+  margin-left: 12px;
+  margin-right: -4px;
+  color: @nekoland_ink_3;
+}
+menu menuitem:hover accelerator,
+menu menuitem:hover arrow {
+  color: @nekoland_on_ink;
+}
+menu menuitem:disabled {
+  color: @nekoland_ink_3;
+}
+/* A menu too tall for the screen scrolls by arrows on its own glass, not on Adwaita's white. */
+menu > arrow,
+menu > arrow:hover,
+menu > arrow:backdrop,
+menu > arrow.top,
+menu > arrow.bottom {
+  background-color: transparent;
+  border-color: transparent;
+  color: @nekoland_ink_3;
+}
+/* A menu bar's open title is lit as the bar's are, in solid ink. */
+menubar > menuitem:hover {
+  box-shadow: none;
+  background-color: @nekoland_ink;
+  color: @nekoland_on_ink;
 }
 
 tooltip,
