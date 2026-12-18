@@ -5,6 +5,7 @@ use common::{menu_size, rest, radius};
 mod backend;
 mod protocols;
 mod render;
+mod session_locale;
 mod shell;
 mod system;
 mod wm;
@@ -216,6 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Sets up logging and what the process and everything it starts inherit, before the
 /// compositor starts.
 fn prepare_process() {
+    session_locale::initialize();
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
@@ -341,7 +343,7 @@ fn portal_restart(remote: bool) -> String {
     // where systemd, busy at login, can take a second to answer. The session's class is
     // what the content index's unit waits for, as it is told in GNOME.
     let environment = format!(
-        "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
+        "dbus-update-activation-environment --systemd LANG WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP \
          {SESSION_TYPE} XDG_SESSION_CLASS LD_PRELOAD FREETYPE_PROPERTIES NEKOLAND_SOCKET NEKOLAND_AGENT_SOCKET QT_STYLE_OVERRIDE XCURSOR_PATH {renderer} \
          || echo 'D-Bus services will not find this display' >&2"
     );
