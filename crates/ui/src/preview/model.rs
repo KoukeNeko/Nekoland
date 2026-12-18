@@ -28,6 +28,8 @@ const LIGHT: [f32; 3] = [-0.41, 0.69, 0.6];
 /// The longest side a texture is kept at; the view never shows one larger.
 const TEXTURE_SIDE: i32 = 1024;
 const GREY: [f32; 4] = [0.8, 0.8, 0.8, 1.0];
+/// How many rows a processor draws at a time.
+const BAND: usize = 32;
 
 pub fn is_model(path: &Path) -> bool {
     path.extension()
@@ -163,38 +165,7 @@ fn gltf(bytes: &[u8], folder: &Path) -> Result<Model, String> {
         });
     }
 
-    let mut textures = Vec::new();
-    let mut decoded: HashMap<u64, Option<usize>> = HashMap::new();
-    let mut materials: Vec<Material> = Vec::new();
-    for material in json["materials"].as_array().into_iter().flatten() {
-        let pbr = &material["pbrMetallicRoughness"];
-        let source = pbr["baseColorTexture"]["index"].as_u64().and_then(|index| {
-            let texture = &json["textures"][index as usize];
-            texture["source"]
-                .as_u64()
-                .or_else(|| texture["extensions"]["EXT_texture_webp"]["source"].as_u64())
-        });
-        let texture = source.and_then(|image| {
-            *decoded.entry(image).or_insert_with(|| {
-                let picture =
-                    image_bytes(&json, &buffers, image as usize, folder).and_then(|bytes| decode(&bytes))?;
-                textures.push(picture);
-                Some(textures.len() - 1)
-            })
-        });
-        let cutoff = match material["alphaMode"].as_str() {
-            Some("MASK") => material["alphaCutoff"].as_f64().unwrap_or(0.5) as f32,
-            // shortcut: blended materials are cut at half instead of blended, as they would need sorting.
-            Some("BLEND") => 0.5,
-            _ => 0.0,
-        };
-        let color = floats::<4>(&pbr["baseColorFactor"]).unwrap_or([1.0; 4]);
-        materials.push(Material {
-            color,
-            texture,
-            cutoff,
-        });
-    }
+    let (mut materials, textures) = gltf_materials(&json, &buffers, folder);
     let plain = materials.len();
     materials.push(Material::plain(GREY));
 
@@ -246,6 +217,43 @@ fn gltf(bytes: &[u8], folder: &Path) -> Result<Model, String> {
         }
     }
     Ok(model)
+}
+
+/// A glTF's materials, and the textures they are coloured by.
+fn gltf_materials(json: &Value, buffers: &[Vec<u8>], folder: &Path) -> (Vec<Material>, Vec<Rgba>) {
+    let mut textures = Vec::new();
+    let mut decoded: HashMap<u64, Option<usize>> = HashMap::new();
+    let mut materials: Vec<Material> = Vec::new();
+    for material in json["materials"].as_array().into_iter().flatten() {
+        let pbr = &material["pbrMetallicRoughness"];
+        let source = pbr["baseColorTexture"]["index"].as_u64().and_then(|index| {
+            let texture = &json["textures"][index as usize];
+            texture["source"]
+                .as_u64()
+                .or_else(|| texture["extensions"]["EXT_texture_webp"]["source"].as_u64())
+        });
+        let texture = source.and_then(|image| {
+            *decoded.entry(image).or_insert_with(|| {
+                let picture =
+                    image_bytes(json, buffers, image as usize, folder).and_then(|bytes| decode(&bytes))?;
+                textures.push(picture);
+                Some(textures.len() - 1)
+            })
+        });
+        let cutoff = match material["alphaMode"].as_str() {
+            Some("MASK") => material["alphaCutoff"].as_f64().unwrap_or(0.5) as f32,
+            // shortcut: blended materials are cut at half instead of blended, as they would need sorting.
+            Some("BLEND") => 0.5,
+            _ => 0.0,
+        };
+        let color = floats::<4>(&pbr["baseColorFactor"]).unwrap_or([1.0; 4]);
+        materials.push(Material {
+            color,
+            texture,
+            cutoff,
+        });
+    }
+    (materials, textures)
 }
 
 /// A GLB's JSON and its binary chunk.
@@ -687,15 +695,31 @@ impl Default for View {
     }
 }
 
-/// The model drawn `width` by `height`, clear where it is not.
+/// A triangle as it is on the screen this time.
+struct Projected {
+    /// Its place in `Model::triangles`.
+    index: usize,
+    /// Each corner's nearness, one over its distance from the eye.
+    near: [f32; 3],
+    normals: [[f32; 3]; 3],
+    /// Each corner's weight at a pixel (x, y) is a x + b y + c, by these [a, b, c].
+    weights: [[f32; 3]; 3],
+    /// The pixels around it, the last of each range left out.
+    columns: (usize, usize),
+    rows: (usize, usize),
+}
+
+/// The model drawn `width` by `height`, clear where it is not: a band of rows to each
+/// processor, as a large window has millions of pixels to fill every time it turns.
 pub fn render(model: &Model, view: View, width: usize, height: usize) -> Rgba {
     let mut picture = Rgba {
         width,
         height,
         bytes: vec![0; width * height * 4],
     };
-    // How near each pixel drawn is, as one over its distance; 0 is nothing yet.
-    let mut nearness = vec![0.0f32; width * height];
+    if width == 0 || height == 0 {
+        return picture;
+    }
     let ((yaw_sin, yaw_cos), (pitch_sin, pitch_cos)) = (view.yaw.sin_cos(), view.pitch.sin_cos());
     let turn = |v: [f32; 3]| {
         let (x, z) = (v[0] * yaw_cos + v[2] * yaw_sin, -v[0] * yaw_sin + v[2] * yaw_cos);
@@ -708,55 +732,115 @@ pub fn render(model: &Model, view: View, width: usize, height: usize) -> Rgba {
     let distance = DISTANCE / view.zoom.clamp(ZOOMS.0, ZOOMS.1);
     let focal = width.min(height) as f32 / 2.0 / (FIELD / 2.0).tan();
     let (middle_x, middle_y) = (width as f32 / 2.0, height as f32 / 2.0);
-    let edge =
-        |a: [f32; 3], b: [f32; 3], p: [f32; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-    for (corners, material) in &model.triangles {
-        let material = &model.materials[*material];
-        let screen = corners.map(|corner| {
-            let p = turn(sub(corner.at, model.middle).map(|v| v / model.radius));
-            let near = 1.0 / (distance - p[2]);
-            [
-                middle_x + p[0] * focal * near,
-                middle_y - p[1] * focal * near,
-                near,
-            ]
-        });
-        let area = edge(screen[0], screen[1], [screen[2][0], screen[2][1]]);
-        if !area.is_finite() || area.abs() < 1e-9 {
-            continue;
-        }
-        let bound = |axis: usize, most: usize| {
-            let (least, greatest) = screen
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(l, g), s| (l.min(s[axis]), g.max(s[axis])));
-            (
-                least.floor().max(0.0) as usize,
-                (greatest.ceil().max(0.0) as usize).min(most),
-            )
-        };
-        let ((left, right), (top, bottom)) = (bound(0, width), bound(1, height));
-        let normals = corners.map(|corner| turn(corner.normal));
-        for y in top..bottom {
-            for x in left..right {
-                let p = [x as f32 + 0.5, y as f32 + 0.5];
-                let weights = [
-                    edge(screen[1], screen[2], p),
-                    edge(screen[2], screen[0], p),
-                    edge(screen[0], screen[1], p),
+    let mut projected: Vec<Projected> = model
+        .triangles
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (corners, _))| {
+            let screen = corners.map(|corner| {
+                let p = turn(sub(corner.at, model.middle).map(|v| v / model.radius));
+                let near = 1.0 / (distance - p[2]);
+                [
+                    middle_x + p[0] * focal * near,
+                    middle_y - p[1] * focal * near,
+                    near,
                 ]
-                .map(|w| w / area);
+            });
+            let [a, b, c] = screen;
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if !area.is_finite() || area.abs() < 1e-9 {
+                return None;
+            }
+            // The weight of the corner across from the edge `from`→`to`.
+            let edge = |from: [f32; 3], to: [f32; 3]| {
+                let (x, y) = (-(to[1] - from[1]) / area, (to[0] - from[0]) / area);
+                [x, y, -(x * from[0] + y * from[1])]
+            };
+            let bound = |axis: usize, most: usize| {
+                let (least, greatest) = screen
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(l, g), s| (l.min(s[axis]), g.max(s[axis])));
+                (
+                    least.floor().max(0.0) as usize,
+                    (greatest.ceil().max(0.0) as usize).min(most),
+                )
+            };
+            let (columns, rows) = (bound(0, width), bound(1, height));
+            (columns.0 < columns.1 && rows.0 < rows.1).then(|| Projected {
+                index,
+                near: screen.map(|s| s[2]),
+                normals: corners.map(|corner| turn(corner.normal)),
+                weights: [edge(b, c), edge(c, a), edge(a, b)],
+                columns,
+                rows,
+            })
+        })
+        .collect();
+    // Nearest first, so what is behind fails the depth test before it is shaded.
+    projected.sort_unstable_by(|a, b| b.near.iter().sum::<f32>().total_cmp(&a.near.iter().sum::<f32>()));
+    // Narrow bands, each taken by the next processor free, as the model fills some rows and
+    // not others.
+    let bands = std::sync::Mutex::new(picture.bytes.chunks_mut(BAND * width * 4).enumerate());
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let next = bands
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .next();
+                let Some((band, bytes)) = next else { break };
+                draw_band(model, &projected, bytes, band * BAND, width);
+            });
+        }
+    });
+    picture
+}
+
+/// The rows from `first` on that `bytes` holds.
+fn draw_band(model: &Model, projected: &[Projected], bytes: &mut [u8], first: usize, width: usize) {
+    let last = first + bytes.len() / 4 / width;
+    // How near each pixel drawn is; 0 is nothing yet.
+    let mut nearness = vec![0.0f32; bytes.len() / 4];
+    for triangle in projected {
+        let (top, bottom) = (triangle.rows.0.max(first), triangle.rows.1.min(last));
+        let (corners, material) = &model.triangles[triangle.index];
+        let material = &model.materials[*material];
+        let texture = material.texture.map(|index| &model.textures[index]);
+        for y in top..bottom {
+            let py = y as f32 + 0.5;
+            // The row's pixels inside all three edges, so a long thin triangle's box is not
+            // searched pixel by pixel.
+            let (mut from, mut to) = (triangle.columns.0 as f32, triangle.columns.1 as f32 - 1.0);
+            for [a, b, c] in triangle.weights {
+                let rest = b * py + c;
+                let crossing = -rest / a - 0.5;
+                if a > 0.0 {
+                    from = from.max(crossing.ceil());
+                } else if a < 0.0 {
+                    to = to.min(crossing.floor());
+                } else if rest < 0.0 {
+                    to = -1.0;
+                }
+            }
+            if from > to {
+                continue;
+            }
+            for x in from as usize..=to as usize {
+                let px = x as f32 + 0.5;
+                let weights = triangle.weights.map(|[a, b, c]| a * px + b * py + c);
                 if weights.iter().any(|&w| w < 0.0) {
                     continue;
                 }
-                let near: f32 = (0..3).map(|k| weights[k] * screen[k][2]).sum();
-                let at = y * width + x;
+                let near: f32 = (0..3).map(|k| weights[k] * triangle.near[k]).sum();
+                let at = (y - first) * width + x;
                 if near <= nearness[at] {
                     continue;
                 }
                 // Each corner's share, as it is in the model rather than on the screen.
-                let share = [0, 1, 2].map(|k| weights[k] * screen[k][2] / near);
+                let share = [0, 1, 2].map(|k| weights[k] * triangle.near[k] / near);
                 let mut color = material.color;
-                if let Some(texture) = material.texture.map(|index| &model.textures[index]) {
+                if let Some(texture) = texture {
                     let uv = [0, 1].map(|axis| (0..3).map(|k| share[k] * corners[k].uv[axis]).sum::<f32>());
                     let texel = texture.pixel(
                         texel_index(uv[0], texture.width),
@@ -769,8 +853,9 @@ pub fn render(model: &Model, view: View, width: usize, height: usize) -> Rgba {
                 if color[3] < material.cutoff {
                     continue;
                 }
-                let mut normal =
-                    normalize([0, 1, 2].map(|axis| (0..3).map(|k| share[k] * normals[k][axis]).sum::<f32>()));
+                let mut normal = normalize(
+                    [0, 1, 2].map(|axis| (0..3).map(|k| share[k] * triangle.normals[k][axis]).sum::<f32>()),
+                );
                 // Both sides of a face are lit, as games draw thin parts.
                 if normal[2] < 0.0 {
                     normal = normal.map(|v| -v);
@@ -778,11 +863,10 @@ pub fn render(model: &Model, view: View, width: usize, height: usize) -> Rgba {
                 let light = AMBIENT + (1.0 - AMBIENT) * dot(normal, LIGHT).max(0.0);
                 nearness[at] = near;
                 let rgb = [0, 1, 2].map(|channel| (color[channel] * light * 255.0).clamp(0.0, 255.0) as u8);
-                picture.bytes[at * 4..at * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                bytes[at * 4..at * 4 + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         }
     }
-    picture
 }
 
 /// A texture's row or column at `coordinate`, the texture repeating past its edges.
@@ -822,10 +906,17 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 // The view in the window.
 
 /// The model shown, drawn again as it is dragged around, pinched or scrolled.
+#[derive(Clone)]
 pub struct Viewer {
     pub area: gtk::DrawingArea,
     model: Rc<RefCell<Option<Model>>>,
     view: Rc<Cell<View>>,
+}
+
+impl Default for Viewer {
+    fn default() -> Viewer {
+        Viewer::new()
+    }
 }
 
 impl Viewer {
@@ -929,12 +1020,18 @@ fn surface_of(picture: &Rgba) -> Option<cairo::ImageSurface> {
     let stride = surface.stride() as usize;
     {
         let mut data = surface.data().ok()?;
-        for y in 0..picture.height {
-            for x in 0..picture.width {
-                // Every pixel is wholly clear or wholly opaque, so nothing needs premultiplying.
-                let [r, g, b, a] = picture.pixel(x, y);
-                let pixel = u32::from_be_bytes([a, r, g, b]);
-                data[y * stride + x * 4..y * stride + x * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
+        for (row, source) in data
+            .chunks_mut(stride)
+            .zip(picture.bytes.chunks(picture.width * 4))
+        {
+            // Every pixel is wholly clear or wholly opaque, so nothing needs premultiplying.
+            for (pixel, &[r, g, b, a]) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(source.as_chunks::<4>().0)
+            {
+                *pixel = u32::from_be_bytes([a, r, g, b]).to_ne_bytes();
             }
         }
     }

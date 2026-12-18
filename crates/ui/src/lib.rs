@@ -26,6 +26,10 @@ pub mod files {
     pub mod tags;
     pub mod thumbs;
 }
+pub mod preview {
+    pub mod imaging;
+    pub mod model;
+}
 pub mod launcher {
     pub mod apps;
 }

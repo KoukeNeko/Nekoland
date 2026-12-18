@@ -11,6 +11,7 @@ use std::{
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use nekoland_ui::preview::model;
 
 use crate::{
     browse::{info_file, is_dir, EDGE, GAP},
@@ -28,6 +29,7 @@ pub struct QuickLook {
     picture: gtk::Picture,
     video: gtk::Video,
     text: gtk::TextView,
+    model: model::Viewer,
     icon: gtk::Image,
     about: gtk::Label,
     open: gtk::Button,
@@ -36,7 +38,8 @@ pub struct QuickLook {
     /// What it pages through when several were chosen as it opened.
     items: RefCell<Vec<gio::FileInfo>>,
     index: Cell<usize>,
-    shown: RefCell<String>,
+    /// Shared with what is still being read, which shows it only if it is still this.
+    shown: Rc<RefCell<String>>,
 }
 
 impl QuickLook {
@@ -85,10 +88,16 @@ impl QuickLook {
         stack.add_named(&video, Some("video"));
         stack.add_named(&crate::browse::scrolled(&text), Some("text"));
         stack.add_named(&other, Some("other"));
+        let model = model::Viewer::new();
+        stack.add_named(&model.area, Some("model"));
 
         let open = gtk::Button::new();
         let previous = crate::browse::icon_button("go-previous-symbolic", "上一個");
         let next = crate::browse::icon_button("go-next-symbolic", "下一個");
+        // None takes the keys, so the space bar closes it as it opened it, as the Mac's does.
+        for button in [&open, &previous, &next] {
+            button.set_focusable(false);
+        }
         let page = gtk::Label::builder()
             .css_classes(["dim-label", "numeric", "nf-small"])
             .build();
@@ -125,6 +134,7 @@ impl QuickLook {
             picture,
             video,
             text,
+            model,
             icon,
             about,
             open,
@@ -132,7 +142,7 @@ impl QuickLook {
             page,
             items: RefCell::new(Vec::new()),
             index: Cell::new(0),
-            shown: RefCell::new(String::new()),
+            shown: Rc::new(RefCell::new(String::new())),
         });
         look.connect_controls(&previous, &next);
         look
@@ -145,12 +155,15 @@ impl QuickLook {
         self.open.connect_clicked(on!(self, |q, _b| q.open_shown()));
         self.window.connect_hide(on!(self, |q, _w| {
             q.video.set_media_stream(None::<&gtk::MediaStream>);
+            q.model.set(None);
             q.shown.replace(String::new());
             if let Some(content) = q.window.content() {
                 content.remove_css_class("nf-zoom-in");
             }
         }));
         let keys = gtk::EventControllerKey::new();
+        // Before a text file's view, which would take the space bar and arrows for itself.
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, _| {
             let Some(look) = weak.upgrade() else {
@@ -225,6 +238,7 @@ impl QuickLook {
         self.shown.replace(uri.clone());
         self.window.set_title(Some(&info.display_name()));
         self.video.set_media_stream(None::<&gtk::MediaStream>);
+        self.model.set(None);
         let content_type = info.content_type().map(|t| t.to_string()).unwrap_or_default();
         let app = (!is_dir(info))
             .then(|| gio::AppInfo::default_for_type(&content_type, false))
@@ -252,6 +266,21 @@ impl QuickLook {
                 if *shown.borrow() == uri {
                     picture.set_paintable(Some(&texture));
                     stack.set_visible_child_name("picture");
+                }
+            });
+        } else if model::is_model(&path) {
+            let (viewer, stack, shown) = (self.model.clone(), self.stack.downgrade(), self.shown.clone());
+            glib::spawn_future_local(async move {
+                let loaded = gio::spawn_blocking(move || model::load(&path))
+                    .await
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                // One that cannot be read keeps its thumbnail and what it is.
+                let (Some(stack), Ok(loaded)) = (stack.upgrade(), loaded) else {
+                    return;
+                };
+                if *shown.borrow() == uri {
+                    viewer.set(Some(loaded));
+                    stack.set_visible_child_name("model");
                 }
             });
         } else if content_type.starts_with("video/") || content_type.starts_with("audio/") {

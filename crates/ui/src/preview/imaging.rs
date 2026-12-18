@@ -273,6 +273,7 @@ impl Mask {
         mask
     }
 
+    #[must_use]
     pub fn invert(&self) -> Mask {
         Mask { width: self.width, height: self.height, inside: self.inside.iter().map(|inside| !inside).collect() }
     }
